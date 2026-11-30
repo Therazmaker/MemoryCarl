@@ -3019,6 +3019,7 @@ function exposeWeekCtx(){
   window.state = state;
   window.persist = persist;
   window.view = view;
+  window.moodScoreOf = getMoodScoreById; // 🧪 Test TDHA: ánimo 1–10 de cada cara
   window.__MC_WEEK_CTX__ = { state, persist, view, toast };
 }
 
