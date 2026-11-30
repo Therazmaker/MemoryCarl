@@ -86,3 +86,19 @@ test("la racha exige meses seguidos: un mes sin pagar la corta", () => {
   const pending = [...history.slice(0, 5), { ...inst("2026-11", 0, { status: "pending" }) }];
   assert.equal(buildCommitmentProfile(tpl, pending, [], { now: NOW }).streak, 2, "el mes en curso sin pagar no corta la racha");
 });
+
+test("recibo del mes siguiente registrado aparece en el perfil", () => {
+  const tpl = { id: "t1", name: "Luz", baseAmount: 100, dueDay: 10, amountMode: "variable" };
+  const now = new Date(2026, 10, 30); // 30 nov 2026
+  const instances = [
+    { id: "a", templateId: "t1", periodKey: "2026-11", expectedAmount: 100, paidAmount: 100, status: "paid", paidAt: "2026-11-05T12:00:00Z", dueDate: "2026-11-10" },
+    { id: "b", templateId: "t1", periodKey: "2026-12", expectedAmount: 120, paidAmount: 0, status: "pending", dueDate: "2026-12-10", receiptAt: "2026-11-30T10:00:00Z" },
+  ];
+  const p = buildCommitmentProfile(tpl, instances, [], { now });
+  assert.equal(p.nextMk, "2026-12");
+  assert.equal(p.nextReceipt.amount, 120);
+  assert.equal(p.nextReceipt.vsLast, 20);
+  // Sin receiptAt (instancia creada automáticamente) no cuenta como recibo
+  const p2 = buildCommitmentProfile(tpl, [instances[0], { ...instances[1], receiptAt: undefined }], [], { now });
+  assert.equal(p2.nextReceipt, null);
+});

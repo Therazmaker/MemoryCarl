@@ -22270,14 +22270,18 @@ function financeCommitmentPaidInMonth(commitmentId, monthKey){
 }
 
 function openFinanceCommitmentPayModal(id){
-  const model = financeCommitmentMonthModel(getCurrentMonthKey());
-  const c = model.instances.find(i=>i.id===id || i.templateId===id);
+  financeEnsureCommitments();
+  // Primero por id de instancia (cualquier mes: p.ej. el recibo de diciembre que llega en noviembre);
+  // si llega un id de plantilla, se usa la instancia del mes actual.
+  let c = (state.financeCommitmentInstances||[]).find(i=>i.id===id);
+  if(c) c = {...c, template: financeCommitmentTemplateById(c.templateId)};
+  else c = financeCommitmentMonthModel(getCurrentMonthKey()).instances.find(i=>i.templateId===id);
   if(!c) return;
   const tmpl = c.template || {name:"Compromiso"};
   const srcOptions = (state.financePaymentSources||[]).filter(s=>s.isActive!==false).map(s=>`<option value="${s.id}">${escapeHtml(s.name)}</option>`).join("");
   const statuses = ["pending","paid","partial","overdue","postponed","covered_by_debt","cancelled"];
   const hist = (state.financeCommitmentInstances||[]).filter(i=>i.templateId===c.templateId && i.id!==c.id).sort((a,b)=> String(b.periodKey).localeCompare(String(a.periodKey))).slice(0,6).map(h=>`<div class="dueRow"><div>${h.periodKey} · S/ ${_financeFmt(h.expectedAmount||0)}</div><div class="muted">${h.status} · pagado S/ ${_financeFmt(h.paidAmount||0)}</div></div>`).join("") || `<div class="muted">Sin historial.</div>`;
-  const html = `<div class="modalOverlay" onclick="closeModal(event)"><div class="modal modalBig" onclick="event.stopPropagation()"><div class="modalHeader"><div class="modalTitle">${escapeHtml(tmpl.name)} · ${c.periodKey}</div><button class="iconBtn" onclick="closeModal()">✕</button></div><div class="modalBody modalScroll"><div class="muted">Último monto conocido: S/ ${_financeFmt(tmpl.lastKnownAmount||tmpl.baseAmount||0)}</div><label class="fieldLabel" style="margin-top:10px">Monto esperado mes</label><input id="cmtInstExpected" type="number" step="0.01" class="textInput" value="${Number(c.expectedAmount||0)}" /><label class="fieldLabel" style="margin-top:10px">Monto pagado</label><input id="cmtPayAmt" type="number" step="0.01" class="textInput" value="${Number(c.paidAmount||0)}" /><div class="row" style="gap:10px;margin-top:10px"><div style="flex:1"><label class="fieldLabel">Estado</label><select id="cmtPayStatus" class="textInput">${statuses.map(st=>`<option value="${st}" ${String(c.status)===st?'selected':''}>${st}</option>`).join("")}</select></div><div style="flex:1"><label class="fieldLabel">Fuente</label><select id="cmtPaySource" class="textInput"><option value="">—</option>${srcOptions}</select></div></div><label class="fieldLabel" style="margin-top:10px">Fecha pago</label><input id="cmtPayDate" type="date" class="textInput" value="${(c.paidAt||new Date().toISOString()).slice(0,10)}" /><label class="fieldLabel" style="margin-top:10px">Nota</label><textarea id="cmtPayNote" class="textInput" rows="3">${escapeHtml(c.notes||"")}</textarea><div class="hr" style="margin:12px 0"></div><div><strong>Historial reciente</strong></div>${hist}</div><div class="modalFooter"><div></div><button class="btn primary" onclick="saveFinanceCommitmentPayment('${c.id}')">Guardar</button></div></div></div>`;
+  const html = `<div class="modalOverlay" onclick="closeModal(event)"><div class="modal modalBig" onclick="event.stopPropagation()"><div class="modalHeader"><div class="modalTitle">${escapeHtml(tmpl.name)} · ${c.periodKey}</div><button class="iconBtn" onclick="closeModal()">✕</button></div><div class="modalBody modalScroll"><div class="muted">Último monto conocido: S/ ${_financeFmt(tmpl.lastKnownAmount||tmpl.baseAmount||0)}</div><label class="fieldLabel" style="margin-top:10px">Monto del recibo (esperado del mes)</label><input id="cmtInstExpected" type="number" step="0.01" class="textInput" value="${Number(c.expectedAmount||0)}" /><label class="fieldLabel" style="margin-top:10px">Monto pagado</label><input id="cmtPayAmt" type="number" step="0.01" class="textInput" value="${Number(c.paidAmount||0)}" /><div class="row" style="gap:10px;margin-top:10px"><div style="flex:1"><label class="fieldLabel">Estado</label><select id="cmtPayStatus" class="textInput">${statuses.map(st=>`<option value="${st}" ${String(c.status)===st?'selected':''}>${st}</option>`).join("")}</select></div><div style="flex:1"><label class="fieldLabel">Fuente</label><select id="cmtPaySource" class="textInput"><option value="">—</option>${srcOptions}</select></div></div><label class="fieldLabel" style="margin-top:10px">Fecha pago</label><input id="cmtPayDate" type="date" class="textInput" value="${(c.paidAt||new Date().toISOString()).slice(0,10)}" /><label class="fieldLabel" style="margin-top:10px">Nota</label><textarea id="cmtPayNote" class="textInput" rows="3">${escapeHtml(c.notes||"")}</textarea><div class="hr" style="margin:12px 0"></div><div><strong>Historial reciente</strong></div>${hist}</div><div class="modalFooter"><div></div><button class="btn primary" onclick="saveFinanceCommitmentPayment('${c.id}')">Guardar</button></div></div></div>`;
   showModal(html);
   setTimeout(()=>{ const el=document.querySelector('#cmtPaySource'); if(el) el.value=c.paymentSourceId||""; },0);
 }
@@ -22295,6 +22299,7 @@ function saveFinanceCommitmentPayment(instanceId){
   const src = (state.financePaymentSources||[]).find(s=>s.id===sourceId);
   const t = financeCommitmentTemplateById(inst.templateId);
 
+  if(Math.abs(expectedAmount - Number(inst.expectedAmount||0)) > 0.009 || !inst.receiptAt) inst.receiptAt = new Date().toISOString();
   inst.expectedAmount = expectedAmount;
   inst.actualAmount = paidAmount || inst.actualAmount;
   inst.paidAmount = paidAmount;
@@ -22340,9 +22345,61 @@ function saveFinanceCommitmentPayment(instanceId){
   view();
 }
 
+let _financeCommitmentsViewMonth = null;
+function _cmtShiftMonth(mk, delta){
+  const [y,m] = String(mk).split("-").map(Number);
+  const d = new Date(y, m-1+delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;
+}
+function _cmtMonthLabel(mk){
+  const [y,m] = String(mk).split("-").map(Number);
+  const names = ["enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"];
+  return `${names[m-1]} ${y}`;
+}
+function financeCommitmentsSetMonth(delta){
+  const current = getCurrentMonthKey();
+  const base = _financeCommitmentsViewMonth || current;
+  let next = delta===0 ? current : _cmtShiftMonth(base, delta);
+  if(next > _cmtShiftMonth(current, 12)) next = _cmtShiftMonth(current, 12);
+  _financeCommitmentsViewMonth = next===current ? null : next;
+  view();
+}
+/** Abre el formulario del recibo/pago de un compromiso para un mes concreto (crea la instancia si hace falta). */
+function openFinanceCommitmentForMonth(templateId, monthKey){
+  financeEnsureCommitments();
+  const mk = monthKey || getCurrentMonthKey();
+  if(financeEnsureCommitmentInstancesForMonth(mk) > 0){
+    try { save(LS.financeCommitmentInstances, state.financeCommitmentInstances); } catch (_e) {}
+  }
+  let inst = (state.financeCommitmentInstances||[]).find(i=>i.templateId===templateId && i.periodKey===mk);
+  if(!inst){
+    // Compromiso sin creación automática (o mes pasado): se crea la instancia a mano
+    const t = financeCommitmentTemplateById(templateId);
+    if(!t) return;
+    const [ty,tm] = mk.split("-").map(Number);
+    const day = Math.max(1, Math.min(new Date(ty, tm, 0).getDate(), Number(t.dueDay||1)));
+    const nowIso = new Date().toISOString();
+    inst = { id: uid("cmi"), templateId: t.id, periodKey: mk, label: `${t.name} ${mk}`,
+      expectedAmount: String(t.amountMode||"fixed")==="variable" ? Number(t.lastKnownAmount||t.baseAmount||0) : Number(t.baseAmount||0),
+      actualAmount: null, dueDate: `${mk}-${String(day).padStart(2,'0')}`, status: "pending", paidAmount: 0, paidAt: null,
+      paymentSourceId: null, linkedDebtId: null, notes: "", createdAt: nowIso, updatedAt: nowIso };
+    state.financeCommitmentInstances.unshift(inst);
+    try { save(LS.financeCommitmentInstances, state.financeCommitmentInstances); } catch (_e) {}
+  }
+  openFinanceCommitmentPayModal(inst.id);
+}
+
 function renderFinanceCommitmentsTab(){
   const fmt = _financeFmt;
-  const model = financeCommitmentMonthModel(getCurrentMonthKey());
+  const currentMk = getCurrentMonthKey();
+  const viewMk = _financeCommitmentsViewMonth || currentMk;
+  if(viewMk > currentMk){
+    try {
+      if(financeEnsureCommitmentInstancesForMonth(viewMk) > 0) save(LS.financeCommitmentInstances, state.financeCommitmentInstances);
+    } catch (_e) {}
+  }
+  const model = financeCommitmentMonthModel(viewMk);
+  const isCurrentView = viewMk === currentMk;
   const now = new Date();
 
   // Inject styles once
@@ -22388,6 +22445,11 @@ function renderFinanceCommitmentsTab(){
       .cmt-rec-badge{ font-size:9px;font-weight:700;letter-spacing:.4px;padding:2px 6px;border-radius:6px;display:inline-block;background:rgba(124,92,255,.15);color:#a78bfa;border:1px solid rgba(124,92,255,.2);margin-left:6px;vertical-align:middle }
       .cmt-add-btn{ width:100%;padding:13px;border-radius:14px;border:1.5px dashed rgba(124,92,255,.35);background:rgba(124,92,255,.05);color:rgba(124,92,255,.9);font-size:13px;font-weight:600;cursor:pointer;transition:background .14s,border-color .14s }
       .cmt-add-btn:hover{ background:rgba(124,92,255,.1);border-color:rgba(124,92,255,.55) }
+      .cmt-month-nav{ display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:6px }
+      .cmt-month-btn{ min-width:38px;height:34px;border-radius:10px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.05);color:#e5e7eb;font-size:14px;font-weight:700;cursor:pointer;padding:0 10px }
+      .cmt-month-btn:hover{ background:rgba(124,92,255,.15) }
+      .cmt-month-lbl{ flex:1;text-align:center;font-size:13px;font-weight:800;text-transform:capitalize }
+      .cmt-month-lbl small{ display:block;font-size:10px;font-weight:600;color:rgba(255,255,255,.4);text-transform:none }
     `;
     document.head.appendChild(s);
   }
@@ -22404,18 +22466,18 @@ function renderFinanceCommitmentsTab(){
     return map[st]||st;
   };
 
-  const bucketOrder = ['hoy','esta semana','urgente','postergable'];
+  const bucketOrder = ['hoy','esta semana','urgente','postergable','mes'];
   const buckets = {};
   model.instances.forEach(i=>{
     const due = new Date(`${i.dueDate}T12:00:00`);
     const diff = Math.floor((due-now)/(24*60*60*1000));
     if(["pending","partial"].includes(String(i.status||"pending")) && due < now) i.status = "overdue";
-    const b = diff<=0?'hoy':(diff<=7?'esta semana':(diff<=14?'urgente':'postergable'));
+    const b = !isCurrentView ? 'mes' : (diff<=0?'hoy':(diff<=7?'esta semana':(diff<=14?'urgente':'postergable')));
     if(!buckets[b]) buckets[b]=[];
     buckets[b].push(i);
   });
 
-  const bucketLabel = {'hoy':'\uD83D\uDCC5 Para hoy','esta semana':'\u26A1 Esta semana','urgente':'\u23F0 Pr\u00F3ximos 14 d\u00EDas','postergable':'\uD83D\uDCC6 Resto del mes'};
+  const bucketLabel = {'hoy':'\uD83D\uDCC5 Para hoy','esta semana':'\u26A1 Esta semana','urgente':'\u23F0 Pr\u00F3ximos 14 d\u00EDas','postergable':'\uD83D\uDCC6 Resto del mes','mes':`\uD83D\uDCC6 ${_cmtMonthLabel(viewMk)}`};
 
   const instRows = bucketOrder.filter(b=>buckets[b]?.length).map(b=>`
     <div class="cmt-group-head">${bucketLabel[b]}</div>
@@ -22439,7 +22501,7 @@ function renderFinanceCommitmentsTab(){
             </div>
           </div>
           <div class="cmt-card-actions">
-            <button class="cmt-action-btn pay" onclick="event.stopPropagation();openFinanceCommitmentPayModal('${i.id}')">&#x1F4B3; Pagar</button>
+            <button class="cmt-action-btn pay" onclick="event.stopPropagation();openFinanceCommitmentPayModal('${i.id}')">${viewMk>currentMk && !Number(i.paidAmount||0) ? '&#x1F9FE; Recibo' : '&#x1F4B3; Pagar'}</button>
             <button class="cmt-action-btn edit" onclick="event.stopPropagation();openCommitmentProfile('${tplId}')">&#x1F4C8; Perfil</button>
             <button class="cmt-action-btn edit" onclick="event.stopPropagation();openFinanceCommitmentModalById('${tplId}')">&#x270F;&#xFE0F; Editar</button>
             <button class="cmt-action-btn del" onclick="event.stopPropagation();deleteFinanceCommitment('${tplId}')">&#x1F5D1;&#xFE0F;</button>
@@ -22453,6 +22515,12 @@ function renderFinanceCommitmentsTab(){
 
   return `
     <div class="cmt-wrap">
+      <div class="cmt-month-nav">
+        <button class="cmt-month-btn" onclick="financeCommitmentsSetMonth(-1)" aria-label="Mes anterior">&#x25C0;</button>
+        <div class="cmt-month-lbl">${_cmtMonthLabel(viewMk)}<small>${isCurrentView ? 'mes actual' : (viewMk>currentMk ? 'pr&oacute;ximo &middot; registra aqu&iacute; los recibos que ya llegaron' : 'mes pasado')}</small></div>
+        ${isCurrentView ? '' : `<button class="cmt-month-btn" onclick="financeCommitmentsSetMonth(0)">Hoy</button>`}
+        <button class="cmt-month-btn" onclick="financeCommitmentsSetMonth(1)" aria-label="Mes siguiente">&#x25B6;</button>
+      </div>
       <div class="cmt-summary">
         <div class="cmt-sum-card c-purple"><div class="cmt-sum-val">S/ ${fmt(model.total)}</div><div class="cmt-sum-lbl">Total mes</div></div>
         <div class="cmt-sum-card c-green"><div class="cmt-sum-val">S/ ${fmt(model.paid)}</div><div class="cmt-sum-lbl">Pagado</div></div>
@@ -22462,7 +22530,7 @@ function renderFinanceCommitmentsTab(){
         <div class="cmt-sum-card c-green"><div class="cmt-sum-val">${resolvedPct}%</div><div class="cmt-sum-lbl">Resuelto</div></div>
       </div>
       <div class="cmt-prog-wrap">
-        <div class="cmt-prog-top"><span>Compromisos resueltos este mes</span><span class="cmt-prog-pct">${resolvedPct}%</span></div>
+        <div class="cmt-prog-top"><span>Compromisos resueltos ${isCurrentView ? 'este mes' : 'en ' + _cmtMonthLabel(viewMk)}</span><span class="cmt-prog-pct">${resolvedPct}%</span></div>
         <div class="cmt-prog-track"><div class="cmt-prog-fill" style="width:${resolvedPct}%"></div></div>
       </div>
       ${instRows || '<div style="text-align:center;padding:32px 16px;color:rgba(255,255,255,.3)"><div style="font-size:36px;margin-bottom:10px">&#x1F4CB;</div><div style="font-size:13px">Sin compromisos para este mes.</div></div>'}
@@ -22484,6 +22552,8 @@ try{
   window.saveFinanceCommitment = saveFinanceCommitment;
   window.deleteFinanceCommitment = deleteFinanceCommitment;
   window.saveFinanceCommitmentPayment = saveFinanceCommitmentPayment;
+  window.financeCommitmentsSetMonth = financeCommitmentsSetMonth;
+  window.openFinanceCommitmentForMonth = openFinanceCommitmentForMonth;
 }catch(e){}
 
 // Draw pillars chart after finance render

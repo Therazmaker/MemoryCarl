@@ -136,6 +136,18 @@ export function buildCommitmentProfile(template, instances = [], ledger = [], op
   const forecast = variable && recent.length ? round2(recent.reduce((a, b) => a + b, 0) / recent.length) : round2(base || last?.paid || 0);
   const total12 = round2(values.reduce((a, b) => a + b, 0));
 
+  // Recibo del mes siguiente ya registrado (llega antes de que empiece el mes)
+  const nextMk = shiftMonth(current, 1);
+  const nextInst = byMonth.get(nextMk) || null;
+  const nextReceipt = nextInst && nextInst.receiptAt && Number(nextInst.expectedAmount) > 0
+    ? {
+        mk: nextMk,
+        label: monthShortLabel(nextMk),
+        amount: round2(nextInst.expectedAmount),
+        vsLast: last && last.paid > 0 ? Math.round(((Number(nextInst.expectedAmount) - last.paid) / last.paid) * 100) : null,
+      }
+    : null;
+
   const insights = [];
   if (last && changeVsPrev !== null && Math.abs(changeVsPrev) >= 3) {
     insights.push({ tone: changeVsPrev > 0 ? "up" : "down", text: `${changeVsPrev > 0 ? "Subió" : "Bajó"} ${Math.abs(changeVsPrev)}% frente al mes anterior (S/ ${fmt(prev.paid)} → S/ ${fmt(last.paid)}).` });
@@ -149,6 +161,9 @@ export function buildCommitmentProfile(template, instances = [], ledger = [], op
   }
   if (streak >= 3) insights.push({ tone: "good", text: `Llevas ${streak} meses seguidos pagándolo a tiempo.` });
   else if (timed.length >= 3 && punctuality !== null && punctuality < 60) insights.push({ tone: "bad", text: `Sueles pagarlo tarde: a tiempo solo el ${punctuality}% de las veces.` });
+  if (nextReceipt && nextReceipt.vsLast !== null && Math.abs(nextReceipt.vsLast) >= 3) {
+    insights.push({ tone: nextReceipt.vsLast > 0 ? "up" : "down", text: `El recibo de ${nextReceipt.label} (S/ ${fmt(nextReceipt.amount)}) ${nextReceipt.vsLast > 0 ? "sube" : "baja"} ${Math.abs(nextReceipt.vsLast)}% frente al último pago.` });
+  }
   if (!paidMonths.length) insights.push({ tone: "neutral", text: "Aún no hay pagos registrados. El perfil se llena a medida que lo pagues cada mes." });
 
   return {
@@ -170,6 +185,8 @@ export function buildCommitmentProfile(template, instances = [], ledger = [], op
     streak,
     variable,
     forecast,
+    nextMk,
+    nextReceipt,
     total12,
     insights,
   };

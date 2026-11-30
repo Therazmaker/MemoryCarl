@@ -3,7 +3,7 @@
  * MemoryCarl · Finanzas
  */
 
-import { buildCommitmentProfile, commitmentMiniStats } from "./finance_commitment_profile.js";
+import { buildCommitmentProfile, commitmentMiniStats, monthShortLabel } from "./finance_commitment_profile.js";
 
 const ui = { templateId: null, selected: null };
 
@@ -123,7 +123,9 @@ function profileHtml() {
         <div><b>S/ ${fmt(p.total12)}</b><span>en 12 meses</span></div>
       </div>
 
-      <div class="cpForecast">🔮 El mes que viene, estimado: <b>S/ ${fmt(p.forecast)}</b>${p.variable ? " (promedio de los últimos 3)" : ""}</div>
+      ${p.nextReceipt
+        ? `<div class="cpForecast">🧾 Recibo de ${esc(p.nextReceipt.label)}: <b>S/ ${fmt(p.nextReceipt.amount)}</b>${p.nextReceipt.vsLast !== null && p.nextReceipt.vsLast !== 0 ? ` (${p.nextReceipt.vsLast > 0 ? "+" : "−"}${Math.abs(p.nextReceipt.vsLast)}% vs último pago)` : ""}</div>`
+        : `<div class="cpForecast">🔮 El mes que viene, estimado: <b>S/ ${fmt(p.forecast)}</b>${p.variable ? " (promedio de los últimos 3)" : ""}</div>`}
 
       ${p.insights.length ? `<div class="cpInsights">${p.insights.map((i) => `<div class="cpIns cpIns--${i.tone}">${esc(i.text)}</div>`).join("")}</div>` : ""}
 
@@ -139,6 +141,7 @@ function profileHtml() {
 
       <div class="cpActions">
         ${curInst && !["paid", "covered_by_debt", "cancelled"].includes(String(curInst.status)) ? `<button type="button" class="cpBtn" onclick="cpClose();openFinanceCommitmentPayModal('${esc(curInst.id)}')">💳 Pagar este mes</button>` : ""}
+        <button type="button" class="cpBtnGhost" onclick="cpClose();openFinanceCommitmentForMonth('${esc(tpl.id)}','${esc(p.nextMk)}')">🧾 Recibo de ${esc(monthShortLabel(p.nextMk))}</button>
         <button type="button" class="cpBtnGhost" onclick="cpClose();openFinanceCommitmentModalById('${esc(tpl.id)}')">✏️ Editar</button>
       </div>
     </div>`;
@@ -221,7 +224,7 @@ function css() {
   .cpRowS { font-size: 11.5px; color: rgba(255,255,255,.5); }
   .cpRowA { font-weight: 800; color: #fff; text-align: right; }
   .cpRowA small { font-weight: 500; color: rgba(255,255,255,.45); }
-  .cpActions { display: flex; gap: 8px; margin-top: 14px; }
+  .cpActions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
   .cpActions > * { flex: 1; }
   .cpBtn { background: #7c5cff; color: #fff; border: none; border-radius: 12px; padding: 11px; font-weight: 800; cursor: pointer; }
   .cpBtnGhost { background: rgba(255,255,255,.06); color: #e5e7eb; border: 1px solid rgba(255,255,255,.12); border-radius: 12px; padding: 11px; font-weight: 700; cursor: pointer; }
