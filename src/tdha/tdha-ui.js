@@ -9,14 +9,17 @@
  */
 
 import { STATES, SIGNALS, FACTORS, detectLocal, autoFactors, dailyView, patterns, signalCounts, parseTdhaReply, tdhaSystemPrompt, factorInfo, signalInfo, hookStatus, hookSpending, hookStats, forgetStats, forgetInfo, FORGET_KINDS } from "./tdhaEngine.js";
-import { loadTdha, addEntry, updateEntry, deleteEntry, pushChat, clearChat, upsertHook, updateHook, deleteHook, addForget, updateForget, deleteForget } from "./tdhaStore.js";
+import { loadTdha, addEntry, updateEntry, deleteEntry, pushChat, clearChat, upsertHook, updateHook, deleteHook, addForget, updateForget, deleteForget, activeTest, startTest, addTestQuestion, answerTestQuestion, finishTest, cancelTest, setInsightStatus, deleteInsight } from "./tdhaStore.js";
+import { TEST_FOCUS, INSIGHT_KINDS, MAX_QUESTIONS, buildDataDigest, pastQuestions, testSystemPrompt, buildTestTurn, parseTestReply, insightsPromptBlock } from "./tdhaTest.js";
+import { loadScales } from "../scales/dailyScalesStore.js";
+import { getAllDays } from "../day/dayStore.js";
 import { callClaude } from "../shopping/shoppingAi.js";
 import { geminiJson } from "../shopping/basketBrain.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const ui = { busy: false, editing: null };
+const ui = { busy: false, editing: null, testBusy: false, testError: "", testPick: [], lastTestId: null };
 
 const appState = () => (typeof window !== "undefined" && window.state) || {};
 const dayLabel = (k) => { const d = new Date(`${k}T12:00:00`); return d.toLocaleDateString("es-PE", { weekday: "short", day: "numeric" }); };
@@ -208,8 +211,120 @@ function insightsHtml(entries) {
     </details>`;
 }
 
+// ---------- 🧪 Test guiado ----------
+
+function insightRow(i) {
+  const k = INSIGHT_KINDS[i.kind] || INSIGHT_KINDS.senal;
+  const btn = (v, label) => `<button class="tdMini ${i.status === v ? "tdOn" : ""}" data-td-ins="${esc(i.id)}" data-v="${v}">${label}</button>`;
+  return `
+    <div class="tdIns ${i.status === "no" ? "tdDone" : ""}">
+      <div><b>${k.emoji} ${esc(i.text)}</b></div>
+      ${i.evidence ? `<div class="tdPatWhy">${esc(i.evidence)} · confianza ${esc(i.confidence || "baja")}</div>` : ""}
+      <div class="tdHookBtns tdInsBtns">${btn("si", "✅ Sí, me pasa")}${btn("nose", "🤔 No sé")}${btn("no", "❌ No")}<button class="tdMini" data-td-ins-del="${esc(i.id)}" title="Borrar">🗑</button></div>
+    </div>`;
+}
+
+function learnedHtml(insights) {
+  const live = (insights || []).filter((i) => i && !i.deleted && i.text);
+  if (!live.length) return "";
+  const order = { null: 0, undefined: 0, nose: 1, si: 2, no: 3 };
+  const list = [...live].sort((a, b) => (order[a.status] - order[b.status]) || (b.ts - a.ts)).slice(0, 20);
+  const pending = live.filter((i) => !i.status).length;
+  return `
+    <details class="tdCard" open>
+      <summary>🧪 Lo que Carl va aprendiendo de ti</summary>
+      <div class="tdHint">Son hipótesis de los tests${pending ? ` · ${pending} por confirmar` : ""}. Lo que marques ✅ Carl lo usa en el chat; lo que marques ❌ no lo vuelve a sugerir.</div>
+      ${list.map(insightRow).join("")}
+    </details>`;
+}
+
+function testPanelHtml(test, insights) {
+  if (!test) {
+    const done = ui.lastTestId ? loadTdha().tests.find((t) => t.id === ui.lastTestId && t.finishedAt) : null;
+    if (!done) return "";
+    const found = (insights || []).filter((i) => i.testId === done.id && !i.deleted);
+    return `
+      <div class="tdTest">
+        <div class="tdTestHead"><b>🧪 Test terminado</b><button class="tdMini" data-td-test-close>Cerrar</button></div>
+        ${done.summary ? `<div class="tdBubble tdTestQ">${esc(done.summary)}</div>` : ""}
+        ${found.length ? `<div class="tdColTitle">¿Te reconoces? Confirma o descarta:</div>${found.map(insightRow).join("")}` : ""}
+        ${done.nextFocus ? `<div class="tdHint">Para el próximo test: ${esc(done.nextFocus)}</div>` : ""}
+      </div>`;
+  }
+  const answered = (test.qa || []).filter((q) => q.answer !== undefined);
+  const current = (test.qa || []).find((q) => q.answer === undefined);
+  const prev = answered.length ? `<details class="tdTestPrev"><summary>Lo que ya respondiste (${answered.length})</summary>${answered.map((q, i) => `<div class="tdTestQA"><b>${i + 1}. ${esc(q.q)}</b><div>→ ${esc(q.answer || "(saltada)")}</div></div>`).join("")}</details>` : "";
+  let body = "";
+  if (ui.testBusy) body = `<div class="tdTyping">🧠 Carl está mirando tus respuestas y tu bitácora…</div>`;
+  else if (ui.testError) body = `<div class="tdHint">⚠️ ${esc(ui.testError)}</div><button class="tdMini" data-td-test-retry>Reintentar</button>`;
+  else if (current) {
+    body = `
+      <div class="tdTestNum">Pregunta ${answered.length + 1}${current.multi ? " · puedes elegir varias" : ""}</div>
+      <div class="tdBubble tdTestQ">${esc(current.q)}</div>
+      ${current.why ? `<div class="tdHint">💭 ${esc(current.why)}</div>` : ""}
+      <div class="tdChips">${(current.options || []).map((o, i) => `<button class="tdChip tdChipAdd ${ui.testPick.includes(i) ? "tdOn" : ""}" data-td-opt="${i}">${esc(o)}</button>`).join("")}</div>
+      <textarea id="tdTestInput" class="tdInput" rows="2" placeholder="O cuéntamelo con tus palabras (opcional)…"></textarea>
+      <div class="tdTestBtns">
+        <button class="tdMini" data-td-test-skip>Saltar</button>
+        <button class="tdMini" data-td-test-end>Terminar ya</button>
+        <button class="tdSend tdSendWide" data-td-test-answer>Responder</button>
+      </div>`;
+  }
+  return `
+    <div class="tdTest">
+      <div class="tdTestHead"><b>🧪 Test · ${esc((TEST_FOCUS.find((f) => f.id === test.focus) || TEST_FOCUS[3]).label)}</b><button class="tdMini" data-td-test-cancel title="Salir sin guardar hallazgos">✕</button></div>
+      ${prev}
+      ${body}
+    </div>`;
+}
+
+function testStartHtml() {
+  return `
+    <div class="tdTest">
+      <div class="tdTestHead"><b>🧪 Hazme un test</b><button class="tdMini" data-td-test-pick-close>✕</button></div>
+      <div class="tdHint">Carl te hace unas ${MAX_QUESTIONS - 2}–${MAX_QUESTIONS} preguntas, una a la vez, usando tu Bitácora 1–10, tu sueño, tu ánimo y tu Diario. No necesitas saber qué te pasa: pregunta por escenas concretas, tu cuerpo y lo que otros te dicen. Cada test pregunta cosas nuevas.</div>
+      <div class="tdChips">${TEST_FOCUS.map((f) => `<button class="tdQuickBtn" data-td-test-start="${f.id}">${f.emoji} ${esc(f.label)}</button>`).join("")}</div>
+    </div>`;
+}
+
+function testInput() {
+  const s = appState();
+  const { entries } = loadTdha();
+  let journalDays = [];
+  try { journalDays = getAllDays(); } catch (_e) {}
+  return {
+    scales: loadScales(),
+    sleepLog: Array.isArray(s.sleepLog) ? s.sleepLog : [],
+    moodDaily: s.moodDaily && typeof s.moodDaily === "object" ? s.moodDaily : {},
+    moodScoreOf: typeof window !== "undefined" && typeof window.moodScoreOf === "function" ? window.moodScoreOf : null,
+    entries,
+    journalDays,
+  };
+}
+
+async function askTest(testId, { forceFinish = false } = {}) {
+  const c = getClaudeSettings() || {};
+  let g = {};
+  try { g = getNeuroChatSettings() || {}; } catch (_e) {}
+  const { tests, insights } = loadTdha();
+  const test = tests.find((t) => t.id === testId);
+  if (!test) return { error: "No encontré el test." };
+  const user = buildTestTurn({ test, digest: buildDataDigest(testInput()), past: pastQuestions(tests, testId), insights, forceFinish });
+  const system = testSystemPrompt();
+  const tries = [];
+  if (c.apiKey) tries.push(() => callClaude([{ role: "system", content: system }, { role: "user", content: user }], c.apiKey, c.model));
+  if ((g.apiKey || "").trim().length > 8) tries.push(() => geminiJson({ system, user, apiKey: g.apiKey, model: g.model || "gemini-2.5-flash" }));
+  if (!tries.length) return { error: "El test necesita IA: configura la clave de Claude (o Gemini) en Ajustes." };
+  let lastErr = "";
+  for (const run of tries) {
+    try { const r = parseTestReply(await run()); if (r) return { result: r }; lastErr = "La respuesta de la IA no se entendió."; } catch (e) { lastErr = e?.message || "Error de conexión"; }
+  }
+  return { error: lastErr || "No pude seguir con el test." };
+}
+
 export function viewTdha() {
-  const { entries, chat, hooks, forgets } = loadTdha();
+  const { entries, chat, hooks, forgets, insights } = loadTdha();
+  const test = activeTest();
   const byId = new Map(entries.map((e) => [e.id, e]));
   const msgs = chat.map((m) => m.role === "user"
     ? `<div class="tdMsg tdMsgUser"><div class="tdBubble">${esc(m.text).replace(/\n/g, "<br>")}</div></div>`
@@ -222,13 +337,16 @@ export function viewTdha() {
         <span>¿Cómo estás ahora?</span>
         ${Object.values(STATES).map((s) => `<button class="tdQuickBtn" data-td-quick="${s.id}">${s.emoji} ${esc(s.label)}</button>`).join("")}
         <button class="tdQuickBtn" data-td-forgot>💨 Se me olvidó…</button>
+        ${test ? "" : `<button class="tdQuickBtn tdTestBtn" data-td-test-open>🧪 Hazme un test</button>`}
       </div>
+      ${test ? testPanelHtml(test, insights) : ui.testPicking ? testStartHtml() : testPanelHtml(null, insights)}
       <div class="tdLog" id="tdLog">${intro}${msgs}${ui.busy ? `<div class="tdTyping">🧠 Carl está entendiendo…</div>` : ""}</div>
       <div class="tdInputBar">
         <textarea id="tdInput" class="tdInput" rows="2" placeholder="Cuéntame cómo estás o qué pasó…"></textarea>
         <button id="tdSend" class="tdSend" ${ui.busy ? "disabled" : ""}>➤</button>
       </div>
       <div class="tdRow"><button class="tdMini" data-td-clear>🧹 Limpiar chat (los registros se quedan)</button></div>
+      ${learnedHtml(insights)}
       ${insightsHtml(entries)}
       ${visualsHtml(entries, hooks, forgets)}
     </div>`;
@@ -238,13 +356,13 @@ async function askAi(text) {
   const c = getClaudeSettings() || {};
   let g = {};
   try { g = getNeuroChatSettings() || {}; } catch (_e) {}
-  const { entries, chat } = loadTdha();
+  const { entries, chat, insights } = loadTdha();
   const p = patterns(entries);
   const recentDays = dailyView(entries).slice(0, 10).map((d) => `${d.day}: ${d.state ? STATES[d.state].label : "?"} · señales ${[...d.signals].join(", ") || "-"} · activaciones ${[...d.factors].join(", ") || "-"}`).join("\n");
   const pat = p.days >= p.need ? `Le ayuda: ${p.helps.map((h) => h.label).join(", ") || "-"}. Le desordena: ${p.hurts.map((h) => h.label).join(", ") || "-"}.` : "Aún pocos días para ver patrones.";
   const history = chat.slice(-8).map((m) => `${m.role === "user" ? "Persona" : "Carl"}: ${m.text}`).join("\n");
   const now = new Date();
-  const system = `${tdhaSystemPrompt()}\n\nHoy: ${now.toLocaleString("es-PE", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}.\nÚltimos días:\n${recentDays || "(sin registros)"}\nPatrones: ${pat}\nConversación reciente:\n${history || "(nueva)"}`;
+  const system = `${tdhaSystemPrompt()}\n\nHoy: ${now.toLocaleString("es-PE", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}.\nÚltimos días:\n${recentDays || "(sin registros)"}\nPatrones: ${pat}${insightsPromptBlock(insights)}\nConversación reciente:\n${history || "(nueva)"}`;
   const tries = [];
   if (c.apiKey) tries.push(() => callClaude([{ role: "system", content: system }, { role: "user", content: text }], c.apiKey, c.model));
   if ((g.apiKey || "").trim().length > 8) tries.push(() => geminiJson({ system, user: text, apiKey: g.apiKey, model: g.model || "gemini-2.5-flash" }));
@@ -349,6 +467,68 @@ export function wireTdha(root, rerender) {
   root.querySelectorAll("[data-td-hook-end]").forEach((b) => b.addEventListener("click", () => { updateHook(b.dataset.tdHookEnd, { endedTs: Date.now() }); try { window.persist?.(); } catch (_e) {} rerender(); }));
   root.querySelectorAll("[data-td-hook-back]").forEach((b) => b.addEventListener("click", () => { updateHook(b.dataset.tdHookBack, { endedTs: undefined, lastTs: Date.now() }); try { window.persist?.(); } catch (_e) {} rerender(); }));
   root.querySelectorAll("[data-td-hook-del]").forEach((b) => b.addEventListener("click", () => { if (!confirm("¿Borrar este enganche?")) return; deleteHook(b.dataset.tdHookDel); try { window.persist?.(); } catch (_e) {} rerender(); }));
+  // ---- 🧪 Test ----
+  const persistNow = () => { try { window.persist?.(); } catch (_e) {} };
+  const nextStep = async (testId, opts = {}) => {
+    ui.testBusy = true; ui.testError = ""; ui.testPick = [];
+    rerender();
+    const { result, error } = await askTest(testId, opts);
+    ui.testBusy = false;
+    if (error) ui.testError = error;
+    else if (result.done) { finishTest(testId, result); ui.lastTestId = testId; }
+    else addTestQuestion(testId, result);
+    persistNow();
+    rerender();
+  };
+  root.querySelector("[data-td-test-open]")?.addEventListener("click", () => { ui.testPicking = true; ui.lastTestId = null; rerender(); });
+  root.querySelector("[data-td-test-pick-close]")?.addEventListener("click", () => { ui.testPicking = false; rerender(); });
+  root.querySelectorAll("[data-td-test-start]").forEach((b) => b.addEventListener("click", () => {
+    ui.testPicking = false;
+    const t = startTest(b.dataset.tdTestStart);
+    nextStep(t.id);
+  }));
+  root.querySelectorAll("[data-td-opt]").forEach((b) => b.addEventListener("click", () => {
+    const t = activeTest();
+    const q = t && (t.qa || []).find((x) => x.answer === undefined);
+    if (!q) return;
+    const i = Number(b.dataset.tdOpt);
+    const typed = String(root.querySelector("#tdTestInput")?.value || "").trim();
+    if (!q.multi && !typed) { answerTestQuestion(t.id, q.options[i]); nextStep(t.id); return; }
+    ui.testPick = q.multi ? (ui.testPick.includes(i) ? ui.testPick.filter((x) => x !== i) : [...ui.testPick, i]) : [i];
+    root.querySelectorAll("[data-td-opt]").forEach((x) => x.classList.toggle("tdOn", ui.testPick.includes(Number(x.dataset.tdOpt))));
+  }));
+  root.querySelector("[data-td-test-answer]")?.addEventListener("click", () => {
+    const t = activeTest();
+    const q = t && (t.qa || []).find((x) => x.answer === undefined);
+    if (!q) return;
+    const typed = String(root.querySelector("#tdTestInput")?.value || "").trim();
+    const picked = ui.testPick.map((i) => q.options[i]).filter(Boolean);
+    const answer = [picked.join(", "), typed].filter(Boolean).join(". ");
+    if (!answer) { try { window.toast?.("Elige una opción o escribe algo (o toca Saltar)"); } catch (_e) {} return; }
+    answerTestQuestion(t.id, answer);
+    nextStep(t.id);
+  });
+  root.querySelector("[data-td-test-skip]")?.addEventListener("click", () => { const t = activeTest(); if (!t) return; answerTestQuestion(t.id, ""); nextStep(t.id); });
+  root.querySelector("[data-td-test-end]")?.addEventListener("click", () => {
+    const t = activeTest();
+    if (!t) return;
+    if (!(t.qa || []).some((q) => q.answer !== undefined)) { cancelTest(t.id); persistNow(); rerender(); return; }
+    nextStep(t.id, { forceFinish: true });
+  });
+  root.querySelector("[data-td-test-retry]")?.addEventListener("click", () => { const t = activeTest(); if (t) nextStep(t.id); });
+  root.querySelector("[data-td-test-cancel]")?.addEventListener("click", () => {
+    const t = activeTest();
+    if (!t || !confirm("¿Salir del test? Lo respondido se guarda, pero no se sacan hallazgos.")) return;
+    cancelTest(t.id); ui.testError = ""; persistNow(); rerender();
+  });
+  root.querySelector("[data-td-test-close]")?.addEventListener("click", () => { ui.lastTestId = null; rerender(); });
+  root.querySelectorAll("[data-td-ins]").forEach((b) => b.addEventListener("click", () => {
+    const cur = loadTdha().insights.find((x) => x.id === b.dataset.tdIns);
+    setInsightStatus(b.dataset.tdIns, cur?.status === b.dataset.v ? null : b.dataset.v);
+    persistNow(); rerender();
+  }));
+  root.querySelectorAll("[data-td-ins-del]").forEach((b) => b.addEventListener("click", () => { if (!confirm("¿Borrar este hallazgo?")) return; deleteInsight(b.dataset.tdInsDel); persistNow(); rerender(); }));
+
   root.querySelector("[data-td-clear]")?.addEventListener("click", () => {
     if (!confirm("¿Limpiar la conversación? Los registros y patrones se quedan.")) return;
     clearChat();
@@ -406,5 +586,18 @@ function tdCss() {
   .tdHook { display:flex; justify-content:space-between; gap:8px; align-items:center; padding:6px 0; border-bottom:1px solid rgba(255,255,255,.05); font-size:13px; }
   .tdHookBtns { display:flex; gap:4px; flex:none; }
   .tdDone { opacity:.55; }
+  .tdOn { border-color:#7c5cff !important; background:rgba(124,92,255,.3) !important; }
+  .tdTestBtn { border-color:rgba(124,92,255,.5); background:rgba(124,92,255,.18); }
+  .tdTest { display:flex; flex-direction:column; gap:8px; padding:12px; border-radius:14px; border:1px solid rgba(124,92,255,.4); background:rgba(124,92,255,.08); }
+  .tdTestHead { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .tdTestNum { font-size:12px; opacity:.75; }
+  .tdTestQ { background:rgba(255,255,255,.07); font-size:15px; }
+  .tdTestBtns { display:flex; gap:6px; justify-content:flex-end; align-items:center; flex-wrap:wrap; }
+  .tdSendWide { width:auto; height:38px; padding:0 16px; font-size:14px; }
+  .tdTestPrev { font-size:12px; opacity:.85; }
+  .tdTestPrev > summary { cursor:pointer; }
+  .tdTestQA { padding:5px 0; border-bottom:1px solid rgba(255,255,255,.05); }
+  .tdIns { display:flex; flex-direction:column; gap:4px; padding:8px 0; border-bottom:1px solid rgba(255,255,255,.06); font-size:13px; }
+  .tdInsBtns { flex-wrap:wrap; }
   </style>`;
 }
