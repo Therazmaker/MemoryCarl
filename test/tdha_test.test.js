@@ -56,7 +56,7 @@ test("turno: lleva el foco, lo respondido, preguntas pasadas y descartes", () =>
   const past = pastQuestions(tests, "t2");
   assert.equal(past.length, 1);
   const turn = buildTestTurn({ test: tests[1], digest: "DATOS", past, insights: [{ kind: "desregula", text: "El ruido", status: "no" }, { kind: "regula", text: "Caminar", status: "si" }] });
-  assert.match(turn, /Lo que otros ven en mí/);
+  assert.match(turn, /Lo que no noto de mí/);
   assert.match(turn, /interrumpes\?.*Mi pareja/);
   assert.match(turn, /Persona: Celular/);
   assert.ok(!turn.includes("Persona: undefined"), "la pregunta sin responder no va");

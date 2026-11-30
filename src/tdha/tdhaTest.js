@@ -14,7 +14,7 @@ import { STATES, SIGNALS, FACTORS, dailyView, factorInfo, signalInfo } from "./t
 export const TEST_FOCUS = [
   { id: "desregula", emoji: "🔴", label: "Qué me desregula" },
   { id: "regula", emoji: "🟢", label: "Qué me regula" },
-  { id: "otros", emoji: "👀", label: "Lo que otros ven en mí" },
+  { id: "otros", emoji: "🔍", label: "Lo que no noto de mí" },
   { id: "libre", emoji: "🎲", label: "Tú decide, Carl" },
 ];
 
@@ -22,7 +22,7 @@ export const INSIGHT_KINDS = {
   desregula: { emoji: "🔴", label: "Te desregula" },
   regula: { emoji: "🟢", label: "Te regula" },
   senal: { emoji: "🚨", label: "Señal de alerta" },
-  otros: { emoji: "👀", label: "Lo que otros notan" },
+  otros: { emoji: "🔍", label: "Lo que no notas de ti" },
 };
 
 export const MAX_QUESTIONS = 10;
