@@ -69,7 +69,47 @@ textarea,
   <script src="https://cdn.jsdelivr.net/npm/vis-network@9.1.9/dist/vis-network.min.js"></script>
 <script src="./src/merge/merge.js"></script>
   <script src="./src/neuroclaw/neuroclaw.js"></script>
-  <script type="module" src="./src/main.js?v=2099"></script>
+  <script>
+  // Vigilante de arranque: si el teléfono mezcla archivos viejos (caché) con nuevos, la app no carga.
+  // Si al terminar de cargar no arrancó (o a los 30 s), ofrece actualizar: vuelve a bajar cada
+  // archivo de la app saltándose la caché y recarga.
+  (function () {
+    var shown = false;
+    function show(msg) {
+      if (shown || window.__mcBooted) return;
+      shown = true;
+      var d = document.createElement("div");
+      d.id = "mcBootFix";
+      d.style.cssText = "position:fixed;inset:0;z-index:99999;background:#12121a;color:#eee;font-family:system-ui,sans-serif;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;padding:24px;text-align:center";
+      d.innerHTML = '<div style="font-size:40px">🧠</div><div style="font-size:18px;font-weight:700">La app no terminó de cargar</div>' +
+        '<div style="font-size:14px;opacity:.75;max-width:340px">Seguramente el teléfono guardó una versión vieja. Toca el botón para bajar la nueva (tus datos no se borran).</div>' +
+        '<button id="mcBootFixBtn" style="border:none;border-radius:12px;background:#7c5cff;color:#fff;font-size:16px;padding:12px 22px">🔄 Actualizar app</button>' +
+        '<div style="font-size:11px;opacity:.45;max-width:340px;word-break:break-word">' + String(msg || "").replace(/[<>&]/g, "") + '</div>';
+      document.body.appendChild(d);
+      document.getElementById("mcBootFixBtn").onclick = function () {
+        this.disabled = true;
+        this.textContent = "Actualizando…";
+        var urls = [];
+        try {
+          performance.getEntriesByType("resource").forEach(function (e) {
+            if (e.name.indexOf(location.origin) === 0 && /\.(m?js|css|html|json|webmanifest)(\?|$)/.test(e.name)) urls.push(e.name);
+          });
+        } catch (_e) {}
+        urls.push(location.origin + location.pathname);
+        var jobs = urls.map(function (u) { return fetch(u, { cache: "reload" }).catch(function () {}); });
+        try { if (window.caches) jobs.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); })); } catch (_e) {}
+        try { if (navigator.serviceWorker) jobs.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.update().catch(function () {}); })); })); } catch (_e) {}
+        Promise.all(jobs).then(function () { location.reload(); }, function () { location.reload(); });
+      };
+    }
+    // Los módulos se ejecutan antes de "load": si al cargar la página la app no arrancó, algo falló.
+    var lastErr = "";
+    window.addEventListener("error", function (e) { if (!window.__mcBooted && e && e.message) lastErr = e.message; });
+    window.addEventListener("load", function () { setTimeout(function () { show(lastErr || "No arrancó."); }, 2500); });
+    setTimeout(function () { show(lastErr || "No arrancó a tiempo."); }, 30000);
+  })();
+  </script>
+  <script type="module" src="./src/main.js?v=2100"></script>
 
 <script>
 // === Auto-grow textareas for CalcQuest ===

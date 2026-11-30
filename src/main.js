@@ -1,5 +1,7 @@
 import './finance/finance_core_v2.js?v=2050';
 import { buildPools, expensePoolId, expensesWithoutPool, resolvePoolRootId } from './finance/finance_pools.js';
+// Si se llega aquí, todos los módulos cargaron bien (lo revisa el vigilante de index.html)
+window.__mcBooted = true;
 (function mcConsoleLogsInterceptorInit(){
   if (window.__mcLogsInterceptor) return;
   window.__mcLogs = [];
