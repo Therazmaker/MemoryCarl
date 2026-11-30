@@ -11,6 +11,7 @@
 import { STATES, SIGNALS, FACTORS, detectLocal, autoFactors, dailyView, patterns, signalCounts, parseTdhaReply, tdhaSystemPrompt, factorInfo, signalInfo, hookStatus, hookSpending, hookStats, forgetStats, forgetInfo, FORGET_KINDS } from "./tdhaEngine.js";
 import { loadTdha, addEntry, updateEntry, deleteEntry, pushChat, clearChat, upsertHook, updateHook, deleteHook, addForget, updateForget, deleteForget, activeTest, startTest, addTestQuestion, answerTestQuestion, finishTest, cancelTest, setInsightStatus, deleteInsight } from "./tdhaStore.js";
 import { TEST_FOCUS, INSIGHT_KINDS, MAX_QUESTIONS, buildDataDigest, pastQuestions, testSystemPrompt, buildTestTurn, parseTestReply, insightsPromptBlock } from "./tdhaTest.js";
+import { CHECK_SIZE, pickCheckQuestions, scoreCheck, checkAccuracy, shiftState } from "./tdhaCheck.js";
 import { loadScales } from "../scales/dailyScalesStore.js";
 import { getAllDays } from "../day/dayStore.js";
 import { callClaude } from "../shopping/shoppingAi.js";
@@ -19,7 +20,7 @@ import { getClaudeSettings } from "../services/claudeClient.js";
 import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const ui = { busy: false, editing: null, testBusy: false, testError: "", testPick: [], lastTestId: null };
+const ui = { busy: false, editing: null, testBusy: false, testError: "", testPick: [], lastTestId: null, check: null, checkResultId: null };
 
 const appState = () => (typeof window !== "undefined" && window.state) || {};
 const dayLabel = (k) => { const d = new Date(`${k}T12:00:00`); return d.toLocaleDateString("es-PE", { weekday: "short", day: "numeric" }); };
@@ -278,6 +279,74 @@ function testPanelHtml(test, insights) {
     </div>`;
 }
 
+// ---------- ⚡ ¿Cómo estoy ahora? ----------
+
+function checkPanelHtml() {
+  const c = ui.check;
+  if (c) {
+    const q = c.questions[c.i];
+    const dots = c.questions.map((_, k) => `<i class="tdDot ${k < c.i ? "tdDotOn" : k === c.i ? "tdDotNow" : ""}"></i>`).join("");
+    return `
+      <div class="tdTest tdCheck">
+        <div class="tdTestHead"><b>⚡ ¿Cómo estoy ahora?</b><button class="tdMini" data-td-check-cancel>✕</button></div>
+        <div class="tdDots">${dots}</div>
+        ${q.personal ? `<div class="tdTestNum">🧪 De lo que aprendimos de ti</div>` : ""}
+        <div class="tdBubble tdTestQ">${esc(q.q)}</div>
+        <div class="tdCheckOpts">${q.options.map((o, k) => `<button class="tdQuickBtn tdCheckOpt" data-td-check-opt="${k}">${esc(o.label)}</button>`).join("")}</div>
+        <div class="tdTestBtns">${c.i > 0 ? `<button class="tdMini" data-td-check-back>← Atrás</button>` : ""}<button class="tdMini" data-td-check-skip>No sé, saltar</button></div>
+      </div>`;
+  }
+  const e = ui.checkResultId ? loadTdha().entries.find((x) => x.id === ui.checkResultId) : null;
+  if (!e?.check) return "";
+  const st = STATES[e.state] || STATES.yellow;
+  const { insights, entries } = loadTdha();
+  const p = patterns(entries);
+  const helps = [
+    ...insights.filter((i) => i && !i.deleted && i.status === "si" && i.kind === "regula").map((i) => i.text),
+    ...p.helps.slice(0, 3).map((h) => `${h.emoji} ${h.label}`),
+  ].slice(0, 3);
+  const fb = e.check.feedback;
+  const acc = checkAccuracy(entries);
+  return `
+    <div class="tdTest tdCheck">
+      <div class="tdTestHead"><b>⚡ Ahora mismo</b><button class="tdMini" data-td-check-close>Cerrar</button></div>
+      <div class="tdCheckRes tdCheckRes--${esc(e.state)}"><span class="tdCheckEmoji">${st.emoji}</span><span>${esc(st.label)}${e.check.computed !== e.state ? ` <small>(el chequeo decía ${esc(STATES[e.check.computed]?.label.toLowerCase() || "")})</small>` : ""}</span></div>
+      ${e.check.heavy?.length ? `<div class="tdHint">Lo que más pesó: ${e.check.heavy.map(esc).join(" · ")}</div>` : ""}
+      ${e.state !== "green" && helps.length ? `<div class="tdColTitle">Lo que te ha ayudado antes</div><div class="tdChips">${helps.map((h) => `<span class="tdChip">${esc(h)}</span>`).join("")}</div>` : ""}
+      <div class="tdColTitle">¿Te cuadra?</div>
+      <div class="tdChips">
+        <button class="tdMini ${fb === "ok" ? "tdOn" : ""}" data-td-check-fb="ok">✅ Sí</button>
+        <button class="tdMini ${fb === "worse" ? "tdOn" : ""}" data-td-check-fb="worse">🔺 Estoy peor</button>
+        <button class="tdMini ${fb === "better" ? "tdOn" : ""}" data-td-check-fb="better">🔻 Estoy mejor</button>
+      </div>
+      <div class="tdHint">Quedó anotado en tu registro de hoy.${acc.total >= 3 ? ` El chequeo te acierta ${acc.rate}% de las veces (${acc.total} respondidas).` : ""} Si quieres, cuéntale a Carl qué está pasando.</div>
+    </div>`;
+}
+
+function startCheck() {
+  const { entries, insights } = loadTdha();
+  ui.check = { questions: pickCheckQuestions({ entries, insights, size: CHECK_SIZE }), answers: [], i: 0 };
+  ui.checkResultId = null;
+  ui.testPicking = false;
+}
+
+function finishCheck() {
+  const c = ui.check;
+  ui.check = null;
+  const r = scoreCheck(c.questions, c.answers);
+  if (!r.state) return;
+  const st = appState();
+  const factors = [...new Set([...r.factors, ...autoFactors({ date: new Date(), sleepLog: st.sleepLog || [], ledger: st.financeLedger || [] })])];
+  const e = addEntry({
+    state: r.state, signals: r.signals, factors, text: "", source: "check",
+    check: { answers: c.answers.filter((a) => Number.isInteger(a.option)), computed: r.state, ratio: r.ratio, heavy: r.heavy },
+  });
+  pushChat({ role: "carl", text: `⚡ Chequeo: ${STATES[r.state].emoji} ${STATES[r.state].label.toLowerCase()}${r.heavy.length ? `. Lo que más pesó: ${r.heavy.join(", ").toLowerCase()}` : ""}.`, entryId: e.id });
+  ui.checkResultId = e.id;
+}
+
+const CHECK_RE = /\b(test|chequeo|cheque[ao]|chequear|evalu[aá]|mide|medir)\b.*\b(ahora|momento|ya)\b|\b(estoy|ando)\s+(regulad|desregulad)\w*\s*\?/i;
+
 function testStartHtml() {
   return `
     <div class="tdTest">
@@ -337,8 +406,10 @@ export function viewTdha() {
         <span>¿Cómo estás ahora?</span>
         ${Object.values(STATES).map((s) => `<button class="tdQuickBtn" data-td-quick="${s.id}">${s.emoji} ${esc(s.label)}</button>`).join("")}
         <button class="tdQuickBtn" data-td-forgot>💨 Se me olvidó…</button>
+        <button class="tdQuickBtn tdTestBtn" data-td-check-open>⚡ ¿Cómo estoy ahora?</button>
         ${test ? "" : `<button class="tdQuickBtn tdTestBtn" data-td-test-open>🧪 Hazme un test</button>`}
       </div>
+      ${ui.check || ui.checkResultId ? checkPanelHtml() : ""}
       ${test ? testPanelHtml(test, insights) : ui.testPicking ? testStartHtml() : testPanelHtml(null, insights)}
       <div class="tdLog" id="tdLog">${intro}${msgs}${ui.busy ? `<div class="tdTyping">🧠 Carl está entendiendo…</div>` : ""}</div>
       <div class="tdInputBar">
@@ -387,6 +458,13 @@ export function wireTdha(root, rerender) {
     const text = String(input?.value || "").trim();
     if (!text || ui.busy) return;
     pushChat({ role: "user", text });
+    // "hazme un test ahora", "¿estoy desregulado?" → chequeo rápido
+    if (CHECK_RE.test(text)) {
+      pushChat({ role: "carl", text: "Va, chequeo rápido: son 6 preguntas de un toque sobre tu cuerpo y lo que haces ahora. ⚡" });
+      startCheck();
+      rerender();
+      return;
+    }
     ui.busy = true;
     rerender();
     let r = null;
@@ -467,6 +545,37 @@ export function wireTdha(root, rerender) {
   root.querySelectorAll("[data-td-hook-end]").forEach((b) => b.addEventListener("click", () => { updateHook(b.dataset.tdHookEnd, { endedTs: Date.now() }); try { window.persist?.(); } catch (_e) {} rerender(); }));
   root.querySelectorAll("[data-td-hook-back]").forEach((b) => b.addEventListener("click", () => { updateHook(b.dataset.tdHookBack, { endedTs: undefined, lastTs: Date.now() }); try { window.persist?.(); } catch (_e) {} rerender(); }));
   root.querySelectorAll("[data-td-hook-del]").forEach((b) => b.addEventListener("click", () => { if (!confirm("¿Borrar este enganche?")) return; deleteHook(b.dataset.tdHookDel); try { window.persist?.(); } catch (_e) {} rerender(); }));
+  // ---- ⚡ Chequeo ----
+  root.querySelector("[data-td-check-open]")?.addEventListener("click", () => { startCheck(); rerender(); });
+  root.querySelectorAll("[data-td-check-opt]").forEach((b) => b.addEventListener("click", () => {
+    const c = ui.check;
+    if (!c) return;
+    c.answers[c.i] = { id: c.questions[c.i].id, option: Number(b.dataset.tdCheckOpt) };
+    c.i++;
+    if (c.i >= c.questions.length) { finishCheck(); try { window.persist?.(); } catch (_e) {} }
+    rerender();
+  }));
+  root.querySelector("[data-td-check-skip]")?.addEventListener("click", () => {
+    const c = ui.check;
+    if (!c) return;
+    c.answers[c.i] = { id: c.questions[c.i].id, option: null };
+    c.i++;
+    if (c.i >= c.questions.length) { finishCheck(); try { window.persist?.(); } catch (_e) {} }
+    rerender();
+  });
+  root.querySelector("[data-td-check-back]")?.addEventListener("click", () => { if (ui.check && ui.check.i > 0) { ui.check.i--; rerender(); } });
+  root.querySelector("[data-td-check-cancel]")?.addEventListener("click", () => { ui.check = null; rerender(); });
+  root.querySelector("[data-td-check-close]")?.addEventListener("click", () => { ui.checkResultId = null; rerender(); });
+  root.querySelectorAll("[data-td-check-fb]").forEach((b) => b.addEventListener("click", () => {
+    const e = loadTdha().entries.find((x) => x.id === ui.checkResultId);
+    if (!e?.check) return;
+    const fb = b.dataset.tdCheckFb;
+    const state = fb === "ok" ? e.check.computed : shiftState(e.check.computed, fb);
+    updateEntry(e.id, { state, check: { ...e.check, feedback: fb } });
+    try { window.persist?.(); } catch (_e) {}
+    rerender();
+  }));
+
   // ---- 🧪 Test ----
   const persistNow = () => { try { window.persist?.(); } catch (_e) {} };
   const nextStep = async (testId, opts = {}) => {
@@ -597,6 +706,18 @@ function tdCss() {
   .tdTestPrev { font-size:12px; opacity:.85; }
   .tdTestPrev > summary { cursor:pointer; }
   .tdTestQA { padding:5px 0; border-bottom:1px solid rgba(255,255,255,.05); }
+  .tdDots { display:flex; gap:5px; }
+  .tdDot { width:8px; height:8px; border-radius:50%; background:rgba(255,255,255,.15); display:inline-block; }
+  .tdDotOn { background:#7c5cff; }
+  .tdDotNow { background:#fff; }
+  .tdCheckOpts { display:flex; flex-direction:column; gap:6px; }
+  .tdCheckOpt { text-align:left; padding:10px 14px; font-size:14px; border-radius:12px; }
+  .tdCheckRes { display:flex; align-items:center; gap:10px; font-size:18px; font-weight:700; padding:10px 12px; border-radius:12px; background:rgba(255,255,255,.05); }
+  .tdCheckRes small { font-weight:400; font-size:12px; opacity:.7; }
+  .tdCheckRes--green { box-shadow:inset 4px 0 0 #22c55e; }
+  .tdCheckRes--yellow { box-shadow:inset 4px 0 0 #eab308; }
+  .tdCheckRes--red { box-shadow:inset 4px 0 0 #ef4444; }
+  .tdCheckEmoji { font-size:28px; }
   .tdIns { display:flex; flex-direction:column; gap:4px; padding:8px 0; border-bottom:1px solid rgba(255,255,255,.06); font-size:13px; }
   .tdInsBtns { flex-wrap:wrap; }
   </style>`;
