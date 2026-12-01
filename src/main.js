@@ -1,5 +1,5 @@
-import './finance/finance_core_v2.js?v=2050';
-import { buildPools, expensePoolId, expensesWithoutPool, resolvePoolRootId } from './finance/finance_pools.js';
+import './finance/finance_core_v2.js?v=2051';
+import { buildPools, expensePoolId, expensesWithoutPool, resolvePoolRootId, poolExpiryOf, suggestPoolExpiry, stalePools, localDay } from './finance/finance_pools.js';
 // Si se llega aquí, todos los módulos cargaron bien (lo revisa el vigilante de index.html)
 window.__mcBooted = true;
 (function mcConsoleLogsInterceptorInit(){
@@ -19251,6 +19251,7 @@ function addFinanceEntry(payload){
     sourcePoolName: payload.sourcePoolName || null,
     parentPoolId: payload.parentPoolId || null,
     poolClosed: !!payload.poolClosed,
+    poolExpiresAt: payload.poolExpiresAt || null,
     // carry over usd props if present
     usdGross: payload.usdGross || null,
     usdNet: payload.usdNet || null,
@@ -19878,6 +19879,11 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
             </div>
             <div id="finProSourcePoolWrap" style="display:${mode==='pool'?'block':'none'}; margin:8px 0 12px;">
               <input type="text" id="finEntrySourcePoolName" class="textInput" placeholder="Nombre del pozo (Ej. 1ra Quincena Noviembre, Bono)" value="${escapeHtml(existing?.sourcePoolName || '')}" style="width:100%; box-sizing:border-box; margin:0; font-size:13px;">
+              <label style="display:flex; align-items:center; gap:8px; margin-top:8px; font-size:12px; color:#aaa;">
+                <span>⏳ Vence el</span>
+                <input type="date" id="finEntryPoolExpires" value="${existing?.isSourcePool ? (poolExpiryOf(existing) || '') : suggestPoolExpiry(draft.date ? draft.date + 'T12:00:00' : undefined)}" style="background:#2a2a2c; color:#fff; border:1px solid #444; border-radius:8px; padding:6px 8px; font-size:13px; font-family:inherit;">
+              </label>
+              <div style="font-size:11px; color:#777; margin-top:4px;">Después de esa fecha el pozo se cierra solo, aunque le quede dinero. Déjalo vacío para que no venza.</div>
             </div>
             <div id="finProReloadPoolWrap" style="display:${mode==='reload'?'block':'none'}; margin:8px 0 12px;">
               <select id="finEntryIncomePoolSelect" class="textInput" style="width:100%; box-sizing:border-box; background:#2a2a2c; color:#fff; border:1px solid #444; border-radius:8px; padding:8px 10px; font-size:13px;">
@@ -20094,6 +20100,16 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
       if (mode === 'pool') backdrop.querySelector('#finEntrySourcePoolName')?.focus();
     });
   });
+
+  // Pozo nuevo: el vencimiento sugerido sigue a la fecha del ingreso mientras no se toque a mano
+  const poolExpiresInput = backdrop.querySelector('#finEntryPoolExpires');
+  if (poolExpiresInput && !existing?.isSourcePool) {
+    let expiryTouched = false;
+    poolExpiresInput.addEventListener('input', () => { expiryTouched = true; });
+    backdrop.querySelector('#finEntryDate')?.addEventListener('change', (e) => {
+      if (!expiryTouched && e.target.value) poolExpiresInput.value = suggestPoolExpiry(e.target.value + 'T12:00:00');
+    });
+  }
 
   // Gasto: saldo del pozo elegido y aviso si el gasto lo supera
   const poolSelect = backdrop.querySelector('#finEntrySourceSelect');
@@ -20358,6 +20374,7 @@ backdrop.querySelector('#finEntrySave')?.addEventListener('click', ()=>{
   const isSourcePoolChecked = poolMode === 'pool';
   const sourcePoolNameVal = isSourcePoolChecked ? ((backdrop.querySelector('#finEntrySourcePoolName')?.value||'').trim() || name || 'Pozo') : null;
   const parentPoolIdVal = poolMode === 'reload' ? (backdrop.querySelector('#finEntryIncomePoolSelect')?.value || null) : null;
+  const poolExpiresVal = isSourcePoolChecked ? ((backdrop.querySelector('#finEntryPoolExpires')?.value || '').trim() || null) : null;
 
   // New fields: Persona (counterparty override) and Origen (sourceLabel / sourceMovementId override)
   const personVal = (backdrop.querySelector('#finEntryPerson')?.value||'').trim();
@@ -20395,7 +20412,8 @@ backdrop.querySelector('#finEntrySave')?.addEventListener('click', ()=>{
     sourceLabel: originVal || null,
     sourceMovementId: sourceMovementIdVal,
     // Un pozo cerrado sigue cerrado al editarlo
-    poolClosed: draft.type === 'income' && isSourcePoolChecked ? !!existing?.poolClosed : false
+    poolClosed: draft.type === 'income' && isSourcePoolChecked ? !!existing?.poolClosed : false,
+    poolExpiresAt: draft.type === 'income' ? poolExpiresVal : null
   };
 
   if(existing){
@@ -24671,12 +24689,38 @@ window.setFinanceStatsSource = function(srcId) {
   view();
 };
 
-// Cerrar un pozo lo saca de la lista al registrar gastos nuevos; reabrirlo lo devuelve
-window.financeTogglePoolClosed = function(poolId) {
-  const pool = (state.financeLedger || []).find(e => e.id === poolId);
-  if (!pool || !pool.isSourcePool) return;
-  updateFinanceEntry(poolId, { poolClosed: !pool.poolClosed });
-  toast(pool.poolClosed ? 'Pozo reabierto' : 'Pozo cerrado 🔒');
+// Cerrar un pozo lo saca de la lista al registrar gastos nuevos; reabrirlo lo devuelve.
+// Se puede cerrar aunque le quede dinero: ese saldo queda como sobrante del pozo.
+window.financeTogglePoolClosed = function(poolId, ev) {
+  if (ev) ev.stopPropagation();
+  const pool = buildPools(financeActiveLedger()).find(p => p.id === poolId);
+  if (!pool) return;
+  if (pool.closed) {
+    // Reabrir: si estaba vencido se le quita la fecha (se puede poner otra editando el ingreso)
+    updateFinanceEntry(poolId, { poolClosed: false, ...(pool.expired ? { poolExpiresAt: null } : {}) });
+    toast(pool.expired ? 'Pozo reabierto (sin fecha de vencimiento)' : 'Pozo reabierto');
+  } else {
+    if (Math.abs(pool.remaining) >= 0.01) {
+      const msg = pool.remaining > 0
+        ? `"${pool.name}" todavía tiene S/ ${_financeFmt(pool.remaining)}. ¿Cerrarlo igual? Ese dinero quedará como sobrante y ya no aparecerá al registrar gastos.`
+        : `"${pool.name}" está en negativo (S/ ${_financeFmt(pool.remaining)}). ¿Cerrarlo igual?`;
+      if (!confirm(msg)) return;
+    }
+    updateFinanceEntry(poolId, { poolClosed: true });
+    toast('Pozo cerrado 🔒');
+  }
+  view();
+};
+
+// Cierra de una vez los pozos abiertos sin vencimiento que ya tienen más de 15 días
+window.financeCloseStalePools = function() {
+  const stale = stalePools(buildPools(financeActiveLedger()));
+  if (!stale.length) return;
+  const left = stale.reduce((s, p) => s + p.remaining, 0);
+  const names = stale.map(p => `• ${p.name} (quedan S/ ${_financeFmt(p.remaining)})`).join('\n');
+  if (!confirm(`¿Cerrar estos ${stale.length} pozos?\n\n${names}\n\nSobrante total: S/ ${_financeFmt(left)}`)) return;
+  stale.forEach(p => updateFinanceEntry(p.id, { poolClosed: true }));
+  toast(`${stale.length} pozos cerrados 🔒`);
   view();
 };
 
@@ -24931,7 +24975,7 @@ function renderFinanceStatsTab() {
           <div>
             <div style="font-size:11px; color:#a5b4fc; font-weight:700; text-transform:uppercase; letter-spacing:0.5px;">🎯 Pozo de Ingreso / Quincena</div>
             <div style="font-size:18px; font-weight:800; color:#fff; margin-top:2px;">${escapeHtml(srcNote)}</div>
-            <div style="font-size:12px; color:#94a3b8;">${selectedSource.date ? selectedSource.date.slice(0,10) : ''} • ${poolInflows.length} Entradas de Dinero${selectedPool.closed ? ' • 🔒 Cerrado' : ''}</div>
+            <div style="font-size:12px; color:#94a3b8;">${selectedSource.date ? selectedSource.date.slice(0,10) : ''} • ${poolInflows.length} Entradas de Dinero${selectedPool.closed ? (selectedPool.expired ? ` • ⌛ Venció el ${selectedPool.expiresAt}` : ' • 🔒 Cerrado') : (selectedPool.expiresAt ? ` • ⏳ Vence el ${selectedPool.expiresAt}` : '')}${selectedPool.closed && Math.abs(srcRemaining) >= 0.01 ? ` • Sobrante S/ ${fmt(srcRemaining)}` : ''}</div>
           </div>
           <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
             <button class="btn ghost" onclick="financeTogglePoolClosed('${selectedPool.id}')" style="font-size:12px; padding:4px 10px; margin:0; height:auto; color:${selectedPool.closed ? '#34d399' : '#fbbf24'}; border:1px solid #4338ca;">${selectedPool.closed ? 'Reabrir pozo' : 'Cerrar pozo'}</button>
@@ -24994,15 +25038,25 @@ function renderFinanceStatsTab() {
   // Selector de pozos y tarjetas de los pozos abiertos
   const openPools = allPools.filter(p => !p.closed);
   const closedPools = allPools.filter(p => p.closed);
+  const stale = stalePools(allPools);
+  const staleIds = new Set(stale.map(p => p.id));
+  const todayStr = localDay();
   const poolCard = (p) => {
     const color = p.pct > 90 ? '#ef4444' : (p.pct > 70 ? '#f59e0b' : '#34d399');
+    const expiryTxt = p.expiresAt
+      ? (p.expiresAt === todayStr ? '<span style="color:#fbbf24;">⏳ vence hoy</span>' : `⏳ vence ${p.expiresAt}`)
+      : (staleIds.has(p.id) ? '<span style="color:#fbbf24;">⚠️ sin vencimiento, abierto hace +15 días</span>' : 'sin vencimiento');
     return `
-      <div onclick="setFinanceStatsSource('${p.id}')" style="cursor:pointer; background:#232325; border:1px solid #3a3a3c; border-radius:10px; padding:10px;">
+      <div onclick="setFinanceStatsSource('${p.id}')" style="cursor:pointer; background:#232325; border:1px solid ${staleIds.has(p.id) ? '#92400e' : '#3a3a3c'}; border-radius:10px; padding:10px;">
         <div style="display:flex; justify-content:space-between; gap:8px; font-size:13px;">
           <span style="font-weight:700; color:#fff;">${escapeHtml(p.name)}</span>
           <span style="font-weight:800; color:${p.remaining >= 0 ? '#34d399' : '#ef4444'};">S/ ${fmt(p.remaining)}</span>
         </div>
         <div style="font-size:11px; color:#9ca3af; margin:2px 0 6px;">${p.date ? p.date.slice(0,10) : ''} · gastado S/ ${fmt(p.spent)} de S/ ${fmt(p.totalIn)}</div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:11px; color:#9ca3af; margin-bottom:6px;">
+          <span>${expiryTxt}</span>
+          <button class="btn ghost" onclick="financeTogglePoolClosed('${p.id}', event)" style="font-size:11px; padding:2px 8px; margin:0; height:auto; color:#fbbf24; border:1px solid #444;">🔒 Cerrar</button>
+        </div>
         <div style="background:#1e293b; border-radius:6px; height:6px; overflow:hidden;"><div style="height:100%; width:${p.pct}%; background:${color};"></div></div>
       </div>`;
   };
@@ -25013,8 +25067,13 @@ function renderFinanceStatsTab() {
         <select onchange="setFinanceStatsSource(this.value)" style="width:100%; background:#2a2a2c; color:#fff; border:1px solid #444; border-radius:8px; padding:10px; font-size:13px; outline:none; box-sizing:border-box; margin-bottom:${!selectedPool && openPools.length ? '10px' : '0'};">
           <option value="">-- Vista global (todos los movimientos) --</option>
           ${openPools.map(p => `<option value="${p.id}" ${p.id === selectedSourceId ? 'selected' : ''}>${escapeHtml(p.name)} · quedan S/ ${fmt(p.remaining)}</option>`).join('')}
-          ${closedPools.length ? `<optgroup label="Cerrados">${closedPools.map(p => `<option value="${p.id}" ${p.id === selectedSourceId ? 'selected' : ''}>${escapeHtml(p.name)} · ${p.date ? p.date.slice(0,10) : ''}</option>`).join('')}</optgroup>` : ''}
+          ${closedPools.length ? `<optgroup label="Cerrados / vencidos">${closedPools.map(p => `<option value="${p.id}" ${p.id === selectedSourceId ? 'selected' : ''}>${p.expired ? '⌛ ' : ''}${escapeHtml(p.name)} · ${p.date ? p.date.slice(0,10) : ''}${Math.abs(p.remaining) >= 0.01 ? ` · sobrante S/ ${fmt(p.remaining)}` : ''}</option>`).join('')}</optgroup>` : ''}
         </select>
+        ${!selectedPool && stale.length ? `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; background:#2a1f0a; border:1px solid #92400e; border-radius:8px; padding:8px 10px; margin-bottom:10px; font-size:12px; color:#fbbf24;">
+            <span>⚠️ ${stale.length === 1 ? 'Tienes 1 pozo abierto' : `Tienes ${stale.length} pozos abiertos`} hace más de 15 días y sin fecha de vencimiento.</span>
+            <button class="btn ghost" onclick="financeCloseStalePools()" style="font-size:11px; padding:4px 10px; margin:0; height:auto; color:#fbbf24; border:1px solid #92400e; white-space:nowrap;">Cerrar ${stale.length === 1 ? 'ese' : 'todos'}</button>
+          </div>` : ''}
         ${!selectedPool && openPools.length ? `<div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:8px;">${openPools.map(poolCard).join('')}</div>` : ''}
       ` : `<div style="font-size:12px; color:#888;">Aún no tienes pozos. Al registrar un ingreso (una quincena, un bono…), elige "Pozo nuevo" y luego asigna a él tus gastos.</div>`}
     </div>

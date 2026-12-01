@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildPools, expensePoolId, expensesWithoutPool, matchPoolByLabel, poolName } from "../src/finance/finance_pools.js";
+import { buildPools, expensePoolId, expensesWithoutPool, matchPoolByLabel, poolName, stalePools, suggestPoolExpiry } from "../src/finance/finance_pools.js";
 
 const inc = (id, amount, extra = {}) => ({ id, type: "income", amount, date: extra.date || "2026-10-01T10:00:00Z", archived: false, ...extra });
 const exp = (id, amount, extra = {}) => ({ id, type: "expense", amount, date: extra.date || "2026-10-05T10:00:00Z", archived: false, ...extra });
@@ -81,4 +81,45 @@ test("nombre del pozo: sourcePoolName, si no la primera parte de la nota", () =>
   assert.equal(poolName({ sourcePoolName: " Bono " }), "Bono");
   assert.equal(poolName({ note: "Pago cliente · transferencia" }), "Pago cliente");
   assert.equal(poolName({}), "Pozo");
+});
+
+test("vencimiento: el pozo se cierra solo al día siguiente de su fecha, aunque le quede dinero", () => {
+  const ledger = [
+    inc("q1", 1000, { isSourcePool: true, sourcePoolName: "1ra quincena", poolExpiresAt: "2026-11-15" }),
+    exp("e1", 300, { sourceMovementId: "q1", date: "2026-11-05T10:00:00Z" }),
+  ];
+  const [sameDay] = buildPools(ledger, { now: new Date(2026, 10, 15, 20) });
+  assert.equal(sameDay.closed, false);
+  assert.equal(sameDay.expiresAt, "2026-11-15");
+  const [after] = buildPools(ledger, { now: new Date(2026, 10, 16, 8) });
+  assert.equal(after.closed, true);
+  assert.equal(after.expired, true);
+  assert.equal(after.closedReason, "expired");
+  assert.equal(after.remaining, 700); // el sobrante se sigue viendo
+  // un pozo vencido ya no se ofrece para enlazar gastos por nombre
+  assert.equal(matchPoolByLabel(ledger, "pagado con la 1ra quincena"), null);
+});
+
+test("cierre manual gana sobre el vencimiento", () => {
+  const ledger = [inc("q1", 500, { isSourcePool: true, poolClosed: true, poolExpiresAt: "2099-01-01" })];
+  const [p] = buildPools(ledger);
+  assert.equal(p.closed, true);
+  assert.equal(p.closedReason, "manual");
+  assert.equal(p.expired, false);
+});
+
+test("pozos olvidados: abiertos, sin vencimiento y con más de 15 días", () => {
+  const now = new Date(2026, 11, 1, 12);
+  const ledger = [
+    inc("viejo", 100, { isSourcePool: true, date: "2026-10-01T10:00:00Z" }),
+    inc("nuevo", 100, { isSourcePool: true, date: "2026-11-25T10:00:00Z" }),
+    inc("conFecha", 100, { isSourcePool: true, date: "2026-10-01T10:00:00Z", poolExpiresAt: "2026-12-31" }),
+    inc("cerrado", 100, { isSourcePool: true, date: "2026-10-01T10:00:00Z", poolClosed: true }),
+  ];
+  const stale = stalePools(buildPools(ledger, { now }), { now });
+  assert.deepEqual(stale.map((p) => p.id), ["viejo"]);
+});
+
+test("vencimiento sugerido: 15 días después", () => {
+  assert.equal(suggestPoolExpiry(new Date(2026, 10, 1, 12)), "2026-11-16");
 });

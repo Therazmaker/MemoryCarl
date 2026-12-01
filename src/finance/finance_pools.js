@@ -10,6 +10,9 @@
  *   Compatibilidad: un gasto viejo sin enlace cuyo `sourceLabel` es exactamente el nombre de un
  *   único pozo también cuenta. Ya no se asigna "por parecido".
  * - Pozo cerrado: `poolClosed: true` en el ingreso raíz (no se ofrece para gastos nuevos).
+ *   Se puede cerrar aunque le quede saldo: lo que queda se muestra como sobrante.
+ * - Vencimiento: `poolExpiresAt` ("YYYY-MM-DD") en el ingreso raíz. Desde el día siguiente a esa
+ *   fecha el pozo cuenta como cerrado (vencido) sin tener que hacer nada.
  *
  * El saldo de un pozo usa SIEMPRE todos sus movimientos, sin importar el periodo que se esté viendo.
  */
@@ -75,6 +78,45 @@ export function poolIdOfMovement(byId, m, poolByName) {
   return null;
 }
 
+const pad2 = (n) => String(n).padStart(2, "0");
+/** "YYYY-MM-DD" de una fecha en hora local. */
+export function localDay(d = new Date()) {
+  const x = d instanceof Date ? d : new Date(d);
+  if (Number.isNaN(x.getTime())) return "";
+  return `${x.getFullYear()}-${pad2(x.getMonth() + 1)}-${pad2(x.getDate())}`;
+}
+
+/** Fecha de vencimiento de un pozo ("YYYY-MM-DD") o null si no tiene. */
+export function poolExpiryOf(root) {
+  const v = root?.poolExpiresAt ? String(root.poolExpiresAt).slice(0, 10) : "";
+  return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null;
+}
+
+/** true si el pozo tiene fecha de vencimiento y ya pasó (el mismo día todavía está abierto). */
+export function isPoolExpired(root, now = new Date()) {
+  const exp = poolExpiryOf(root);
+  return !!exp && exp < localDay(now);
+}
+
+/** Vencimiento sugerido para un pozo nuevo: 15 días después de su fecha (una quincena). */
+export function suggestPoolExpiry(dateLike, days = 15) {
+  const d = new Date(dateLike || Date.now());
+  if (Number.isNaN(d.getTime())) return "";
+  d.setDate(d.getDate() + days);
+  return localDay(d);
+}
+
+/**
+ * Pozos abiertos sin vencimiento que ya tienen más de `days` días: probablemente olvidados.
+ * @param {Array} pools - resultado de buildPools
+ */
+export function stalePools(pools = [], { days = 15, now = new Date() } = {}) {
+  const limit = new Date(now);
+  limit.setDate(limit.getDate() - days);
+  const limitDay = localDay(limit);
+  return pools.filter((p) => !p.closed && !p.expiresAt && p.date && localDay(p.date) < limitDay);
+}
+
 function uniqueNameIndex(roots) {
   const counts = new Map();
   for (const r of roots) {
@@ -92,8 +134,10 @@ function uniqueNameIndex(roots) {
 /**
  * Todos los pozos con sus entradas, gastos y saldo.
  * @param {Array} ledger - movimientos (se ignoran los archivados)
- * @param {{ excludeId?: string }} [opts] - excluye un movimiento (al editarlo, para no contarlo dos veces)
- * @returns {Array<{ id, name, date, closed, root, inflows, expenses, totalIn, spent, remaining, pct }>}
+ * @param {{ excludeId?: string, now?: Date }} [opts] - excluye un movimiento (al editarlo, para no
+ *        contarlo dos veces); `now` es la fecha de hoy para calcular vencimientos
+ * @returns {Array<{ id, name, date, closed, closedReason, expiresAt, expired, root, inflows, expenses,
+ *          totalIn, spent, remaining, pct }>}  `closed` es true si se cerró a mano o si venció
  *          ordenados del más reciente al más antiguo
  */
 export function buildPools(ledger = [], opts = {}) {
@@ -101,15 +145,23 @@ export function buildPools(ledger = [], opts = {}) {
   const byId = new Map(active.map((m) => [m.id, m]));
   const roots = active.filter(isPoolRoot);
   const poolByName = uniqueNameIndex(roots);
-  const pools = new Map(roots.map((r) => [r.id, {
+  const now = opts.now || new Date();
+  const pools = new Map(roots.map((r) => {
+    const manual = !!r.poolClosed;
+    const expired = !manual && isPoolExpired(r, now);
+    return [r.id, {
     id: r.id,
     name: poolName(r),
     date: r.date || null,
-    closed: !!r.poolClosed,
+    closed: manual || expired,
+    closedReason: manual ? "manual" : (expired ? "expired" : null),
+    expiresAt: poolExpiryOf(r),
+    expired,
     root: r,
     inflows: [r],
     expenses: [],
-  }]));
+  }];
+  }));
 
   for (const m of active) {
     if (isPoolRoot(m)) continue;
