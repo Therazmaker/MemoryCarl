@@ -124,26 +124,54 @@ function memoryDocs(memories) {
 }
 
 /**
- * Busca memorias. Sin `query` devuelve las del rango de fechas (las más recientes primero).
- * @returns {Array<{ id, date, title, snippet, score, neurons: string[] }>}
+ * Junta dos listas ordenadas (por palabras y por significado) con "reciprocal rank fusion":
+ * lo que aparece arriba en las dos queda primero; lo que solo está en una también entra.
  */
-export function searchMemories(memories = [], { query = "", from = "", to = "", limit = 6 } = {}, neurons = []) {
+export function fuseRankings(keywordIds = [], semanticIds = [], k = 60) {
+  const out = new Map();
+  const add = (ids, kind) => ids.forEach((id, i) => {
+    const cur = out.get(id) || { score: 0, kinds: new Set() };
+    cur.score += 1 / (k + i + 1);
+    cur.kinds.add(kind);
+    out.set(id, cur);
+  });
+  add(keywordIds, "palabras");
+  add(semanticIds, "significado");
+  return [...out.entries()]
+    .map(([id, v]) => ({ id, score: v.score, por: v.kinds.size === 2 ? "palabras y significado" : [...v.kinds][0] }))
+    .sort((a, b) => b.score - a.score);
+}
+
+/**
+ * Busca memorias. Sin `query` devuelve las del rango de fechas (las más recientes primero).
+ * Con `semantic` (id → parecido 0..1, de Voyage) también encuentra lo que dice lo mismo con
+ * otras palabras.
+ * @returns {Array<{ id, date, title, snippet, score, neurons: string[], por?: string }>}
+ */
+export function searchMemories(memories = [], { query = "", from = "", to = "", limit = 6, semantic = null } = {}, neurons = []) {
   const pool = memories.filter((m) => m && m.text && inRange(m.date, from, to));
   const names = new Map(neurons.map((n) => [n.id, n.core?.concept || n.id]));
   let ranked;
   if (String(query).trim()) {
     const scores = scoreIndex(buildIndex(memoryDocs(pool), { title: 2.5, tags: 2, text: 1 }), query);
     ranked = pool.filter((m) => scores.has(m.id)).map((m) => ({ m, score: scores.get(m.id) })).sort((a, b) => b.score - a.score);
+    if (semantic instanceof Map && semantic.size) {
+      const byId = new Map(pool.map((m) => [m.id, m]));
+      const semIds = [...semantic.entries()].filter(([id]) => byId.has(id)).sort((a, b) => b[1] - a[1]).map(([id]) => id);
+      ranked = fuseRankings(ranked.map((r) => r.m.id), semIds)
+        .map((r) => ({ m: byId.get(r.id), score: r.score * 100, por: r.por }));
+    }
   } else {
     ranked = [...pool].sort((a, b) => String(b.date).localeCompare(String(a.date))).map((m) => ({ m, score: 0 }));
   }
-  return ranked.slice(0, Math.max(1, Math.min(limit, 15))).map(({ m, score }) => ({
+  return ranked.slice(0, Math.max(1, Math.min(limit, 15))).map(({ m, score, por }) => ({
     id: m.id,
     date: m.date || "",
     title: m.title || "",
     snippet: snippetAround(m.text, query),
     score: Math.round(score * 100) / 100,
     neurons: (m.linkedNeurons || []).map((id) => names.get(id)).filter(Boolean).slice(0, 4),
+    ...(por ? { por } : {}),
   }));
 }
 

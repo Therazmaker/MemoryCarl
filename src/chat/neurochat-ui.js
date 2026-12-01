@@ -74,7 +74,10 @@ import { todayLocalStr } from "./lifeDates.js";
 import { loadPeople, upsertPerson, deletePerson } from "./peopleDirectory.js";
 import { loadCorrections, addCorrection, deleteCorrection } from "./corrections.js";
 import { startDayOneImport } from "./dayoneImport-ui.js";
-import { getSemanticStatus, ensureSemanticIndex } from "../neuro/semanticQuery.js";
+import { getSemanticStatus, ensureSemanticIndex, getMemorySemanticStatus, ensureMemorySemanticIndex, searchableDocs } from "../neuro/semanticQuery.js";
+import { loadDocIndex } from "../memory/memorySemanticIndex.js";
+// Carga el índice de memorias para que el estado en Ajustes salga bien desde el principio
+void loadDocIndex().catch(() => {});
 
 // ---- Constantes UI ----
 const MAX_INPUT_HEIGHT_PX = 140;
@@ -744,6 +747,12 @@ function renderVoyageSettingsSection(s) {
     : status.pending
       ? `Índice: ${status.ready} de ${status.total} neuronas listas. Faltan ${status.pending}${status.lastError ? ` · ${esc(status.lastError)}` : " (se completa solo en segundo plano)"}.`
       : `Índice listo: ${status.total} neuronas.`;
+  const memStatus = getMemorySemanticStatus(searchableDocs(getAllMemories(), getAllDays()));
+  const memLine = !status.configured
+    ? ""
+    : memStatus.pending
+      ? `Memorias y diario: ${memStatus.ready} de ${memStatus.total} listas. Faltan ${memStatus.pending}${memStatus.lastError ? ` · ${esc(memStatus.lastError)}` : memStatus.running ? " (indexando en segundo plano)" : " (se completa sola mientras usas el chat)"}.`
+      : `Memorias y diario: ${memStatus.total} listas para buscar por significado.`;
   return `
           <div class="ncSettingsSection">
             <div class="ncSettingsSectionTitle">🧭 Voyage AI <span class="ncSettingsSectionBadge">Significado</span></div>
@@ -754,6 +763,7 @@ function renderVoyageSettingsSection(s) {
               <div class="ncSettingsHint">Guardada solo en tu navegador. Para quitarla escribe "borrar".</div>
             </div>
             <div class="ncSettingsHint" id="ncsVoyageStatus">${line}</div>
+            ${memLine ? `<div class="ncSettingsHint" id="ncsVoyageMemStatus">${memLine}</div>` : ""}
             ${status.configured ? `<div class="ncSettingsBtns ncSettingsBtnsSmall"><button type="button" class="ncSettingsTestBtn" id="btnVoyageIndex">Indexar ahora</button></div>` : ""}
           </div>`;
 }
@@ -2887,6 +2897,14 @@ function wireSettingsModal(root) {
     });
     const st = getSemanticStatus(getNeurons());
     if (statusEl) statusEl.textContent = res ? `Índice listo: ${st.ready} de ${st.total} neuronas.` : `No se pudo indexar: ${st.lastError || "error"}`;
+    // Después, memorias y diario (puede tardar: va en tandas por minuto)
+    const memEl = root.querySelector("#ncsVoyageMemStatus");
+    const memRes = await ensureMemorySemanticIndex(searchableDocs(getAllMemories(), getAllDays()), {
+      force: true,
+      onProgress: ({ done, total }) => { if (memEl) memEl.textContent = total ? `Memorias y diario: indexando… ${done} de ${total}` : "Memorias y diario: todo al día."; },
+    });
+    const ms = getMemorySemanticStatus(searchableDocs(getAllMemories(), getAllDays()));
+    if (memEl) memEl.textContent = memRes ? `Memorias y diario: ${ms.ready} de ${ms.total} listas.` : `Memorias y diario: no se pudo indexar (${ms.lastError || "error"}).`;
     if (btn) btn.disabled = false;
   });
   root.querySelector("#btnClaudeTest")?.addEventListener("click", async () => {

@@ -14,7 +14,7 @@ import { buildLifeFactsPromptBlock } from "../chat/lifeFacts.js";
 import { todayLongStr } from "../chat/lifeDates.js";
 import { buildAstroPromptBlock } from "../chat/astroLinks.js";
 import { buildOpenThreadsPromptBlock } from "../chat/openThreads.js";
-import { CARL_TOOLS, CARL_TOOLS_PROMPT, CARL_TOOL_LIMITS, runCarlTool } from "../chat/carlTools.js";
+import { CARL_TOOLS, CARL_TOOLS_PROMPT, CARL_TOOL_LIMITS, runCarlToolAsync } from "../chat/carlTools.js";
 import { buildRecentDaysPromptBlock, buildRecentJournalBlock, buildRecentFinanceBlock } from "../chat/recentContext.js";
 import { GROUNDING_RULES, buildHistoryMessages } from "../chat/grounding.js";
 import { buildPeopleBlock } from "../chat/peopleDirectory.js";
@@ -430,14 +430,16 @@ export async function requestClaudeChatReply(payload, onRetryProgress = null) {
     // Carl pidió buscar: se ejecuta en el teléfono y se le devuelve el resultado
     convo.push({ role: "assistant", content: blocks });
     const sources = toolData();
-    const results = uses.map((u) => {
+    const results = [];
+    for (const u of uses) {
       if (toolCalls.length >= CARL_TOOL_LIMITS.maxCallsPerTurn) {
-        return { type: "tool_result", tool_use_id: u.id, content: JSON.stringify({ error: "Límite de búsquedas en este turno. Responde con lo que ya tienes." }), is_error: true };
+        results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify({ error: "Límite de búsquedas en este turno. Responde con lo que ya tienes." }), is_error: true });
+        continue;
       }
-      const out = runCarlTool(u.name, u.input || {}, sources);
+      const out = await runCarlToolAsync(u.name, u.input || {}, sources);
       toolCalls.push({ name: u.name, input: u.input || {}, ...out.summary });
-      return { type: "tool_result", tool_use_id: u.id, content: out.content, ...(out.isError ? { is_error: true } : {}) };
-    });
+      results.push({ type: "tool_result", tool_use_id: u.id, content: out.content, ...(out.isError ? { is_error: true } : {}) });
+    }
     convo.push({ role: "user", content: results });
     if (round === CARL_TOOL_LIMITS.maxRounds - 1) {
       // Última vuelta: se le pide responder sin buscar más

@@ -5,7 +5,9 @@
 import { getAllNeurons, saveManyNeurons, updateNeuron } from "./neuronStore.js";
 import { sanitizeNeuron } from "./schemas.js";
 import { activateNeurons } from "./activation.js";
-import { semanticSignalsFor, ensureSemanticIndex } from "./semanticQuery.js";
+import { semanticSignalsFor, ensureSemanticIndex, ensureMemorySemanticIndex, semanticMemoryScores, searchableDocs } from "./semanticQuery.js";
+import { snippetAround } from "../memory/lifeSearch.js";
+import { todayLocalStr } from "../chat/lifeDates.js";
 import { detectMissingConcepts, generateMissingNeurons, generateMissingNeuronsPremium } from "./generator.js";
 import { findRelatedNeurons, attachConnections } from "./connections.js";
 import { getEmbedding } from "./embeddings.js";
@@ -198,7 +200,11 @@ export async function processNeuroInput(userInput, options = {}) {
   const eligibleIds = new Set(allNeurons.filter((n) => !n.deleted && !n.feedbackStats?.removed).map((n) => n.id));
   const semanticSignals = await semanticSignalsFor(userInput, { neuronIds: eligibleIds });
   if (semanticSignals.size) addStep(trace, "semantic_signals", { count: semanticSignals.size });
-  ensureSemanticIndex(allNeurons); // en segundo plano: neuronas nuevas o cambiadas
+  // En segundo plano: neuronas nuevas o cambiadas y, después, memorias y días
+  const neuronIndexing = ensureSemanticIndex(allNeurons);
+  try { ensureMemorySemanticIndex(searchableDocs(getAllMemories(), getAllDays()), { neuronsDone: neuronIndexing }); } catch (_e) {}
+  // Recuerdo por significado (memorias, Diario y chat de otros días); corre mientras sigue el resto
+  const semanticRecallPromise = semanticMemoryScores(userInput).catch(() => new Map());
   const activated = await activateNeurons(userInput, allNeurons, {
     semanticSignals,
     topK: options.topK ?? 8,
@@ -586,6 +592,26 @@ export async function processNeuroInput(userInput, options = {}) {
       }
     } catch (_e) {}
   }
+  // Lo que dice lo mismo con otras palabras (Voyage): hasta 3 documentos que sobresalen
+  try {
+    const semScores = await semanticRecallPromise;
+    if (semScores.size) {
+      const docs = searchableDocs(getAllMemories(), getAllDays());
+      const docById = new Map(docs.map((d) => [d.id, d]));
+      const seen = new Set(memoryRecallResult.ranked.map((r) => r.memory?.id));
+      const todayChat = `chat_${todayLocalStr()}`;
+      const recent = new Set(recentMemoryRecallIds);
+      const hits = [...semScores.entries()]
+        .filter(([id, sc]) => sc >= 0.45 && docById.has(id) && !seen.has(id) && !recent.has(id) && id !== todayChat)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3);
+      for (const [id, sc] of hits) {
+        const doc = docById.get(id);
+        memoryRecallResult.ranked.push({ memory: doc, snippet: snippetAround(doc.text, userInput, 420), score: Math.round(sc * 100) / 100, fromSemantic: true });
+      }
+      addStep(trace, "semantic_memory_recall", { candidates: semScores.size, added: hits.length });
+    }
+  } catch (_e) {}
   addStep(trace, "memory_recall_evaluated", {
     threshold: memoryRecallResult.threshold,
     candidates: memoryRecallResult.ranked.length,
@@ -667,7 +693,7 @@ export async function processNeuroInput(userInput, options = {}) {
         reception,
         memoryIndex: reception?.index || buildMemoryIndex(finalNeurons, loadPeople()),
         // Memoria larga: Carl puede buscar en memorias y neuronas cuando lo necesite
-        toolData: () => ({ memories: getAllMemories(), neurons: getAllNeurons(), days: getAllDays() }),
+        toolData: () => ({ memories: getAllMemories(), neurons: getAllNeurons(), days: getAllDays(), semanticSearch: (q) => semanticMemoryScores(q) }),
       }, options.onRetryProgress);
 
       if (claudeResult?.toolCalls?.length) {

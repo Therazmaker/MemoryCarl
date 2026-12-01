@@ -21,7 +21,8 @@ export const CARL_TOOLS = [
       "Busca en las memorias del usuario: su Diario (las notas que escribe cada día), lo que contó en el chat cada día, los resúmenes de sus días, " +
       "un diario antiguo de 2022-2025 y momentos guardados desde el chat. " +
       "Úsala cuando el usuario mencione algo del pasado, una persona, un lugar o un tema recurrente, pregunte '¿te acuerdas…?', " +
-      "o cuando te falte contexto para entender lo que dice. La búsqueda es por palabras: prueba sinónimos o nombres si no encuentras nada. " +
+      "o cuando te falte contexto para entender lo que dice. Busca por palabras y, si está disponible, también por significado " +
+      "(encuentra 'me mudé a lo de mi viejo' aunque busques 'mudanza papá'); si no encuentras nada, prueba sinónimos o nombres. " +
       "Sin consulta, devuelve las memorias de un rango de fechas.",
     input_schema: {
       type: "object",
@@ -171,6 +172,7 @@ export function runCarlTool(name, input = {}, data = {}) {
         from: dateOrEmpty(input.desde),
         to: dateOrEmpty(input.hasta),
         limit: clampInt(input.limite, 1, 10, 6),
+        semantic: data.semantic instanceof Map ? data.semantic : null,
       }, neurons);
       return {
         content: JSON.stringify(res.length ? { resultados: res } : { resultados: [], nota: "Nada encontrado. Prueba otras palabras, un nombre o quita el filtro de fechas." }),
@@ -211,6 +213,20 @@ export function runCarlTool(name, input = {}, data = {}) {
   }
 }
 
+/**
+ * Como runCarlTool, pero antes pide a Voyage el parecido por significado para
+ * buscar_memorias (data.semanticSearch: async (consulta) => Map id → 0..1). Si no hay
+ * Voyage o falla, busca solo por palabras.
+ */
+export async function runCarlToolAsync(name, input = {}, data = {}) {
+  if (name === "buscar_memorias" && String(input.consulta || "").trim() && typeof data.semanticSearch === "function") {
+    let semantic = null;
+    try { semantic = await data.semanticSearch(String(input.consulta)); } catch (_e) { semantic = null; }
+    return runCarlTool(name, input, { ...data, semantic });
+  }
+  return runCarlTool(name, input, data);
+}
+
 export const CARL_TOOLS_PROMPT = `
 
 ## TU MEMORIA LARGA (herramientas)
@@ -220,6 +236,7 @@ Tienes herramientas para buscar en la historia del usuario: buscar_memorias, lee
 - Úsalas cuando lo que dice el usuario toque su pasado, una persona, un patrón o algo que no está en el contexto de arriba. No las uses para charla trivial.
 - Busca antes de pedirle que te explique algo que podría estar en sus memorias: la idea es que no tenga que repetirte el contexto.
 - Varias búsquedas cortas funcionan mejor que una larga; si no encuentras, prueba sinónimos, el nombre de la persona o un rango de fechas.
+- Si la búsqueda por significado está activa, también puedes buscar por la idea ("cuando me sentí solo", "peleas con mi pareja"): cada resultado dice en "por" si coincidió por palabras, por significado o por ambos.
 - Las memorias del diario antiguo son PASADO: menciónalas con su fecha ("en marzo de 2024 escribiste…"), no como si pasaran hoy.
 - Si ves un patrón que se repite en el tiempo, dilo con ejemplos concretos y fechas, y sin juzgar.
 - Después de buscar, responde normalmente y mantén el formato de siempre (incluido el bloque ---NEURON_ACTIONS--- al final).`;
