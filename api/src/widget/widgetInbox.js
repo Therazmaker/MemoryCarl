@@ -13,7 +13,9 @@
  * Seguridad: estas rutas exigen la API_SECRET_KEY exacta (no aceptan la clave anónima ni "auto").
  */
 
-const KINDS = ["expense", "journal", "task_done", "task_snooze", "scales"];
+const KINDS = ["expense", "journal", "task_done", "task_snooze", "scales", "place"];
+// Mi Día: dónde estás (widget "¿Dónde estás?")
+const PLACES = ["work", "bus", "walk", "home", "out"];
 // Bitácora 1–10 (lo que se marca a mano; sueño y ánimo salen de sus propios registros)
 const SCALE_IDS = ["energy", "stress", "focus", "food", "water", "body"];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -62,6 +64,12 @@ function validateInboxItem(raw) {
       }
       if (!Object.keys(values).length) return { ok: false, error: "No hay ningún valor de la Bitácora." };
       data = { date, values };
+      break;
+    }
+    case "place": {
+      const place = String(d.place || "");
+      if (!PLACES.includes(place)) return { ok: false, error: "Lugar desconocido." };
+      data = { place };
       break;
     }
     case "task_done":

@@ -1,0 +1,106 @@
+/**
+ * agendaStore.js — Lo que guarda "Mi Día"
+ * MemoryCarl
+ *
+ * localStorage "memorycarl_agenda_v1" = {
+ *   tasks:    [{ id, text, emoji, scope, minutes, energy, needs, due, fixedAt, plannedAt, accepted, steps[], status, actualMinutes?, doneAt?, postponed, updatedAt, deleted? }]
+ *   places:   [{ id, ts, place, source: "app" | "chat" | "widget" }]      ← dónde estabas (de aquí aprende tus horarios)
+ *   checks:   [{ id, ts, level 1–5, predicted }]                          ← "¿cómo vas de energía?"
+ *   facts:    [{ id, area, text, status: "proposed" | "active" | "rejected", source, ts, updatedAt, deleted? }]
+ *   feedback: [{ id, ts, kind: accept|move|postpone|missed|done, taskId, from }]
+ *   worklog:  [{ id, ts, text, minutes }]                                 ← lo que hiciste en el trabajo
+ *   chat:     [{ id, ts, role: "user" | "carl", text, taskIds? }]
+ *   settings: { wake, sleep, workStart, workEnd, workDays, commuteMin, walkMin, flexibleWork }
+ * }
+ * Se sube a Supabase como módulo "agenda" y se une por id al bajar.
+ */
+
+import { markAppStateChanged } from "../services/syncOutbox.js";
+import { DEFAULT_SETTINGS, mergeById, uid } from "./agendaEngine.js";
+
+export const AGENDA_KEY = "memorycarl_agenda_v1";
+const LISTS = ["tasks", "places", "checks", "facts", "feedback", "worklog", "chat"];
+const LIMITS = { places: 1500, checks: 800, feedback: 1500, worklog: 1500, chat: 300, facts: 300, tasks: 1500 };
+
+const empty = () => ({ tasks: [], places: [], checks: [], facts: [], feedback: [], worklog: [], chat: [], settings: { ...DEFAULT_SETTINGS }, settingsAt: 0 });
+
+export function loadAgenda() {
+  try {
+    const v = JSON.parse(localStorage.getItem(AGENDA_KEY) || "null") || {};
+    const d = empty();
+    for (const k of LISTS) d[k] = Array.isArray(v[k]) ? v[k] : [];
+    d.settings = { ...DEFAULT_SETTINGS, ...(v.settings || {}) };
+    d.settingsAt = Number(v.settingsAt) || 0;
+    return d;
+  } catch (_e) {
+    return empty();
+  }
+}
+
+export function saveAgenda(d, { sync = true } = {}) {
+  const out = { settings: d.settings, settingsAt: d.settingsAt || 0 };
+  for (const k of LISTS) {
+    let arr = Array.isArray(d[k]) ? d[k] : [];
+    // Lo cerrado hace mucho y lo borrado se recorta primero
+    if (arr.length > LIMITS[k]) arr = arr.slice(-LIMITS[k]);
+    out[k] = arr;
+  }
+  try {
+    localStorage.setItem(AGENDA_KEY, JSON.stringify(out));
+    if (sync) markAppStateChanged();
+  } catch (_e) {
+    console.warn("[agenda] No se pudo guardar.");
+  }
+  return out;
+}
+
+/** Cambia algo y guarda: update(d => { ... }) */
+export function updateAgenda(fn, opts) {
+  const d = loadAgenda();
+  fn(d);
+  return saveAgenda(d, opts);
+}
+
+export function addPlace(place, source = "app", ts = Date.now()) {
+  return updateAgenda((d) => {
+    const last = d.places[d.places.length - 1];
+    // Tocar dos veces lo mismo seguido no cuenta doble
+    if (last && last.place === place && ts - last.ts < 10 * 60000) return;
+    d.places.push({ id: uid("pl"), ts, place, source, updatedAt: ts });
+  });
+}
+
+export function currentPlace(d = loadAgenda(), now = Date.now()) {
+  const today = new Date(now).toDateString();
+  const last = [...d.places].reverse().find((p) => p && new Date(p.ts).toDateString() === today && p.ts <= now);
+  return last ? last.place : null;
+}
+
+/** Lo que se sube a la nube (nada si está vacío). */
+export function agendaPayload() {
+  const d = loadAgenda();
+  const any = LISTS.some((k) => d[k].length) || d.settingsAt;
+  return any ? d : null;
+}
+
+/** Une con la copia de la nube. @returns {boolean} si cambió algo */
+export function mergeAgendaFromCloud(cloud) {
+  if (!cloud || typeof cloud !== "object") return false;
+  const d = loadAgenda();
+  let changed = false;
+  for (const k of LISTS) {
+    if (!Array.isArray(cloud[k])) continue;
+    const r = mergeById(d[k], cloud[k]);
+    if (r.changed) {
+      d[k] = r.list.sort((a, b) => (a.ts || a.createdAt || 0) - (b.ts || b.createdAt || 0));
+      changed = true;
+    }
+  }
+  if (cloud.settings && (Number(cloud.settingsAt) || 0) > (d.settingsAt || 0)) {
+    d.settings = { ...DEFAULT_SETTINGS, ...cloud.settings };
+    d.settingsAt = Number(cloud.settingsAt);
+    changed = true;
+  }
+  if (changed) saveAgenda(d, { sync: false });
+  return changed;
+}

@@ -84,7 +84,20 @@
                 android:resource="@xml/widget_today_info" />
         </receiver>
 
+        <receiver
+            android:name=".PlaceWidget"
+            android:exported="true"
+            android:label="@string/widget_place">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_place_info" />
+        </receiver>
+
         <receiver android:name=".ActionReceiver" android:exported="false" />
+        <receiver android:name=".PlaceReceiver" android:exported="false" />
         <receiver android:name=".ReminderReceiver" android:exported="false" />
         <receiver
             android:name=".BootReceiver"
