@@ -185,3 +185,35 @@ test("planificador: no mueve propuestas que siguen sirviendo; 'otra hora' busca 
   const r2 = planTasks([u], { now, segmentsFor, curveFor });
   assert.ok(Date.parse(r2.tasks[0].plannedAt) >= at(WED, 15, 15));
 });
+
+test("energía: la curva pasa justo por lo que marcaste", async () => {
+  const { energyCurve: ec, energyAt: ea, levelToEnergy } = await import("../src/agenda/agendaEngine.js");
+  const segs = predictedSegments(WED, DEFAULT_SETTINGS);
+  const c = ec(WED, { segments: segs, sleepHours: 7, checks: [{ ts: at(WED, 15), level: 4 }], bias: { 15: -8 } });
+  assert.equal(ea(c, 15 * 60), levelToEnergy(4));
+});
+
+test("aprende que el bus y la caminata te cansan más de lo calculado", async () => {
+  const { learnPlaceDrain, energyStats } = await import("../src/agenda/agendaEngine.js");
+  const checks = [], places = [];
+  for (const k of ["2026-11-23", "2026-11-24", "2026-11-25"]) {
+    places.push({ place: "work", ts: at(k, 9) }, { place: "bus", ts: at(k, 18) }, { place: "walk", ts: at(k, 18, 40) }, { place: "home", ts: at(k, 19) });
+    checks.push({ ts: at(k, 17, 55), level: 4, predicted: 70, place: "work" });
+    // Calculaba 64 al llegar; marcaste 2 (=30)
+    checks.push({ ts: at(k, 19, 5), level: 2, predicted: 64, place: "home" });
+  }
+  const adj = learnPlaceDrain(checks, places, at(WED, 8));
+  assert.ok(adj.bus > 10, `bus: ${adj.bus}`);
+  assert.ok(adj.walk > 10);
+  const st = energyStats({ checks, placeLog: places, now: at("2026-11-26", 20), weeks: 4 });
+  assert.equal(st.trip.drop, 2);
+  assert.equal(st.trip.n, 3);
+  assert.equal(st.count, 6);
+  assert.ok(st.places.find((p) => p.place === "home").v === 2);
+  const wk = energyStats({ checks, placeLog: places, now: at("2026-11-26", 20), weeks: 1 });
+  assert.equal(wk.grid.length, 7);
+  assert.equal(wk.grid[wk.grid.length - 1].today, true);
+  const row = wk.grid.find((r) => r.key === "2026-11-24");
+  assert.equal(row.cells[17 - 6], 4);
+  assert.equal(row.cells[19 - 6], 2);
+});

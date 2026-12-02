@@ -44,3 +44,13 @@ test("el servidor acepta lugares válidos y rechaza los raros", () => {
   assert.equal(validateInboxItem({ id: "w_abc12345", kind: "place", data: { place: "bus" } }).item.data.place, "bus");
   assert.equal(validateInboxItem({ id: "w_abc12345", kind: "place", data: { place: "luna" } }).ok, false);
 });
+
+test("energía desde el widget: el servidor la valida y el buzón la manda a Mi Día", () => {
+  assert.equal(validateInboxItem({ id: "w_abc12345", kind: "energy", data: { level: 4 } }).item.data.level, 4);
+  assert.equal(validateInboxItem({ id: "w_abc12345", kind: "energy", data: { level: 9 } }).ok, false);
+  const got = [];
+  const r = applyInboxItems([{ id: "w_ener0001", kind: "energy", client_ts: "2026-12-02T23:10:00Z", data: { level: 2 } }],
+    { energy: (lvl, ts) => { got.push([lvl, ts]); return true; }, save: () => {} }, { appliedIds: [] });
+  assert.equal(r.applied.length, 1);
+  assert.deepEqual(got[0], [2, Date.parse("2026-12-02T23:10:00Z")]);
+});

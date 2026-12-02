@@ -54,6 +54,11 @@ export const DEFAULT_SETTINGS = {
   walkMin: 15,
   flexibleWork: true,
   routineMin: 20,
+  // Preguntas de energía (app y widgets)
+  askEvery: 3,
+  askFrom: "08:00",
+  askTo: "21:00",
+  askAtWork: true,
 };
 
 const STEP = 15;
@@ -310,7 +315,7 @@ export function learnEnergyBias(checks = [], now = Date.now()) {
  * tasks: las que ya tienen hora ese día (gastan según su energía y duración).
  * checks de hoy: si marcaste "3" a las 17:00, la curva pasa por ahí desde ese momento.
  */
-export function energyCurve(key, { settings = DEFAULT_SETTINGS, segments = [], tasks = [], sleepHours = null, tdhaState = null, bias = {}, checks = [], factor = 1, restBlocks = [] } = {}) {
+export function energyCurve(key, { settings = DEFAULT_SETTINGS, segments = [], tasks = [], sleepHours = null, tdhaState = null, bias = {}, checks = [], factor = 1, restBlocks = [], placeAdj = {} } = {}) {
   const s = { ...DEFAULT_SETTINGS, ...settings };
   const wake = parseHM(s.wake, 420);
   const sleep = parseHM(s.sleep, 1380) || 1440;
@@ -330,12 +335,14 @@ export function energyCurve(key, { settings = DEFAULT_SETTINGS, segments = [], t
   const out = [];
   let ci = 0;
   for (let m = wake; m <= sleep; m += STEP) {
-    while (ci < dayChecks.length && dayChecks[ci].min <= m) { e = dayChecks[ci].e; ci++; }
     const h = Math.floor(m / 60) % 24;
+    // Un chequeo manda: la curva pasa justo por lo que marcaste
+    while (ci < dayChecks.length && dayChecks[ci].min <= m) { e = dayChecks[ci].e - BODY_CURVE[h] - (bias[h] || 0); ci++; }
     const place = placeAt(segments, m) || "home";
     const shown = clamp(Math.round(e + BODY_CURVE[h] + (bias[h] || 0)), 0, 100);
     out.push({ min: m, e: shown, place });
-    const drain = (PLACE_DRAIN[place] || 3) * STEP / 60 + (taskCost[Math.floor(m / STEP)] || 0);
+    // Lo que gasta el lugar: lo de siempre + lo aprendido de tus marcas (el bus te cansa más de lo que creía…)
+    const drain = Math.max(-2, (PLACE_DRAIN[place] || 3) + (placeAdj[place] || 0) * 0.6) * STEP / 60 + (taskCost[Math.floor(m / STEP)] || 0);
     e -= rest.has(Math.floor(m / STEP)) ? -3 : drain;
     e = clamp(e, 0, 100);
   }
@@ -347,6 +354,137 @@ export function energyAt(curve, min) {
   let best = curve[0];
   for (const p of curve) { if (p.min <= min) best = p; else break; }
   return best.e;
+}
+
+/** El lugar donde estabas a cierta hora según tus toques (el último antes de ts, del mismo día). */
+export function placeAtTs(placeLog = [], ts) {
+  const k = dayKey(ts);
+  let best = null;
+  for (const p of placeLog) if (p && PLACES[p.place] && p.ts <= ts && dayKey(p.ts) === k && (!best || p.ts > best.ts)) best = p;
+  return best ? best.place : null;
+}
+
+/**
+ * Cuánto te gasta cada lugar de verdad, de tus marcas seguidas del mismo día:
+ * si entre dos marcas bajaste más de lo que calculé, el lugar donde estuviste cansa más.
+ * @returns {{ [place]: number }} energía extra por hora (positivo = cansa más)
+ */
+export function learnPlaceDrain(checks = [], placeLog = [], now = Date.now()) {
+  const since = now - 45 * DAY_MS;
+  const list = checks.filter((c) => c && c.ts >= since && Number.isFinite(c.predicted)).sort((a, b) => a.ts - b.ts);
+  const acc = {};
+  for (let i = 1; i < list.length; i++) {
+    const a = list[i - 1];
+    const b = list[i];
+    if (dayKey(a.ts) !== dayKey(b.ts)) continue;
+    const hours = (b.ts - a.ts) / 3600000;
+    if (hours < 0.25 || hours > 4) continue;
+    // La curva pasó por a; lo que calculé para b ya incluía eso
+    const errPerH = (b.predicted - levelToEnergy(b.level)) / hours;
+    // Minutos en cada lugar entre a y b
+    const mins = {};
+    let cur = a.place || placeAtTs(placeLog, a.ts) || "home";
+    let t = a.ts;
+    for (const p of placeLog.filter((x) => x && x.ts > a.ts && x.ts < b.ts).sort((x, y) => x.ts - y.ts)) {
+      mins[cur] = (mins[cur] || 0) + (p.ts - t) / 60000;
+      cur = p.place; t = p.ts;
+    }
+    mins[cur] = (mins[cur] || 0) + (b.ts - t) / 60000;
+    const total = Object.values(mins).reduce((x, y) => x + y, 0) || 1;
+    for (const [pl, m] of Object.entries(mins)) {
+      const w = m / total;
+      (acc[pl] ||= { sum: 0, w: 0 });
+      acc[pl].sum += errPerH * w;
+      acc[pl].w += w;
+    }
+  }
+  const out = {};
+  // Cada lugar necesita al menos ~3 tramos cortos (o 1 largo) antes de creerle
+  for (const [pl, a] of Object.entries(acc)) if (a.w >= 0.75) out[pl] = Math.round(clamp(a.sum / a.w, -5, 12) * 10) / 10;
+  return out;
+}
+
+const avg = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+const r1 = (n) => (n == null ? null : Math.round(n * 10) / 10);
+export const STAT_HOURS = [...Array(18)].map((_, i) => i + 6); // 6h–23h
+
+/**
+ * Tu energía en números para el gráfico de 🧠 Tú.
+ * weeks=1 → filas = los últimos 7 días; weeks=4 → filas = días de la semana (promedio).
+ */
+export function energyStats({ checks = [], placeLog = [], sleepLog = [], now = Date.now(), weeks = 1 } = {}) {
+  const since = weeks === 1 ? dateAt(addDays(dayKey(now), -6), 0).getTime() : now - weeks * 7 * DAY_MS;
+  const list = checks.filter((c) => c && c.ts >= since && c.ts <= now && c.level >= 1 && c.level <= 5).sort((a, b) => a.ts - b.ts);
+  const rows = weeks === 1
+    ? [...Array(7)].map((_, i) => { const k = addDays(dayKey(now), i - 6); return { key: k, label: ["D", "L", "M", "X", "J", "V", "S"][dateAt(k, 720).getDay()], today: i === 6 }; })
+    : [1, 2, 3, 4, 5, 6, 0].map((d) => ({ dow: d, label: ["D", "L", "M", "X", "J", "V", "S"][d] }));
+  const cell = {};
+  const byHour = {};
+  const predByHour = {};
+  for (const c of list) {
+    const d = new Date(c.ts);
+    const h = d.getHours();
+    const row = weeks === 1 ? rows.findIndex((r) => r.key === dayKey(c.ts)) : rows.findIndex((r) => r.dow === d.getDay());
+    if (row >= 0) (cell[`${row}:${h}`] ||= []).push(c.level);
+    (byHour[h] ||= []).push(c.level);
+    if (Number.isFinite(c.predicted)) (predByHour[h] ||= []).push((c.predicted + 10) / 20);
+  }
+  const grid = rows.map((r, i) => ({ ...r, cells: STAT_HOURS.map((h) => r1(avg(cell[`${i}:${h}`] || []))) }));
+  const hourly = STAT_HOURS.map((h) => ({ h, real: r1(avg(byHour[h] || [])), calc: r1(avg(predByHour[h] || [])), n: (byHour[h] || []).length }));
+  const solid = hourly.filter((x) => x.n >= 2);
+  // Franjas de 2 horas
+  let best = null, worst = null;
+  for (let i = 0; i < hourly.length - 1; i++) {
+    const vals = [...(byHour[hourly[i].h] || []), ...(byHour[hourly[i + 1].h] || [])];
+    if (vals.length < 2) continue;
+    const v = avg(vals);
+    if (!best || v > best.v) best = { from: hourly[i].h, to: hourly[i].h + 2, v: r1(v) };
+    if (!worst || v < worst.v) worst = { from: hourly[i].h, to: hourly[i].h + 2, v: r1(v) };
+  }
+  // Por lugar
+  const byPlace = {};
+  for (const c of list) { const p = c.place || placeAtTs(placeLog, c.ts); if (p) (byPlace[p] ||= []).push(c.level); }
+  const places = Object.entries(byPlace).filter(([, a]) => a.length >= 2).map(([p, a]) => ({ place: p, v: r1(avg(a)), n: a.length })).sort((a, b) => b.v - a.v);
+  // El viaje: última marca en el trabajo → primera al llegar a casa, el mismo día
+  const trips = [];
+  const days = {};
+  for (const c of list) (days[dayKey(c.ts)] ||= []).push({ ...c, place: c.place || placeAtTs(placeLog, c.ts) });
+  for (const arr of Object.values(days)) {
+    const firstHomeAfterWork = (() => {
+      let lastWork = null;
+      for (const c of arr) {
+        if (c.place === "work") lastWork = c;
+        else if (lastWork && (c.place === "home" || c.place === "walk")) return { w: lastWork, h: c };
+      }
+      return null;
+    })();
+    if (firstHomeAfterWork) trips.push({ drop: firstHomeAfterWork.w.level - firstHomeAfterWork.h.level, mins: (firstHomeAfterWork.h.ts - firstHomeAfterWork.w.ts) / 60000 });
+  }
+  const trip = trips.length ? { drop: r1(avg(trips.map((t) => t.drop))), n: trips.length } : null;
+  // Día de la semana más pesado por la tarde
+  const dowPm = {};
+  for (const c of list) { const d = new Date(c.ts); if (d.getHours() >= 14) (dowPm[d.getDay()] ||= []).push(c.level); }
+  const pmAll = avg(Object.values(dowPm).flat());
+  let heavyDay = null;
+  for (const [d, a] of Object.entries(dowPm)) {
+    if (a.length < 2) continue;
+    const v = avg(a);
+    if (pmAll != null && pmAll - v >= 0.4 && (!heavyDay || v < heavyDay.v)) heavyDay = { dow: Number(d), v: r1(v) };
+  }
+  // Sueño
+  const sleepOf = (ts) => {
+    const k = dayKey(ts);
+    const e = sleepLog.find((x) => x && x.date === k) || sleepLog.find((x) => x && x.date === addDays(k, -1));
+    return e && Number(e.totalMinutes) > 0 ? Number(e.totalMinutes) / 60 : null;
+  };
+  const good = [], bad = [];
+  for (const c of list) { const h = sleepOf(c.ts); if (h == null) continue; if (h >= 7) good.push(c.level); else if (h < 6) bad.push(c.level); }
+  const sleep = good.length >= 3 && bad.length >= 3 ? { good: r1(avg(good)), bad: r1(avg(bad)) } : null;
+  // Fin de semana vs semana
+  const we = list.filter((c) => [0, 6].includes(new Date(c.ts).getDay())).map((c) => c.level);
+  const wd = list.filter((c) => ![0, 6].includes(new Date(c.ts).getDay())).map((c) => c.level);
+  const weekend = we.length >= 3 && wd.length >= 3 ? r1(avg(we) - avg(wd)) : null;
+  return { count: list.length, grid, hourly, solidHours: solid.length, best, worst, places, trip, heavyDay, sleep, weekend };
 }
 
 /** La energía que pide una tarea para no quedar a medias. */

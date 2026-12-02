@@ -67,4 +67,38 @@ object Agenda {
         }
         return Nudge(title, body, t)
     }
+
+    // ---------------------------------------------------------------- preguntas de energía
+
+    /**
+     * Cuándo preguntar "¿Cómo vas de energía?": cada [everyH] horas desde la última respuesta
+     * (o pregunta), dentro del horario [fromMin]–[toMin] (minutos del día). null si están apagadas.
+     */
+    fun nextAskAt(now: Long, lastAt: Long, everyH: Int, fromMin: Int, toMin: Int): Long? {
+        if (everyH <= 0) return null
+        val base = if (lastAt > 0) lastAt + everyH * 3_600_000L else now
+        val cand = java.util.Calendar.getInstance().apply { timeInMillis = maxOf(base, now + 60_000L) }
+        val m = cand.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cand.get(java.util.Calendar.MINUTE)
+        fun at(dayOffset: Int, min: Int): Long = java.util.Calendar.getInstance().apply {
+            timeInMillis = cand.timeInMillis
+            add(java.util.Calendar.DAY_OF_YEAR, dayOffset)
+            set(java.util.Calendar.HOUR_OF_DAY, min / 60)
+            set(java.util.Calendar.MINUTE, min % 60)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        return when {
+            m < fromMin -> at(0, fromMin)
+            m > toMin -> at(1, fromMin)
+            else -> cand.timeInMillis
+        }
+    }
+
+    /** "08:30" → 510 */
+    fun parseHM(s: String?, fallback: Int): Int {
+        val p = (s ?: "").split(":")
+        val h = p.getOrNull(0)?.toIntOrNull() ?: return fallback
+        val m = p.getOrNull(1)?.take(2)?.toIntOrNull() ?: return fallback
+        return (h * 60 + m).coerceIn(0, 1439)
+    }
 }

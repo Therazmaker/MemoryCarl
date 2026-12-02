@@ -13,7 +13,7 @@
  * Seguridad: estas rutas exigen la API_SECRET_KEY exacta (no aceptan la clave anónima ni "auto").
  */
 
-const KINDS = ["expense", "journal", "task_done", "task_snooze", "scales", "place"];
+const KINDS = ["expense", "journal", "task_done", "task_snooze", "scales", "place", "energy"];
 // Mi Día: dónde estás (widget "¿Dónde estás?")
 const PLACES = ["work", "bus", "walk", "home", "out"];
 // Bitácora 1–10 (lo que se marca a mano; sueño y ánimo salen de sus propios registros)
@@ -70,6 +70,13 @@ function validateInboxItem(raw) {
       const place = String(d.place || "");
       if (!PLACES.includes(place)) return { ok: false, error: "Lugar desconocido." };
       data = { place };
+      break;
+    }
+    case "energy": {
+      // Mi Día: "¿Cómo vas de energía?" desde la notificación o el widget (1–5)
+      const level = Math.round(Number(d.level));
+      if (!Number.isFinite(level) || level < 1 || level > 5) return { ok: false, error: "La energía va del 1 al 5." };
+      data = { level };
       break;
     }
     case "task_done":

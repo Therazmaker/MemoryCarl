@@ -195,6 +195,40 @@ object Store {
         return summary(ctx)?.optJSONObject("agenda")?.optString("place", "")?.ifBlank { null }
     }
 
+    // ---------------------------------------------------------------- Mi Día: energía
+
+    data class EnergyConfig(val every: Int, val fromMin: Int, val toMin: Int, val atWork: Boolean)
+
+    fun energyConfig(ctx: Context): EnergyConfig {
+        val o = summary(ctx)?.optJSONObject("agenda")?.optJSONObject("energyAsk")
+        return EnergyConfig(
+            every = o?.optInt("every", 3) ?: 3,
+            fromMin = Agenda.parseHM(o?.optString("from", "08:00"), 480),
+            toMin = Agenda.parseHM(o?.optString("to", "21:00"), 1260),
+            atWork = o?.optBoolean("atWork", true) ?: true,
+        )
+    }
+
+    /** La última vez que marcaste tu energía (aquí o en MemoryCarl). */
+    fun lastEnergyAt(ctx: Context): Long {
+        val local = plain(ctx).getLong("energyAt", 0L)
+        val web = summary(ctx)?.optJSONObject("agenda")?.optJSONObject("lastEnergy")?.optString("at", "")?.let { if (it.isBlank()) null else parseIso(it) } ?: 0L
+        return maxOf(local, web)
+    }
+
+    fun lastEnergyLevel(ctx: Context): Int {
+        val local = plain(ctx).getLong("energyAt", 0L)
+        val webO = summary(ctx)?.optJSONObject("agenda")?.optJSONObject("lastEnergy")
+        val webAt = webO?.optString("at", "")?.let { if (it.isBlank()) null else parseIso(it) } ?: 0L
+        return if (local >= webAt) plain(ctx).getInt("energyLevel", 0) else webO?.optInt("level", 0) ?: 0
+    }
+
+    fun setLastEnergy(ctx: Context, level: Int, ts: Long) =
+        plain(ctx).edit().putInt("energyLevel", level).putLong("energyAt", ts).apply()
+
+    fun lastAskAt(ctx: Context): Long = plain(ctx).getLong("energyAskAt", 0L)
+    fun setLastAskAt(ctx: Context, ts: Long) = plain(ctx).edit().putLong("energyAskAt", ts).apply()
+
     fun walkMin(ctx: Context): Int = summary(ctx)?.optJSONObject("agenda")?.optInt("walkMin", 15) ?: 15
 
     fun scheduledIds(ctx: Context): Set<String> = plain(ctx).getStringSet("scheduled", emptySet()) ?: emptySet()

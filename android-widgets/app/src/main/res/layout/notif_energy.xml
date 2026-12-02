@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Mi Día: "¿Cómo vas de energía?" con los botones 1–5 dentro de la notificación -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingTop="4dp"
+    android:paddingBottom="6dp">
+
+    <TextView
+        android:id="@+id/e_title"
+        style="@style/TextAppearance.Compat.Notification.Title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="🔋 ¿Cómo vas de energía?" />
+
+    <TextView
+        android:id="@+id/e_sub"
+        style="@style/TextAppearance.Compat.Notification"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal">
+
+        <Button android:id="@+id/lvl1" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:background="@drawable/btn_lvl1" android:text="1" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" />
+        <Button android:id="@+id/lvl2" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/btn_lvl2" android:text="2" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" />
+        <Button android:id="@+id/lvl3" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/btn_lvl3" android:text="3" android:textColor="#1F1300" android:textSize="15sp" android:textStyle="bold" />
+        <Button android:id="@+id/lvl4" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/btn_lvl4" android:text="4" android:textColor="#0E1A00" android:textSize="15sp" android:textStyle="bold" />
+        <Button android:id="@+id/lvl5" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/btn_lvl5" android:text="5" android:textColor="#05210F" android:textSize="15sp" android:textStyle="bold" />
+    </LinearLayout>
+</LinearLayout>

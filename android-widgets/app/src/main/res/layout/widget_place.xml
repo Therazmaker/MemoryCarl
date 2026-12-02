@@ -8,14 +8,32 @@
     android:orientation="vertical"
     android:padding="12dp">
 
-    <TextView
-        android:id="@+id/place_title"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="🗓️ ¿Dónde estás?"
-        android:textColor="@color/widget_text"
-        android:textSize="15sp"
-        android:textStyle="bold" />
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/place_title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="🗓️ ¿Dónde estás?"
+            android:textColor="@color/widget_text"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/energy_last"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="🔋 —"
+            android:textColor="@color/widget_muted"
+            android:textSize="12sp" />
+    </LinearLayout>
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -69,6 +87,31 @@
             android:textAllCaps="false"
             android:textColor="@color/widget_text"
             android:textSize="11sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/energy_row"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:text="🔋 ¿Cómo vas?"
+            android:textColor="@color/widget_text"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <Button android:id="@+id/wlvl1" android:layout_width="0dp" android:layout_height="34dp" android:layout_weight="1" android:background="@drawable/btn_lvl1" android:text="1" android:textColor="#FFFFFF" android:textSize="13sp" android:textStyle="bold" />
+        <Button android:id="@+id/wlvl2" android:layout_width="0dp" android:layout_height="34dp" android:layout_marginStart="4dp" android:layout_weight="1" android:background="@drawable/btn_lvl2" android:text="2" android:textColor="#FFFFFF" android:textSize="13sp" android:textStyle="bold" />
+        <Button android:id="@+id/wlvl3" android:layout_width="0dp" android:layout_height="34dp" android:layout_marginStart="4dp" android:layout_weight="1" android:background="@drawable/btn_lvl3" android:text="3" android:textColor="#1F1300" android:textSize="13sp" android:textStyle="bold" />
+        <Button android:id="@+id/wlvl4" android:layout_width="0dp" android:layout_height="34dp" android:layout_marginStart="4dp" android:layout_weight="1" android:background="@drawable/btn_lvl4" android:text="4" android:textColor="#0E1A00" android:textSize="13sp" android:textStyle="bold" />
+        <Button android:id="@+id/wlvl5" android:layout_width="0dp" android:layout_height="34dp" android:layout_marginStart="4dp" android:layout_weight="1" android:background="@drawable/btn_lvl5" android:text="5" android:textColor="#05210F" android:textSize="13sp" android:textStyle="bold" />
     </LinearLayout>
 
     <TextView
