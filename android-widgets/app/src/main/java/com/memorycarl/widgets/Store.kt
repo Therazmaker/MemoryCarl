@@ -202,7 +202,8 @@ object Store {
     fun energyConfig(ctx: Context): EnergyConfig {
         val o = summary(ctx)?.optJSONObject("agenda")?.optJSONObject("energyAsk")
         return EnergyConfig(
-            every = o?.optInt("every", 3) ?: 3,
+            // Sin Mi Día en el resumen (MemoryCarl viejo o sin sincronizar), no pregunta
+            every = o?.optInt("every", 3) ?: 0,
             fromMin = Agenda.parseHM(o?.optString("from", "08:00"), 480),
             toMin = Agenda.parseHM(o?.optString("to", "21:00"), 1260),
             atWork = o?.optBoolean("atWork", true) ?: true,
