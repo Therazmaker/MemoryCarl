@@ -99,6 +99,8 @@ object Reminders {
             if (pi != null) am.cancel(pi)
         }
         Store.setScheduledIds(ctx, next)
+        // Mi Día: la próxima "¿Cómo vas de energía?"
+        EnergyAsk.schedule(ctx)
     }
 
     @SuppressLint("MissingPermission")
@@ -191,6 +193,8 @@ class PlaceReceiver : BroadcastReceiver() {
         val nudge = Agenda.nudge(Store.tasks(ctx), place, now, end, Store.walkMin(ctx))
         // Al llegar a casa o al trabajo sin nada pendiente, no molesta
         if (nudge.task != null || place == "walk") PlaceNudge.show(ctx, nudge)
+        // Al llegar a casa: ¿cómo llegas? (ahí se nota lo que gasta el viaje)
+        if (place == "home" && now - Store.lastEnergyAt(ctx) > 20 * 60_000L) EnergyAsk.notify(ctx, "🏠 ¿Cómo llegas de energía?")
         Widgets.updateAll(ctx)
         SyncWorker.now(ctx)
         android.widget.Toast.makeText(ctx, Agenda.label(place), android.widget.Toast.LENGTH_SHORT).show()

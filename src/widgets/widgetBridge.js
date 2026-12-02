@@ -101,6 +101,10 @@ export function applyInboxItems(items = [], handlers = {}, opts = {}) {
         const ok = handlers.scales?.(d.date, d.values || {}, it);
         if (!ok) throw new Error("No se pudo anotar en la Bitácora");
         summary.push("📓 Bitácora");
+      } else if (it.kind === "energy") {
+        const ok = handlers.energy?.(Number(d.level), Date.parse(it.client_ts) || Date.now(), it);
+        if (!ok) throw new Error("No se pudo anotar la energía");
+        summary.push(`🔋 ${d.level}`);
       } else if (it.kind === "place") {
         const ok = handlers.place?.(d.place, Date.parse(it.client_ts) || Date.now(), it);
         if (!ok) throw new Error("No se pudo anotar el lugar");

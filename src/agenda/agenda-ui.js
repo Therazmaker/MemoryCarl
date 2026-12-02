@@ -13,7 +13,7 @@
 import {
   PLACES, PLACE_IDS, NEEDS, DEFAULT_SETTINGS, makeTask, isOpen, realMinutes, daySegments, learnRhythm, energyCurve,
   energyAt, planTasks, fixedBlocks, nowTask, dayLoad, durationFactor, postponePenalty, learnEnergyBias, autoFacts,
-  likeness, buildAgendaPrompt, parseAgendaReply, localParse, similarFact, dayKey, dateAt, minOfDay, addDays, hm,
+  likeness, learnPlaceDrain, energyStats, placeAtTs, levelToEnergy, STAT_HOURS, buildAgendaPrompt, parseAgendaReply, localParse, similarFact, dayKey, dateAt, minOfDay, addDays, hm,
   parseHM, fmtMin, uid, clamp, isWorkDay,
 } from "./agendaEngine.js";
 import { loadAgenda, saveAgenda, addPlace, currentPlace } from "./agendaStore.js";
@@ -35,6 +35,9 @@ const ui = {
   editFact: null,
   addingFact: false,
   lastPlan: 0,
+  openCheck: null,    // id del chequeo con su explicación abierta
+  statsWeeks: 1,      // 1 = esta semana · 4 = 4 semanas
+  forceAsk: false,
 };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -75,14 +78,28 @@ function buildCtx(d, state, now = Date.now()) {
   const tdha = tdhaToday(now);
   const routines = (state.routines || []).filter((r) => r && r.active !== false);
   const hourPenalty = postponePenalty(d.feedback, now);
+  const placeAdj = learnPlaceDrain(d.checks, d.places, now);
   const segCache = {};
   const segmentsFor = (key) => (segCache[key] ||= daySegments(key, { settings, rhythm, placeLog: d.places, now }));
-  const curveFor = (key, tasks = d.tasks, segments = segmentsFor(key)) => energyCurve(key, {
-    settings, segments, tasks, bias, checks: d.checks, factor,
+  const curveFor = (key, tasks = d.tasks, segments = segmentsFor(key), { withChecks = true } = {}) => energyCurve(key, {
+    settings, segments, tasks, bias, checks: withChecks ? d.checks : [], factor, placeAdj,
     sleepHours: key === today ? (sleepToday ?? sleepAvg) : sleepAvg,
     tdhaState: key === today ? tdha : null,
   });
-  return { now, today, settings, rhythm, factor, bias, sleepToday, tdha, routines, hourPenalty, segmentsFor, curveFor };
+  return { state, now, today, settings, rhythm, factor, bias, placeAdj, sleepToday, tdha, routines, hourPenalty, segmentsFor, curveFor };
+}
+
+const lastCheck = (d) => d.checks.reduce((m, c) => (c && (!m || c.ts > m.ts) ? c : m), null);
+
+/** Anota un chequeo de energía con lo que yo calculaba a esa hora y dónde estabas (de ahí aprende). */
+function addCheck(d, C, level, ts = Date.now(), source = "app") {
+  const key = dayKey(ts);
+  const before = { ...d, checks: d.checks.filter((c) => c.ts < ts) };
+  const Cb = before === d ? C : buildCtx(before, C.state, ts);
+  const predicted = energyAt(Cb.curveFor(key), minOfDay(ts));
+  const place = placeAtTs(d.places, ts);
+  d.checks.push({ id: uid("ck"), ts, level: clamp(Math.round(level), 1, 5), predicted, ...(place ? { place } : {}), source, updatedAt: ts });
+  d.checks.sort((a, b) => a.ts - b.ts);
 }
 
 /** Vuelve a ubicar lo que no tiene hora (o se quedó atrás). Guarda si cambió algo. */
@@ -182,10 +199,11 @@ function nowCard(d, C, place) {
 function energyAsk(d, C) {
   const nowMin = minOfDay(C.now);
   const s = C.settings;
-  if (nowMin < parseHM(s.wake) + 30 || nowMin > parseHM(s.sleep) - 30) return "";
-  const last = d.checks[d.checks.length - 1];
-  if (!ui.forceAsk && last && C.now - last.ts < 3 * 3600000) return "";
-  return `<div class="agAsk"><span>🔋 ¿Cómo vas de energía?</span>
+  if (!ui.forceAsk && (nowMin < parseHM(s.wake) + 30 || nowMin > parseHM(s.sleep) - 30)) return "";
+  const last = lastCheck(d);
+  if (!ui.forceAsk && last && C.now - last.ts < (Number(s.askEvery) || 3) * 3600000) return "";
+  const q = ui.forceAsk === "home" ? "🏠 ¿Cómo llegas de energía?" : "🔋 ¿Cómo vas de energía?";
+  return `<div class="agAsk"><span>${q}${last ? `<small class="agMuted"> · última: ${last.level} a las ${hm(minOfDay(last.ts))}</small>` : ""}</span>
     <div class="agLevels">${[1, 2, 3, 4, 5].map((n) => `<button class="agLvl" data-ag="energy" data-n="${n}">${n}</button>`).join("")}</div></div>`;
 }
 
@@ -219,7 +237,9 @@ function timeline(d, C, key) {
   const s = C.settings;
   const wakeH = Math.floor(parseHM(s.wake, 420) / 60) * 60;
   // Hoy: desde una hora antes de ahora (lo de la mañana ya pasó)
-  const startMin = key === C.today ? Math.max(wakeH, Math.min(Math.floor(minOfDay(C.now) / 60) * 60 - 60, Math.ceil((parseHM(s.sleep, 1380) || 1440) / 60) * 60 - 180)) : wakeH;
+  // …salvo que hayas marcado tu energía antes: entonces desde tu primera marca, para verla
+  const firstCheck = d.checks.filter((c) => c && dayKey(c.ts) === key).reduce((m, c) => Math.min(m, minOfDay(c.ts)), 1440);
+  const startMin = key === C.today ? Math.max(wakeH, Math.min(Math.floor(minOfDay(C.now) / 60) * 60 - 60, Math.ceil((parseHM(s.sleep, 1380) || 1440) / 60) * 60 - 180, Math.floor(firstCheck / 60) * 60)) : wakeH;
   const endMin = Math.ceil((parseHM(s.sleep, 1380) || 1440) / 60) * 60;
   const H = (endMin - startMin) * PX_PER_MIN;
   const y = (m) => (m - startMin) * PX_PER_MIN;
@@ -233,6 +253,25 @@ function timeline(d, C, key) {
       <defs><linearGradient id="agEg" x1="1" y1="0" x2="0" y2="0"><stop offset="0" stop-color="#36d399" stop-opacity=".28"/><stop offset="1" stop-color="#36d399" stop-opacity="0"/></linearGradient></defs>
       <path d="M${W},${y(curveV[0].min)} L${pts.join(" L")} L${W},${y(curveV[curveV.length - 1].min)} Z" fill="url(#agEg)"/>
       <polyline points="${pts.join(" ")}" fill="none" stroke="#36d399" stroke-opacity=".55" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>` : "";
+  // Lo que yo calculaba sin tus marcas (punteado) y tus marcas (puntitos)
+  const dayChecks = d.checks.filter((c) => c && dayKey(c.ts) === key && minOfDay(c.ts) >= startMin);
+  let calcLine = "";
+  if (dayChecks.length) {
+    const calc = C.curveFor(key, d.tasks, segs, { withChecks: false }).filter((p) => p.min >= startMin);
+    calcLine = `<svg class="agWave" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><polyline points="${calc.map((p) => `${(W - p.e * 0.9).toFixed(1)},${y(p.min).toFixed(1)}`).join(" ")}" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="1.3" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/></svg>`;
+  }
+  const lvlColor = ["", "#fb7185", "#fb923c", "#fbbf24", "#a3e635", "#36d399"];
+  const dots = dayChecks.map((c) => {
+    const m = minOfDay(c.ts);
+    const e = levelToEnergy(c.level);
+    const x = `calc(38px + (100% - 38px) * ${((W - e * 0.9) / W).toFixed(3)})`;
+    const open = ui.openCheck === c.id;
+    const pl = (c.predicted + 10) / 20;
+    const diff = Number.isFinite(c.predicted) ? Math.round((c.level - pl) * 10) / 10 : null;
+    const why = diff == null ? "" : Math.abs(diff) < 0.5 ? "justo lo que calculaba 👌" : diff < 0 ? `yo calculaba ${Math.round(pl)} → bajo la ola` : `yo calculaba ${Math.round(pl)} → subo la ola`;
+    return `<button class="agDotC" data-ag="check" data-id="${esc(c.id)}" style="left:${x};top:${y(m)}px;background:${lvlColor[c.level]}" aria-label="Marcaste ${c.level} a las ${hm(m)}">${c.level}</button>
+      ${open ? `<div class="agTip" style="top:${y(m) + 14}px">${c.level <= 2 ? "😮‍💨" : c.level >= 4 ? "💪" : "🙂"} Marcaste <b>${c.level}</b> a las ${hm(m)}${c.place ? ` ${esc(PLACES[c.place]?.verb || "")}` : ""}<br/>${why}</div>` : ""}`;
+  }).join("");
   const hours = [];
   for (let m = startMin; m <= endMin; m += 60) hours.push(`<div class="agHr" style="top:${y(m) - 6}px">${hm(m)}</div><div class="agHl" style="top:${y(m)}px"></div>`);
   const placeColor = { work: "#38bdf8", bus: "#22d3ee", walk: "#a78bfa", home: "#f472b6", out: "#fbbf24" };
@@ -286,7 +325,7 @@ function timeline(d, C, key) {
     bottom = Math.max(bottom, gEnd);
     i = j;
   }
-  return `<div class="agTl" style="height:${Math.max(H, bottom) + 12}px">${wave}${hours.join("")}${ctxBars}${laid.join("")}${nowLine}</div>`;
+  return `<div class="agTl" style="height:${Math.max(H, bottom) + 12}px">${wave}${calcLine}${hours.join("")}${ctxBars}${laid.join("")}${nowLine}${dots}</div>`;
 }
 
 function unplacedList(d, C) {
@@ -364,7 +403,7 @@ function viewDay(d, C, place, ctx) {
     ${proposalCard(d)}
     ${key === C.today ? paymentsCard(d, ctx, C) : ""}
     <div class="agScope">${[["all", "Todo"], ["work", "💼 Trabajo"], ["personal", "🙋 Personal"]].map(([v, l]) => `<button class="${ui.scope === v ? "on" : ""}" data-ag="scope" data-v="${v}">${l}</button>`).join("")}</div>
-    <div class="agLegend"><span><i style="background:#38bdf8"></i>trabajo</span><span><i style="background:#7c5cff"></i>personal</span><span><i style="background:#36d399"></i>pagos</span><span><i class="dash"></i>propuesta</span></div>
+    <div class="agLegend"><span><i style="background:#38bdf8"></i>trabajo</span><span><i style="background:#7c5cff"></i>personal</span><span><i style="background:#36d399"></i>pagos</span><span><i class="dash"></i>propuesta</span><span>● tu marca</span></div>
     ${timeline(d, C, key)}
     ${unplacedList(d, C)}`;
 }
@@ -392,6 +431,58 @@ function viewChat(d, C) {
   }).join("")}${ui.busy ? `<div class="agMsg ia agTyping">✨ pensando…</div>` : ""}</div>`;
 }
 
+/** 🔋 Tu energía: cuadrícula día × hora, tu día típico y lo que se nota. */
+function energySection(d, C) {
+  const st = energyStats({ checks: d.checks, placeLog: d.places, sleepLog: C.state?.sleepLog || [], now: C.now, weeks: ui.statsWeeks });
+  const colors = ["", "#fb7185", "#fb923c", "#fbbf24", "#a3e635", "#36d399"];
+  const tog = `<div class="agScope" style="margin-bottom:8px">${[[1, "Esta semana"], [4, "4 semanas"]].map(([w, l]) => `<button class="${ui.statsWeeks === w ? "on" : ""}" data-ag="stats" data-w="${w}">${l}</button>`).join("")}</div>`;
+  if (!st.count) {
+    return `<div class="agPc"><div class="agPt"><span>🔋 Tu energía</span></div>${tog}
+      <div class="agMuted">Todavía no hay marcas ${ui.statsWeeks === 1 ? "esta semana" : "en estas semanas"}. Toca la batería de arriba o responde “¿Cómo vas de energía?” y aquí verás tu semana: a qué hora rindes, cuánto te gasta el bus y la caminata…</div></div>`;
+  }
+  const head = `<div></div>${STAT_HOURS.map((h) => `<div class="agHmH">${h % 3 === 0 ? h : ""}</div>`).join("")}`;
+  const rows = st.grid.map((r) => `<div class="agHmD${r.today ? " today" : ""}">${r.label}</div>${r.cells.map((v, i) => `<div class="agHmC" ${v != null ? `style="background:${colors[Math.round(v)]}" title="${esc(r.label)} ${STAT_HOURS[i]}h: ${v}"` : ""}></div>`).join("")}`).join("");
+  // Tu día típico vs lo que calculo
+  const W = 300, H = 90;
+  const xs = (h) => ((h - STAT_HOURS[0]) / (STAT_HOURS.length - 1)) * W;
+  const ys = (v) => H - ((v - 1) / 4) * H;
+  const line = (key) => {
+    const pts = st.hourly.filter((x) => x[key] != null).map((x) => `${xs(x.h).toFixed(0)},${ys(x[key]).toFixed(0)}`);
+    return pts.length >= 2 ? pts.join(" ") : "";
+  };
+  const real = line("real");
+  const calc = line("calc");
+  const band = (w, color) => (w ? `<rect x="${xs(w.from)}" y="0" width="${xs(w.to) - xs(w.from)}" height="${H}" fill="${color}"/>` : "");
+  const pts = st.hourly.filter((x) => x.real != null).map((x) => `<circle cx="${xs(x.h)}" cy="${ys(x.real)}" r="${x.n >= 2 ? 3 : 2}" fill="#36d399"/>`).join("");
+  const DOW = ["domingos", "lunes", "martes", "miércoles", "jueves", "viernes", "sábados"];
+  const insights = [];
+  if (st.trip) insights.push(`🚌 Del trabajo a casa bajas <b>${st.trip.drop > 0 ? `${st.trip.drop} punto${st.trip.drop === 1 ? "" : "s"}` : "nada"}</b> en promedio (${st.trip.n} ${st.trip.n === 1 ? "día" : "días"})`);
+  const adj = C.placeAdj || {};
+  const tiring = Object.entries(adj).filter(([, v]) => v >= 3).sort((a, b) => b[1] - a[1]);
+  if (tiring.length) insights.push(`🪫 ${tiring.map(([p]) => `${PLACES[p]?.emoji || ""} ${esc(PLACES[p]?.label.toLowerCase() || p)}`).join(" y ")} te ${tiring.length > 1 ? "gastan" : "gasta"} más de lo que calculaba: ya lo tengo en cuenta al planear`);
+  if (st.best && st.worst && st.best.v - st.worst.v >= 0.5) {
+    insights.push(`🔥 Mejor franja: <b>${st.best.from}–${st.best.to}h</b> (${st.best.v} de 5)`);
+    insights.push(`🪫 Bajón: <b>${st.worst.from}–${st.worst.to}h</b> (${st.worst.v})${st.heavyDay ? ` · más fuerte los ${DOW[st.heavyDay.dow]}` : ""}`);
+  }
+  if (st.places.length >= 2) insights.push(`📍 ${st.places.map((p) => `${PLACES[p.place]?.emoji || ""} ${p.v}`).join(" · ")}`);
+  if (st.sleep) insights.push(`😴 Con 7 h o más de sueño marcas <b>${st.sleep.good}</b>; con menos de 6 h, <b>${st.sleep.bad}</b>`);
+  if (st.weekend != null && Math.abs(st.weekend) >= 0.3) insights.push(`📈 Los fines de semana estás ${st.weekend > 0 ? "+" : ""}${st.weekend}`);
+  return `<div class="agPc"><div class="agPt"><span>🔋 Tu energía</span><span class="agMuted">${st.count} ${st.count === 1 ? "marca" : "marcas"}</span></div>
+    ${tog}
+    <div class="agHm">${head}${rows}</div>
+    <div class="agHmLeg">bajo ${[1, 2, 3, 4, 5].map((i) => `<i style="background:${colors[i]}"></i>`).join("")} alto · vacío = sin marca</div>
+    ${real ? `<div class="agPt" style="margin-top:12px"><span>⏰ Tu día típico</span><span class="agMuted"><i class="agKey" style="background:#36d399"></i>tú <i class="agKey dash"></i>lo que calculo</span></div>
+    <svg viewBox="-6 -6 312 112" class="agTyp">
+      <line x1="0" y1="0" x2="300" y2="0" stroke="rgba(255,255,255,.06)"/><line x1="0" y1="45" x2="300" y2="45" stroke="rgba(255,255,255,.06)"/><line x1="0" y1="90" x2="300" y2="90" stroke="rgba(255,255,255,.12)"/>
+      ${st.best && st.worst && st.best.v - st.worst.v >= 0.5 ? band(st.best, "rgba(54,211,153,.09)") + band(st.worst, "rgba(251,113,133,.09)") : ""}
+      ${calc ? `<polyline points="${calc}" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="1.5" stroke-dasharray="4 4"/>` : ""}
+      <polyline points="${real}" fill="none" stroke="#36d399" stroke-width="2.5" stroke-linejoin="round"/>${pts}
+      ${[6, 9, 12, 15, 18, 21].map((h) => `<text x="${xs(h)}" y="104" fill="rgba(255,255,255,.5)" font-size="9" text-anchor="middle">${h}h</text>`).join("")}
+    </svg>` : ""}
+    ${insights.length ? `<div class="agIns">${insights.map((x) => `<div>${x}</div>`).join("")}</div>` : `<div class="agMuted" style="margin-top:6px">Con unas cuantas marcas más te digo tu mejor hora y cuánto te gasta el viaje.</div>`}
+  </div>`;
+}
+
 function viewMe(d, C) {
   const like = likeness(d.feedback, C.now);
   const auto = autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now: C.now });
@@ -406,6 +497,7 @@ function viewMe(d, C) {
       <div class="agRing" style="background:conic-gradient(#7c5cff 0 ${pct}%,rgba(255,255,255,.1) ${pct}% 100%)"><b>${like != null ? `${like}%` : "…"}</b></div>
       <div class="agMuted">${like != null ? "De las horas que te propongo, cuántas aceptas o cumples sin mover (últimos 30 días)." : "Cuando aceptes, muevas o termines algunas tareas, te digo cuánto me parezco a ti."}<br/>Esta semana cerraste <b>${doneWeek.length}</b> ${doneWeek.length === 1 ? "cosa" : "cosas"}.</div>
     </div>
+    ${energySection(d, C)}
     ${proposalCard(d)}
     ${areas.map(([a, title]) => {
       const mine = active.filter((f) => f.area === a);
@@ -439,7 +531,14 @@ function viewMe(d, C) {
       </div>
       <div class="agDays">${[1, 2, 3, 4, 5, 6, 0].map((n) => `<label><input type="checkbox" name="wd" value="${n}" ${(s.workDays || []).includes(n) ? "checked" : ""}/>${WEEK[n]}</label>`).join("")}</div>
       <label class="agCheck"><input type="checkbox" name="flexibleWork" ${s.flexibleWork ? "checked" : ""}/> Mi trabajo es flexible: puedo hacer cosas personales ahí</label>
-      <div class="agBtns"><button class="agB p">Guardar horario</button></div>
+      <div class="agPt" style="margin-top:12px"><span>🔋 Preguntas de energía</span><span class="agMuted">app y celular</span></div>
+      <div class="agRowF">
+        <label>Cada <select class="agIn" name="askEvery">${[[0, "nunca"], [2, "2 h"], [3, "3 h"], [4, "4 h"]].map(([v, l]) => `<option value="${v}" ${Number(s.askEvery) === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label>Desde <input class="agIn" type="time" name="askFrom" value="${esc(s.askFrom)}"/></label>
+        <label>Hasta <input class="agIn" type="time" name="askTo" value="${esc(s.askTo)}"/></label>
+      </div>
+      <label class="agCheck"><input type="checkbox" name="askAtWork" ${s.askAtWork !== false ? "checked" : ""}/> Preguntarme también en el trabajo</label>
+      <div class="agBtns"><button class="agB p">Guardar</button></div>
     </form>`;
 }
 
@@ -499,7 +598,7 @@ export function applyReply(d, r, C, now = Date.now()) {
     const last = d.places[d.places.length - 1];
     if (!last || last.place !== r.place || now - last.ts > 10 * 60000) d.places.push({ id: uid("pl"), ts: now, place: r.place, source: "chat", updatedAt: now });
   }
-  if (r.energy) d.checks.push({ id: uid("ck"), ts: now, level: r.energy, predicted: energyNow(C), updatedAt: now });
+  if (r.energy) addCheck(d, C, r.energy, now, "chat");
   for (const t of r.tasks || []) { d.tasks.push(t); msg.taskIds.push(t.id); }
   for (const u of r.updates || []) {
     const t = d.tasks.find((x) => x.id === u.id);
@@ -630,6 +729,10 @@ export function wireAgenda(root, ctx) {
           commuteMin: clamp(Number(fd.get("commuteMin")) || 0, 0, 180),
           workDays: fd.getAll("wd").map(Number),
           flexibleWork: fd.get("flexibleWork") === "on",
+          askEvery: clamp(Number(fd.get("askEvery")) || 0, 0, 12),
+          askFrom: fd.get("askFrom") || d.settings.askFrom,
+          askTo: fd.get("askTo") || d.settings.askTo,
+          askAtWork: fd.get("askAtWork") === "on",
         };
         d.settingsAt = now;
         // Con otro horario, las propuestas se vuelven a ubicar
@@ -670,14 +773,19 @@ export function wireAgenda(root, ctx) {
       case "battery": ui.view = "day"; ui.day = null; ui.forceAsk = true; rerender(); setTimeout(() => document.querySelector(".agAsk")?.scrollIntoView({ block: "center" }), 30); break;
       case "place": {
         addPlace(b.dataset.p, "app");
+        // Al llegar a casa: ¿cómo llegas? (el viaje se nota aquí)
+        if (b.dataset.p === "home") { ui.forceAsk = "home"; ui.view = "day"; ui.day = null; }
         ctx.toast?.(`${PLACES[b.dataset.p].emoji} ${PLACES[b.dataset.p].verb}`);
         withData(() => {});
+        if (b.dataset.p === "home") setTimeout(() => document.querySelector(".agAsk")?.scrollIntoView({ block: "center" }), 40);
         break;
       }
+      case "check": ui.openCheck = ui.openCheck === id ? null : id; rerender(); break;
+      case "stats": ui.statsWeeks = Number(b.dataset.w) || 1; rerender(); break;
       case "energy": {
         const n = Number(b.dataset.n);
         ui.forceAsk = false;
-        withData((d, now) => { d.checks.push({ id: uid("ck"), ts: now, level: n, predicted: energyNow(buildCtx(d, state, now)), updatedAt: now }); });
+        withData((d, now) => { addCheck(d, buildCtx(d, state, now), n, now, "app"); });
         ctx.toast?.("🔋 Gracias, ajusto tu curva");
         break;
       }
@@ -756,12 +864,29 @@ export function agendaWidgetInfo() {
   const d = loadAgenda();
   const s = { ...DEFAULT_SETTINGS, ...d.settings };
   const r = learnRhythm(d.places, s);
-  return { walkMin: r.weekday.walkMin || s.walkMin, commuteMin: r.weekday.commuteMin || s.commuteMin, place: currentPlace(d) };
+  const last = lastCheck(d);
+  return {
+    walkMin: r.weekday.walkMin || s.walkMin,
+    commuteMin: r.weekday.commuteMin || s.commuteMin,
+    place: currentPlace(d),
+    // Preguntas de energía desde el teléfono
+    energyAsk: { every: Number(s.askEvery) || 0, from: s.askFrom, to: s.askTo, atWork: s.askAtWork !== false },
+    lastEnergy: last ? { at: new Date(last.ts).toISOString(), level: last.level } : null,
+  };
 }
 
 /** Aplica cosas que llegan de los widgets: tarea hecha / pospuesta / lugar tocado. */
-export function applyAgendaFromWidget(kind, data = {}, ts = Date.now()) {
+export function applyAgendaFromWidget(kind, data = {}, ts = Date.now(), state = {}) {
   const d = loadAgenda();
+  if (kind === "energy") {
+    const lvl = Number(data.level);
+    if (!(lvl >= 1 && lvl <= 5)) return false;
+    // El mismo toque no se cuenta dos veces
+    if (d.checks.some((c) => Math.abs(c.ts - ts) < 60000 && c.level === lvl)) return true;
+    addCheck(d, buildCtx(d, state, ts), lvl, ts, "widget");
+    saveAgenda(d);
+    return true;
+  }
   if (kind === "place") {
     if (!PLACES[data.place]) return false;
     d.places.push({ id: uid("pl"), ts, place: data.place, source: "widget", updatedAt: ts });
@@ -837,7 +962,7 @@ function styles() {
   .agPay{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;font-size:13px;font-weight:700}
   .agPay small{display:block;font-weight:500;opacity:.6;font-size:11px}
   .agPay .agB{flex:0}
-  .agLegend{display:flex;gap:12px;font-size:11px;opacity:.65;padding:0 2px}
+  .agLegend{display:flex;gap:10px;font-size:11px;opacity:.65;padding:0 2px;flex-wrap:wrap;white-space:nowrap}
   .agLegend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:4px;vertical-align:-1px}
   .agLegend i.dash{border:1px dashed rgba(255,255,255,.7)}
   .agTl{position:relative;margin-top:2px}
@@ -911,5 +1036,18 @@ function styles() {
   .agDays{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;font-size:12px}
   .agDays label{display:flex;align-items:center;gap:3px;background:rgba(255,255,255,.05);padding:4px 8px;border-radius:8px}
   .agCheck{display:flex;gap:6px;align-items:center;font-size:12.5px;margin-top:8px}
+  .agDotC{position:absolute;width:22px;height:22px;border-radius:50%;border:2px solid #0b0f19;box-shadow:0 0 0 2px rgba(255,255,255,.55);transform:translate(-50%,-50%);z-index:3;display:grid;place-items:center;font-size:11px;font-weight:900;color:#0b0f19;cursor:pointer;padding:0}
+  .agTip{position:absolute;right:6px;z-index:4;font-size:11px;line-height:1.35;background:rgba(11,15,25,.94);border:1px solid rgba(255,255,255,.14);padding:5px 8px;border-radius:9px;max-width:70%}
+  .agHm{display:grid;grid-template-columns:16px repeat(${STAT_HOURS.length},1fr);gap:2px}
+  .agHmC{aspect-ratio:1;border-radius:3px;background:rgba(255,255,255,.05)}
+  .agHmD,.agHmH{font-size:9px;opacity:.6;text-align:center;align-self:center}
+  .agHmD.today{color:#a78bfa;opacity:1;font-weight:800}
+  .agHmLeg{display:flex;gap:4px;align-items:center;font-size:10px;opacity:.6;margin-top:6px}
+  .agHmLeg i{width:10px;height:10px;border-radius:3px;display:inline-block}
+  .agKey{display:inline-block;width:12px;height:3px;border-radius:2px;vertical-align:3px;margin:0 3px 0 6px}
+  .agKey.dash{border-top:1px dashed #fff;height:0;background:none}
+  .agTyp{width:100%;height:112px;display:block}
+  .agIns{font-size:12.5px;line-height:1.55;margin-top:6px;display:flex;flex-direction:column;gap:2px}
+  .agAsk small{font-weight:500}
   </style>`;
 }

@@ -437,6 +437,7 @@ function widgetInboxSync_(force = false){
     // Mi Día: tareas de la agenda y "¿Dónde estás?"
     agendaTask: (kind, d, ts) => applyAgendaFromWidget(kind, d, ts),
     place: (place, ts) => applyAgendaFromWidget("place", { place }, ts),
+    energy: (level, ts) => applyAgendaFromWidget("energy", { level }, ts, state),
     history: (entry) => addMagicHistory(entry),
     save: () => { persist(); view(); },
   }, { force }).then((r) => {

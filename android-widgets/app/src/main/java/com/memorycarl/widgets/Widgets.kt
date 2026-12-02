@@ -52,6 +52,7 @@ object Widgets {
         mgr.getAppWidgetIds(ComponentName(ctx, PlaceWidget::class.java)).forEach { renderPlace(ctx, mgr, it) }
     }
 
+    private val energyBtns = intArrayOf(R.id.wlvl1, R.id.wlvl2, R.id.wlvl3, R.id.wlvl4, R.id.wlvl5)
     private val placeBtns = mapOf("work" to R.id.place_work, "bus" to R.id.place_bus, "walk" to R.id.place_walk, "home" to R.id.place_home)
 
     fun renderPlace(ctx: Context, mgr: AppWidgetManager, id: Int) {
@@ -84,6 +85,13 @@ object Widgets {
             v.setOnClickPendingIntent(R.id.next_done, ActionReceiver.pending(ctx, ActionReceiver.DONE, next))
         }
         v.setTextViewText(R.id.place_title, if (place != null) "🗓️ ${Agenda.label(place)}" else "🗓️ ¿Dónde estás?")
+        // 🔋 Energía: la última marca y, si ya toca, los botones 1–5
+        val lvl = Store.lastEnergyLevel(ctx)
+        val lvlAt = Store.lastEnergyAt(ctx)
+        v.setTextViewText(R.id.energy_last, if (lvl in 1..5 && lvlAt > 0) "🔋 $lvl · ${Reminders.timeLabel(lvlAt)}" else "🔋 —")
+        val ask = Store.isConfigured(ctx) && (EnergyAsk.due(ctx) || (place == "home" && now - lvlAt > 2 * 3_600_000L))
+        v.setViewVisibility(R.id.energy_row, if (ask) View.VISIBLE else View.GONE)
+        energyBtns.forEachIndexed { i, b -> v.setOnClickPendingIntent(b, EnergyAsk.answerIntent(ctx, i + 1)) }
         v.setOnClickPendingIntent(R.id.place_title, openActivity(ctx, MainActivity::class.java, 401))
         mgr.updateAppWidget(id, v)
     }
