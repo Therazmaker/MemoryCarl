@@ -96,6 +96,7 @@ import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
 import { renderBasket, wireBasket } from "./shopping/basket-ui.js?v=2085";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
+import { renderAgenda, wireAgenda, agendaWidgetTasks, agendaWidgetInfo, applyAgendaFromWidget } from "./agenda/agenda-ui.js";
 import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js";
 import { proposeGroups, groupEmoji, classifyProductName } from "./shopping/productGroups.js";
 import { classifyWithAi } from "./shopping/basketBrain.js";
@@ -409,8 +410,18 @@ setWidgetSummaryProvider(() => {
   }catch(_e){}
   let total = null;
   try { total = (state.financeAccounts||[]).length ? financeTotalBalance_() : null; }catch(_e){}
-  return buildWidgetSummary({ state, runway: rw, totalBalance: total });
+  let agendaTasks = [], agenda = null;
+  try { agendaTasks = agendaWidgetTasks(); agenda = agendaWidgetInfo(); }catch(_e){}
+  return buildWidgetSummary({ state, runway: rw, totalBalance: total, agendaTasks, agenda });
 });
+// Mi Día: compromisos del mes que faltan pagar (para "💳 Pagos que vencen pronto")
+function agendaDuePayments_(){
+  try{
+    const m = financeMissionControlModel(getCurrentMonthKey());
+    return (m.items||[]).filter(it => it && it.status !== "paid" && it.dueDay && (it.type === "commitment" || it.type === "debt"))
+      .map(it => ({ id: it.id, name: it.name, amount: it.pendingAmount ?? it.amount, dueDay: it.dueDay, monthKey: it.monthKey }));
+  }catch(_e){ return []; }
+}
 // Lo que registraste desde los widgets: se aplica al abrir la app y al volver a ella
 function widgetInboxSync_(force = false){
   return syncWidgetInbox({
@@ -423,6 +434,9 @@ function widgetInboxSync_(force = false){
     journal: (d) => addJournalEntryFromWidget({ text: d.text, mood: d.mood, ts: d.ts }),
     scales: (date, values) => setDayScales(date, values),
     task: (id) => (state.reminders||[]).find(t => t && t.id === id) || null,
+    // Mi Día: tareas de la agenda y "¿Dónde estás?"
+    agendaTask: (kind, d, ts) => applyAgendaFromWidget(kind, d, ts),
+    place: (place, ts) => applyAgendaFromWidget("place", { place }, ts),
     history: (entry) => addMagicHistory(entry),
     save: () => { persist(); view(); },
   }, { force }).then((r) => {
@@ -3443,7 +3457,7 @@ function bottomNav(){
       ${mk("neurochat","🧠","NeuroChat")}
       ${/* mk("semana","🍽️","Semana") — comentado para dar paso a NeuroChat */ ""}
       ${mk("house","🧹","Casa")}
-      ${mk("routines","📝","Rutinas")}
+      ${mk("agenda","🗓️","Mi Día")}
       ${mk("shopping","🛒","Compras")}
       ${mk("finance","💰","Finanzas")}
       ${mkMore()}
@@ -3475,6 +3489,7 @@ function renderMoreModal(){
 
         <div class="list" style="margin-top:12px;">
           ${mk("reminders","✨","Magic ToDo","Tareas que se desarman en pasos")}
+          ${mk("routines","📝","Rutinas","Tus rutinas con hora (salen en Mi Día)")}
           ${mk("calendar","📅","Calendario","Dibuja X, notas")}
           ${mk("learn","🧠","Aprender","Mini contenido")}
           ${mk("insights","📊","Insights","Todo por día")}
@@ -3507,6 +3522,7 @@ function view(){
         ${state.tab==="home" ? viewHome() : ""}
         ${state.tab==="semana" ? viewSemana() : ""}
         ${state.tab==="routines" ? viewRoutines() : ""}
+        ${state.tab==="agenda" ? renderAgenda(state, { duePayments: agendaDuePayments_ }) : ""}
         ${state.tab==="shopping" ? viewShopping() : ""}
         ${state.tab==="reminders" ? viewReminders() : ""}
         ${state.tab==="house" ? viewHouse() : ""}
@@ -4007,6 +4023,11 @@ function view(){
         }
       });
     });
+  }
+
+  // Mi Día: la agenda que arma el ABC (reemplaza a Rutinas en el menú de abajo)
+  if(state.tab === "agenda"){
+    wireAgenda(root, { state, persist, view, toast, duePayments: agendaDuePayments_ });
   }
 
   // Magic ToDo (pestaña de Reminders)
@@ -4942,7 +4963,7 @@ function openLiquidityTrainingModal() {
   // FAB action per tab (disabled on Learn)
   const fab = root.querySelector("#fab");
   if(fab){
-    fab.style.display = (state.tab==="learn" || state.tab==="settings" || state.tab==="neurochat" || state.tab==="dayengine" || state.tab==="semana" || state.tab==="reminders") ? "none" : "flex";
+    fab.style.display = (state.tab==="learn" || state.tab==="settings" || state.tab==="neurochat" || state.tab==="dayengine" || state.tab==="semana" || state.tab==="reminders" || state.tab==="agenda") ? "none" : "flex";
     fab.addEventListener("click", ()=>{
     if(state.tab==="home") openMusicModal();
     if(state.tab==="routines") openRoutineModal();

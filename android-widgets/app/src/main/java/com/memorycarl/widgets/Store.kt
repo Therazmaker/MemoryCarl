@@ -9,7 +9,18 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** Una tarea tal como la muestran los widgets y las notificaciones. */
-data class TaskInfo(val id: String, val text: String, val remindAt: Long?, val stepsDone: Int, val stepsTotal: Int)
+data class TaskInfo(
+    val id: String,
+    val text: String,
+    val remindAt: Long?,
+    val stepsDone: Int,
+    val stepsTotal: Int,
+    // Mi Día: dónde se puede hacer, cuánto dura y el primer paso
+    val needs: String = "any",
+    val minutes: Int = 0,
+    val scope: String = "",
+    val firstStep: String = "",
+)
 
 /**
  * Lo que la app guarda en el teléfono:
@@ -124,7 +135,15 @@ object Store {
             val id = t.optString("id")
             if (id.isBlank()) continue
             val at = t.optString("remindAt", "").let { if (it.isBlank()) null else parseIso(it) }
-            out.add(TaskInfo(id, t.optString("text"), at, t.optInt("stepsDone", 0), t.optInt("stepsTotal", 0)))
+            out.add(
+                TaskInfo(
+                    id, t.optString("text"), at, t.optInt("stepsDone", 0), t.optInt("stepsTotal", 0),
+                    needs = t.optString("needs", "any").ifBlank { "any" },
+                    minutes = t.optInt("minutes", 0),
+                    scope = t.optString("scope", ""),
+                    firstStep = t.optString("firstStep", ""),
+                ),
+            )
         }
         return out
     }
@@ -158,6 +177,25 @@ object Store {
         o.put(id, at)
         plain(ctx).edit().putString("snoozes", o.toString()).apply()
     }
+
+    // ---------------------------------------------------------------- Mi Día: dónde estás
+
+    fun setPlace(ctx: Context, place: String, ts: Long) =
+        plain(ctx).edit().putString("place", place).putLong("placeAt", ts).apply()
+
+    /** El lugar que tocaste hoy (o el que sabe MemoryCarl), o null. */
+    fun place(ctx: Context): String? {
+        val p = plain(ctx).getString("place", null)
+        val at = plain(ctx).getLong("placeAt", 0L)
+        val today = java.util.Calendar.getInstance()
+        val then = java.util.Calendar.getInstance().apply { timeInMillis = at }
+        if (p != null && today.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR) &&
+            today.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)
+        ) return p
+        return summary(ctx)?.optJSONObject("agenda")?.optString("place", "")?.ifBlank { null }
+    }
+
+    fun walkMin(ctx: Context): Int = summary(ctx)?.optJSONObject("agenda")?.optInt("walkMin", 15) ?: 15
 
     fun scheduledIds(ctx: Context): Set<String> = plain(ctx).getStringSet("scheduled", emptySet()) ?: emptySet()
     fun setScheduledIds(ctx: Context, ids: Set<String>) = plain(ctx).edit().putStringSet("scheduled", ids).apply()

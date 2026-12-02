@@ -6,5 +6,7 @@
     <string name="widget_today">Hoy (tareas)</string>
     <string name="widget_expense_desc">Lo que tienes en tus cuentas y un botón para anotar un gasto</string>
     <string name="widget_journal_desc">Escribe en tu Diario sin abrir la app</string>
-    <string name="widget_today_desc">Tus próximas tareas del Magic ToDo</string>
+    <string name="widget_today_desc">Tus próximas tareas del Magic ToDo y de Mi Día</string>
+    <string name="widget_place">¿Dónde estás? (Mi Día)</string>
+    <string name="widget_place_desc">Dile a Mi Día dónde estás con un toque y mira lo que te toca ahí</string>
 </resources>

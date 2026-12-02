@@ -4,7 +4,8 @@
  *
  * 1. Resumen: lo que los widgets muestran (cuentas, categorías más usadas, lo que queda hasta el
  *    cobro, ánimos del diario, tareas con hora). Se publica como módulo "widget_summary".
- * 2. Buzón: lo que registraste desde los widgets (gastos, diario, tareas hechas o pospuestas).
+ * 2. Buzón: lo que registraste desde los widgets (gastos, diario, tareas hechas o pospuestas,
+ *    dónde estás — Mi Día).
  *    Al abrir MemoryCarl se baja, se aplica y recién entonces se confirma al servidor.
  *    Un registro ya aplicado se recuerda aquí, así no se repite aunque la confirmación falle.
  */
@@ -22,7 +23,7 @@ const isOwnAccount = (a) => a && a.id && !a.archived && !String(a.id).startsWith
  * Lo que muestran los widgets.
  * @param {{ state: object, runway?: object|null, now?: Date }} o
  */
-export function buildWidgetSummary({ state = {}, runway = null, totalBalance = null, now = new Date() } = {}) {
+export function buildWidgetSummary({ state = {}, runway = null, totalBalance = null, now = new Date(), agendaTasks = [], agenda = null } = {}) {
   const ledger = (state.financeLedger || []).filter((e) => e && !e.archived && e.type === "expense");
   const since = now.getTime() - 60 * DAY;
   const counts = {};
@@ -45,8 +46,10 @@ export function buildWidgetSummary({ state = {}, runway = null, totalBalance = n
       const at = t.remindAt ? Date.parse(t.remindAt) : NaN;
       return { id: t.id, text: String(t.text).slice(0, 120), ...(Number.isFinite(at) && at <= horizon ? { remindAt: new Date(at).toISOString() } : {}), ...(t.steps?.length ? { stepsDone: p.done, stepsTotal: p.total } : {}) };
     })
+    // Las de Mi Día (ids "ag_…") avisan igual que las del Magic ToDo
+    .concat((Array.isArray(agendaTasks) ? agendaTasks : []).filter((t) => t && t.id && t.text))
     .sort((a, b) => (a.remindAt || "9999").localeCompare(b.remindAt || "9999"))
-    .slice(0, 30);
+    .slice(0, 40);
   return {
     v: 1,
     generatedAt: now.toISOString(),
@@ -59,6 +62,8 @@ export function buildWidgetSummary({ state = {}, runway = null, totalBalance = n
     runway: runway ? { free: runway.free, perDay: runway.perDay, daysLeft: runway.payday?.daysLeft ?? null, paydayLabel: runway.payday?.label || "" } : null,
     moods: JOURNAL_MOODS.map(({ id, emoji, label }) => ({ id, emoji, label })),
     tasks,
+    // Mi Día: dónde estás y cuánto caminas a casa (para el widget "¿Dónde estás?")
+    ...(agenda ? { agenda } : {}),
   };
 }
 
@@ -96,6 +101,14 @@ export function applyInboxItems(items = [], handlers = {}, opts = {}) {
         const ok = handlers.scales?.(d.date, d.values || {}, it);
         if (!ok) throw new Error("No se pudo anotar en la Bitácora");
         summary.push("📓 Bitácora");
+      } else if (it.kind === "place") {
+        const ok = handlers.place?.(d.place, Date.parse(it.client_ts) || Date.now(), it);
+        if (!ok) throw new Error("No se pudo anotar el lugar");
+        summary.push(`📍 ${d.place}`);
+      } else if ((it.kind === "task_done" || it.kind === "task_snooze") && String(d.taskId || "").startsWith("ag_") && handlers.agendaTask) {
+        // Tarea de Mi Día
+        const t = handlers.agendaTask(it.kind, d, Date.parse(it.client_ts) || Date.now());
+        if (t) summary.push(`${it.kind === "task_done" ? "✅" : "⏰"} ${t.text}`);
       } else if (it.kind === "task_done" || it.kind === "task_snooze") {
         const task = handlers.task?.(d.taskId);
         // Una tarea que ya no existe (la borraste) no bloquea el buzón

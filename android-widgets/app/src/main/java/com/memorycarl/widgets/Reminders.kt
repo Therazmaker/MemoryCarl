@@ -59,6 +59,8 @@ object Reminders {
             .putExtra("text", t.text)
             .putExtra("stepsDone", t.stepsDone)
             .putExtra("stepsTotal", t.stepsTotal)
+            .putExtra("firstStep", t.firstStep)
+            .putExtra("minutes", t.minutes)
             .putExtra("at", t.remindAt ?: 0L)
         return PendingIntent.getBroadcast(ctx, t.id.hashCode(), i, FLAGS)
     }
@@ -109,11 +111,18 @@ object Reminders {
             Intent(Intent.ACTION_VIEW, Uri.parse(Store.serverUrl(ctx))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             FLAGS,
         )
-        val sub = if (t.stepsTotal > 0) "Pasos: ${t.stepsDone} de ${t.stepsTotal}" else "Magic ToDo"
+        val sub = when {
+            // Mi Día: el primer paso, para empezar sin pensar
+            t.firstStep.isNotBlank() -> "A) ${t.firstStep}" + if (t.minutes > 0) " · ${t.minutes} min" else ""
+            t.stepsTotal > 0 -> "Pasos: ${t.stepsDone} de ${t.stepsTotal}"
+            t.id.startsWith("ag_") -> if (t.minutes > 0) "Mi Día · ${t.minutes} min" else "Mi Día"
+            else -> "Magic ToDo"
+        }
         val n = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(t.text)
             .setContentText(sub)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(sub))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
@@ -130,6 +139,73 @@ object Reminders {
     }
 }
 
+/** Mi Día: el aviso al tocar un lugar ("🚶 Te bajaste del bus · ¿Aprovechas? Pagar la luz"). */
+object PlaceNudge {
+    private const val FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    const val NOTIF_ID = 4242
+
+    @SuppressLint("MissingPermission")
+    fun show(ctx: Context, n: Agenda.Nudge) {
+        Reminders.ensureChannel(ctx)
+        val nm = NotificationManagerCompat.from(ctx)
+        if (!nm.areNotificationsEnabled()) return
+        val open = PendingIntent.getActivity(
+            ctx, 901,
+            Intent(Intent.ACTION_VIEW, Uri.parse(Store.serverUrl(ctx))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            FLAGS,
+        )
+        val b = NotificationCompat.Builder(ctx, Reminders.CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(n.title)
+            .setContentText(n.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(n.body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            .setTimeoutAfter(30 * 60 * 1000L)
+            .setContentIntent(open)
+        n.task?.let { t ->
+            b.addAction(0, "✓ Hecho", ActionReceiver.pending(ctx, ActionReceiver.DONE, t))
+            b.addAction(0, "⏰ 15 min", ActionReceiver.pending(ctx, ActionReceiver.SNOOZE, t))
+            b.addAction(0, "Mañana", ActionReceiver.pending(ctx, ActionReceiver.TOMORROW, t))
+        }
+        try {
+            nm.notify(NOTIF_ID, b.build())
+        } catch (e: SecurityException) {
+            // sin permiso de notificaciones
+        }
+    }
+}
+
+/** Tocaste un lugar en el widget "¿Dónde estás?": se anota, se manda a MemoryCarl y te sugiere qué hacer. */
+class PlaceReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val place = intent.getStringExtra("place") ?: return
+        if (place !in Agenda.PLACES) return
+        val now = System.currentTimeMillis()
+        Store.enqueue(ctx, "place", JSONObject().put("place", place))
+        Store.setPlace(ctx, place, now)
+        val end = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59)
+        }.timeInMillis
+        val nudge = Agenda.nudge(Store.tasks(ctx), place, now, end, Store.walkMin(ctx))
+        // Al llegar a casa o al trabajo sin nada pendiente, no molesta
+        if (nudge.task != null || place == "walk") PlaceNudge.show(ctx, nudge)
+        Widgets.updateAll(ctx)
+        SyncWorker.now(ctx)
+        android.widget.Toast.makeText(ctx, Agenda.label(place), android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        fun pending(ctx: Context, place: String): PendingIntent {
+            val i = Intent(ctx, PlaceReceiver::class.java)
+                .setAction("com.memorycarl.widgets.PLACE.$place")
+                .putExtra("place", place)
+            return PendingIntent.getBroadcast(ctx, ("place$place").hashCode(), i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
+    }
+}
+
 /** Suena una alarma: muestra el aviso. */
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
@@ -139,6 +215,8 @@ class ReminderReceiver : BroadcastReceiver() {
         val t = TaskInfo(
             id, intent.getStringExtra("text") ?: "Tarea", intent.getLongExtra("at", 0L),
             intent.getIntExtra("stepsDone", 0), intent.getIntExtra("stepsTotal", 0),
+            minutes = intent.getIntExtra("minutes", 0),
+            firstStep = intent.getStringExtra("firstStep") ?: "",
         )
         Reminders.notify(ctx, t)
     }
@@ -150,6 +228,7 @@ class ActionReceiver : BroadcastReceiver() {
         val id = intent.getStringExtra("id") ?: return
         val text = intent.getStringExtra("text") ?: "Tarea"
         NotificationManagerCompat.from(ctx).cancel(id.hashCode())
+        NotificationManagerCompat.from(ctx).cancel(PlaceNudge.NOTIF_ID)
         when (intent.getStringExtra("op")) {
             DONE -> {
                 Store.enqueue(ctx, "task_done", JSONObject().put("taskId", id))

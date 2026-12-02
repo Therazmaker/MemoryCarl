@@ -31,6 +31,14 @@ class TodayWidget : AppWidgetProvider() {
     }
 }
 
+/** Mi Día: "¿Dónde estás?" con un toque, y lo próximo que sirve ahí. */
+class PlaceWidget : AppWidgetProvider() {
+    override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
+        ids.forEach { Widgets.renderPlace(ctx, mgr, it) }
+        SyncWorker.schedulePeriodic(ctx)
+    }
+}
+
 object Widgets {
     private const val FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
@@ -41,6 +49,43 @@ object Widgets {
         mgr.getAppWidgetIds(ComponentName(ctx, ExpenseWidget::class.java)).forEach { renderExpense(ctx, mgr, it) }
         mgr.getAppWidgetIds(ComponentName(ctx, JournalWidget::class.java)).forEach { renderJournal(ctx, mgr, it) }
         mgr.getAppWidgetIds(ComponentName(ctx, TodayWidget::class.java)).forEach { renderToday(ctx, mgr, it) }
+        mgr.getAppWidgetIds(ComponentName(ctx, PlaceWidget::class.java)).forEach { renderPlace(ctx, mgr, it) }
+    }
+
+    private val placeBtns = mapOf("work" to R.id.place_work, "bus" to R.id.place_bus, "walk" to R.id.place_walk, "home" to R.id.place_home)
+
+    fun renderPlace(ctx: Context, mgr: AppWidgetManager, id: Int) {
+        val v = RemoteViews(ctx.packageName, R.layout.widget_place)
+        val place = Store.place(ctx)
+        for ((p, btn) in placeBtns) {
+            v.setInt(btn, "setBackgroundResource", if (p == place) R.drawable.btn_primary else R.drawable.btn_soft)
+            v.setOnClickPendingIntent(btn, if (Store.isConfigured(ctx)) PlaceReceiver.pending(ctx, p) else openActivity(ctx, MainActivity::class.java, 400))
+        }
+        val now = System.currentTimeMillis()
+        val end = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 23); set(java.util.Calendar.MINUTE, 59)
+        }.timeInMillis
+        val tasks = Store.tasks(ctx)
+        val next = (place?.let { Agenda.pick(tasks, it, now, end) })
+            ?: tasks.filter { it.id.startsWith("ag_") && it.remindAt != null }.minByOrNull { it.remindAt ?: Long.MAX_VALUE }
+        if (next == null) {
+            v.setViewVisibility(R.id.next_row, View.GONE)
+            v.setViewVisibility(R.id.next_empty, View.VISIBLE)
+            v.setTextViewText(R.id.next_empty, if (Store.isConfigured(ctx)) "Nada pendiente en Mi Día 😌" else "Toca para configurar")
+        } else {
+            v.setViewVisibility(R.id.next_row, View.VISIBLE)
+            v.setViewVisibility(R.id.next_empty, View.GONE)
+            val extra = buildList {
+                next.remindAt?.let { add(Reminders.timeLabel(it)) }
+                if (next.minutes > 0) add("${next.minutes} min")
+                if (next.firstStep.isNotBlank()) add("A) ${next.firstStep}")
+            }.joinToString(" · ")
+            v.setTextViewText(R.id.next_text, if (extra.isBlank()) next.text else "${next.text}\n$extra")
+            v.setOnClickPendingIntent(R.id.next_done, ActionReceiver.pending(ctx, ActionReceiver.DONE, next))
+        }
+        v.setTextViewText(R.id.place_title, if (place != null) "🗓️ ${Agenda.label(place)}" else "🗓️ ¿Dónde estás?")
+        v.setOnClickPendingIntent(R.id.place_title, openActivity(ctx, MainActivity::class.java, 401))
+        mgr.updateAppWidget(id, v)
     }
 
     private fun openActivity(ctx: Context, cls: Class<*>, req: Int): PendingIntent {

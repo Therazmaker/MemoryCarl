@@ -1,0 +1,915 @@
+/**
+ * agenda-ui.js — Pestaña "🗓️ Mi Día" (reemplaza a Rutinas en el menú de abajo)
+ * MemoryCarl
+ *
+ * Le cuentas lo que tienes que hacer y dónde estás; la IA arma el ABC (pasos, tiempo, energía, lugar)
+ * y el planificador le busca hora según tu batería y tus lugares. Tres vistas:
+ *   día  → semana, "⚡ Ahora toca", línea de tiempo con la ola de energía y los lugares
+ *   chat → la conversación con el asistente y las tarjetas de lo que entendió
+ *   tú   → "Lo que sé de ti": lo aprendido (editable), parecido, horario y registro del trabajo
+ * ctx = { state, persist, view, toast, duePayments?: () => [{ id, name, amount, dueDay, monthKey }] }
+ */
+
+import {
+  PLACES, PLACE_IDS, NEEDS, DEFAULT_SETTINGS, makeTask, isOpen, realMinutes, daySegments, learnRhythm, energyCurve,
+  energyAt, planTasks, fixedBlocks, nowTask, dayLoad, durationFactor, postponePenalty, learnEnergyBias, autoFacts,
+  likeness, buildAgendaPrompt, parseAgendaReply, localParse, similarFact, dayKey, dateAt, minOfDay, addDays, hm,
+  parseHM, fmtMin, uid, clamp, isWorkDay,
+} from "./agendaEngine.js";
+import { loadAgenda, saveAgenda, addPlace, currentPlace } from "./agendaStore.js";
+import { callClaude } from "../shopping/shoppingAi.js";
+import { geminiJson } from "../shopping/basketBrain.js";
+import { getClaudeSettings } from "../services/claudeClient.js";
+import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
+import { loadTdha } from "../tdha/tdhaStore.js";
+
+const ui = {
+  view: "day",        // day | chat | me
+  day: null,          // "YYYY-MM-DD" que se mira
+  scope: "all",       // all | work | personal
+  open: null,         // id de tarea abierta (hoja de detalle)
+  abc: false,         // pasos visibles en "Ahora toca"
+  busy: false,
+  error: "",
+  draft: "",
+  editFact: null,
+  addingFact: false,
+  lastPlan: 0,
+};
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const WEEK = ["D", "L", "M", "X", "J", "V", "S"];
+const PX_PER_MIN = 1.1;
+
+// ---------------------------------------------------------------- contexto calculado
+
+function lastSleepHours(state, now = Date.now()) {
+  const log = Array.isArray(state.sleepLog) ? state.sleepLog : [];
+  const recent = log
+    .filter((e) => e && e.date && Number(e.totalMinutes) > 0)
+    .filter((e) => now - Date.parse(`${e.date}T12:00:00`) < 2.2 * 86400000)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  return recent[0] ? Number(recent[0].totalMinutes) / 60 : null;
+}
+function avgSleepHours(state) {
+  const log = (Array.isArray(state.sleepLog) ? state.sleepLog : []).filter((e) => e && Number(e.totalMinutes) > 0).slice(-7);
+  return log.length ? log.reduce((a, e) => a + Number(e.totalMinutes), 0) / log.length / 60 : null;
+}
+function tdhaToday(now = Date.now()) {
+  try {
+    const today = new Date(now).toDateString();
+    const e = loadTdha().entries.filter((x) => x && x.state && new Date(x.ts).toDateString() === today).sort((a, b) => b.ts - a.ts)[0];
+    return e ? e.state : null;
+  } catch (_e) { return null; }
+}
+
+/** Todo lo que el planificador y la vista necesitan, calculado una vez. */
+function buildCtx(d, state, now = Date.now()) {
+  const settings = { ...DEFAULT_SETTINGS, ...d.settings };
+  const rhythm = learnRhythm(d.places, settings, now);
+  const factor = durationFactor(d.tasks);
+  const bias = learnEnergyBias(d.checks, now);
+  const today = dayKey(now);
+  const sleepToday = lastSleepHours(state, now);
+  const sleepAvg = avgSleepHours(state);
+  const tdha = tdhaToday(now);
+  const routines = (state.routines || []).filter((r) => r && r.active !== false);
+  const hourPenalty = postponePenalty(d.feedback, now);
+  const segCache = {};
+  const segmentsFor = (key) => (segCache[key] ||= daySegments(key, { settings, rhythm, placeLog: d.places, now }));
+  const curveFor = (key, tasks = d.tasks, segments = segmentsFor(key)) => energyCurve(key, {
+    settings, segments, tasks, bias, checks: d.checks, factor,
+    sleepHours: key === today ? (sleepToday ?? sleepAvg) : sleepAvg,
+    tdhaState: key === today ? tdha : null,
+  });
+  return { now, today, settings, rhythm, factor, bias, sleepToday, tdha, routines, hourPenalty, segmentsFor, curveFor };
+}
+
+/** Vuelve a ubicar lo que no tiene hora (o se quedó atrás). Guarda si cambió algo. */
+function replan(d, C, { save = true } = {}) {
+  const r = planTasks(d.tasks, { now: C.now, settings: C.settings, routines: C.routines, factor: C.factor, segmentsFor: C.segmentsFor, curveFor: C.curveFor, hourPenalty: C.hourPenalty });
+  for (const m of r.moved) d.feedback.push({ id: uid("fb"), ts: C.now, kind: "missed", taskId: m.id, from: m.from, updatedAt: C.now });
+  const before = JSON.stringify(d.tasks.map((t) => [t.id, t.plannedAt]));
+  d.tasks = r.tasks;
+  ui.lastPlan = C.now;
+  const changed = before !== JSON.stringify(d.tasks.map((t) => [t.id, t.plannedAt])) || r.moved.length;
+  if (changed && save) saveAgenda(d);
+  return r;
+}
+
+const energyNow = (C) => energyAt(C.curveFor(C.today), minOfDay(C.now));
+
+// ---------------------------------------------------------------- piezas de la vista
+
+const batteryColor = (e) => (e >= 60 ? "#36d399" : e >= 35 ? "#fbbf24" : "#fb7185");
+function battery(e, attrs = "") {
+  return `<button class="agBattery" ${attrs} aria-label="Energía ${e} de 100">
+    <span class="agBat"><i style="width:${clamp(e, 4, 100)}%;background:${batteryColor(e)}"></i></span><b>${e}</b></button>`;
+}
+
+function whenLabel(iso, now = Date.now()) {
+  if (!iso) return "sin hora";
+  const k = dayKey(iso);
+  const t = hm(minOfDay(iso));
+  if (k === dayKey(now)) return `hoy ${t}`;
+  if (k === addDays(dayKey(now), 1)) return `mañana ${t}`;
+  return `${new Date(iso).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" })} ${t}`;
+}
+
+function taskTags(t, C, { place = true } = {}) {
+  const tags = [`⏱ ${fmtMin(realMinutes(t, C.factor))}`, `🔋 ${["", "poca", "poca", "media", "alta", "mucha"][t.energy]} energía`];
+  if (place && t.needs !== "any") tags.push(`${NEEDS[t.needs]?.emoji || ""} ${NEEDS[t.needs]?.label || t.needs}`);
+  if (t.due) tags.push(`📅 vence ${new Date(dateAt(t.due, 720)).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" })}`);
+  if (t.scope === "work") tags.push("💼 trabajo");
+  if (t.postponed >= 2) tags.push(`↻ ${t.postponed}`);
+  return tags.map((x) => `<span class="agTag">${esc(x)}</span>`).join("");
+}
+
+function meter(n) {
+  return `<span class="agMeter" aria-label="Energía ${n} de 5">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= n ? "f" : ""}"></i>`).join("")}</span>`;
+}
+
+function stepsList(t) {
+  if (!t.steps?.length) return `<div class="agMuted">Sin pasos todavía.</div>`;
+  return `<div class="agAbc">${t.steps.map((s, i) => `
+    <label class="agStep${s.done ? " done" : ""}">
+      <input type="checkbox" data-ag="step" data-id="${esc(t.id)}" data-i="${i}" ${s.done ? "checked" : ""}/>
+      <span class="agStepL">${"ABCDEF"[i]}</span><span>${esc(s.t)}</span>
+    </label>`).join("")}</div>`;
+}
+
+function weekStrip(d, C) {
+  const sel = ui.day || C.today;
+  const base = dateAt(sel, 720);
+  const monday = new Date(base); monday.setDate(base.getDate() - ((base.getDay() + 6) % 7));
+  const days = [...Array(7)].map((_, i) => { const x = new Date(monday); x.setDate(monday.getDate() + i); return dayKey(x); });
+  const colors = { free: "rgba(255,255,255,.18)", light: "#36d399", medium: "#fbbf24", heavy: "#fb7185" };
+  return `<div class="agWeek">
+    <button class="agWkNav" data-ag="week" data-n="-7" aria-label="Semana anterior">‹</button>
+    ${days.map((k) => {
+      const dt = dateAt(k, 720);
+      return `<button class="agD${k === sel ? " on" : ""}${k === C.today ? " today" : ""}" data-ag="day" data-k="${k}">
+        <small>${WEEK[dt.getDay()]}</small><b>${dt.getDate()}</b><span class="agDot" style="background:${colors[dayLoad(d.tasks, k, C.factor)]}"></span></button>`;
+    }).join("")}
+    <button class="agWkNav" data-ag="week" data-n="7" aria-label="Semana siguiente">›</button>
+  </div>`;
+}
+
+function nowCard(d, C, place) {
+  const t = nowTask(d.tasks, { now: C.now, place, factor: C.factor });
+  if (!t) {
+    const open = d.tasks.filter(isOpen).length;
+    return `<div class="agNow agNow--empty"><div class="agK">⚡ Ahora toca</div>
+      <div class="agH">${open ? "Nada por ahora 😌" : "Libre. Cuéntame qué tienes pendiente 👇"}</div>
+      ${open ? `<div class="agMuted">Lo siguiente aparece aquí cuando sea su hora.</div>` : ""}</div>`;
+  }
+  const started = t.startedAt && C.now - t.startedAt < 8 * 3600000;
+  const soon = Date.parse(t.plannedAt) <= C.now + 30 * 60000;
+  return `<div class="agNow${t.scope === "work" ? " work" : ""}">
+    <div class="agK">${soon ? "⚡ Ahora toca" : "⏭ Lo siguiente"} · ${esc(whenLabel(t.plannedAt, C.now))}${started ? ` · ▶ empezaste ${hm(minOfDay(t.startedAt))}` : ""}</div>
+    <div class="agH">${esc(t.emoji)} ${esc(t.text)}</div>
+    <div class="agTags">${taskTags(t, C)}</div>
+    ${ui.abc ? stepsList(t) : ""}
+    <div class="agBtns">
+      <button class="agB" data-ag="abc">${ui.abc ? "Ocultar" : "Ver ABC"}</button>
+      ${started ? "" : `<button class="agB" data-ag="start" data-id="${esc(t.id)}">▶ Empezar</button>`}
+      <button class="agB" data-ag="later" data-id="${esc(t.id)}">Más tarde</button>
+      <button class="agB p" data-ag="done" data-id="${esc(t.id)}">✓ Hecho</button>
+    </div>
+  </div>`;
+}
+
+function energyAsk(d, C) {
+  const nowMin = minOfDay(C.now);
+  const s = C.settings;
+  if (nowMin < parseHM(s.wake) + 30 || nowMin > parseHM(s.sleep) - 30) return "";
+  const last = d.checks[d.checks.length - 1];
+  if (!ui.forceAsk && last && C.now - last.ts < 3 * 3600000) return "";
+  return `<div class="agAsk"><span>🔋 ¿Cómo vas de energía?</span>
+    <div class="agLevels">${[1, 2, 3, 4, 5].map((n) => `<button class="agLvl" data-ag="energy" data-n="${n}">${n}</button>`).join("")}</div></div>`;
+}
+
+function proposalCard(d) {
+  const f = d.facts.find((x) => x && !x.deleted && x.status === "proposed");
+  if (!f) return "";
+  return `<div class="agNew">💡 <b>Noté algo:</b> ${esc(f.text)}
+    <div class="agBtns"><button class="agB" data-ag="fact-no" data-id="${esc(f.id)}">No es así</button><button class="agB p" data-ag="fact-yes" data-id="${esc(f.id)}">Sí, apréndelo</button></div></div>`;
+}
+
+function paymentsCard(d, ctx, C) {
+  let pays = [];
+  try { pays = (ctx.duePayments?.() || []); } catch (_e) { pays = []; }
+  const nowD = new Date(C.now);
+  const soon = pays.filter((p) => {
+    if (!p || !p.dueDay) return false;
+    if (d.tasks.some((t) => t.source === `finance:${p.id}` && !t.deleted)) return false;
+    const due = new Date(nowD.getFullYear(), nowD.getMonth(), Number(p.dueDay));
+    const days = Math.round((due - new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate())) / 86400000);
+    p._days = days;
+    return days >= -3 && days <= 5;
+  }).slice(0, 3);
+  if (!soon.length) return "";
+  return `<div class="agPays"><div class="agK">💳 Pagos que vencen pronto</div>
+    ${soon.map((p) => `<div class="agPay"><span>${esc(p.name)}${p.amount ? ` · S/ ${Number(p.amount).toFixed(2)}` : ""}<small>${p._days < 0 ? `venció hace ${-p._days} d` : p._days === 0 ? "vence hoy" : `vence en ${p._days} d`}</small></span>
+      <button class="agB p" data-ag="pay" data-id="${esc(p.id)}" data-name="${esc(p.name)}" data-day="${esc(p.dueDay)}">＋ Agendar</button></div>`).join("")}</div>`;
+}
+
+/** Línea de tiempo del día con la ola de energía y los lugares. */
+function timeline(d, C, key) {
+  const s = C.settings;
+  const wakeH = Math.floor(parseHM(s.wake, 420) / 60) * 60;
+  // Hoy: desde una hora antes de ahora (lo de la mañana ya pasó)
+  const startMin = key === C.today ? Math.max(wakeH, Math.min(Math.floor(minOfDay(C.now) / 60) * 60 - 60, Math.ceil((parseHM(s.sleep, 1380) || 1440) / 60) * 60 - 180)) : wakeH;
+  const endMin = Math.ceil((parseHM(s.sleep, 1380) || 1440) / 60) * 60;
+  const H = (endMin - startMin) * PX_PER_MIN;
+  const y = (m) => (m - startMin) * PX_PER_MIN;
+  const segs = C.segmentsFor(key);
+  const curve = C.curveFor(key);
+  // Ola de energía (de derecha a izquierda: más energía = más ancho)
+  const W = 100;
+  const curveV = curve.filter((p) => p.min >= startMin);
+  const pts = curveV.map((p) => `${(W - p.e * 0.9).toFixed(1)},${y(p.min).toFixed(1)}`);
+  const wave = pts.length ? `<svg class="agWave" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+      <defs><linearGradient id="agEg" x1="1" y1="0" x2="0" y2="0"><stop offset="0" stop-color="#36d399" stop-opacity=".28"/><stop offset="1" stop-color="#36d399" stop-opacity="0"/></linearGradient></defs>
+      <path d="M${W},${y(curveV[0].min)} L${pts.join(" L")} L${W},${y(curveV[curveV.length - 1].min)} Z" fill="url(#agEg)"/>
+      <polyline points="${pts.join(" ")}" fill="none" stroke="#36d399" stroke-opacity=".55" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>` : "";
+  const hours = [];
+  for (let m = startMin; m <= endMin; m += 60) hours.push(`<div class="agHr" style="top:${y(m) - 6}px">${hm(m)}</div><div class="agHl" style="top:${y(m)}px"></div>`);
+  const placeColor = { work: "#38bdf8", bus: "#22d3ee", walk: "#a78bfa", home: "#f472b6", out: "#fbbf24" };
+  const ctxBars = segs.filter((g) => g.end > startMin).map((g) => ({ ...g, start: Math.max(g.start, startMin) })).map((g) => `<div class="agCtx${g.real ? " real" : ""}" style="top:${y(g.start)}px;height:${Math.max(3, (g.end - g.start) * PX_PER_MIN - 2)}px;background:${placeColor[g.place]}" title="${esc(PLACES[g.place].label)} ${hm(g.start)}–${hm(g.end)}"></div>
+    ${(g.end - g.start) >= 25 && g.place !== "home" ? `<div class="agCtxL" style="top:${y(g.start) + 2}px">${PLACES[g.place].emoji} ${esc(PLACES[g.place].label.toLowerCase())}${g.learned ? " · aprendido" : ""}</div>` : ""}`).join("");
+  const blocks = [];
+  for (const b of fixedBlocks(key, { routines: C.routines, tasks: [], settings: s })) {
+    blocks.push({ start: b.start, end: b.end, html: (top, h) => `<div class="agBlk fix" style="top:${top}px;height:${h}px">🔁 <div>${esc(b.title)}<small>${hm(b.start)} · rutina</small></div></div>` });
+  }
+  const tasks = d.tasks.filter((t) => isOpen(t) && t.plannedAt && dayKey(t.plannedAt) === key && (ui.scope === "all" || t.scope === ui.scope));
+  const done = d.tasks.filter((t) => t && !t.deleted && t.status === "done" && t.doneAt && dayKey(t.doneAt) === key && (ui.scope === "all" || t.scope === ui.scope));
+  for (const t of tasks) {
+    const st = minOfDay(t.plannedAt);
+    const dur = realMinutes(t, C.factor);
+    const cls = t.source?.startsWith("finance:") || /pagar|pago/i.test(t.text) ? "pay" : t.scope === "work" ? "work" : "ai";
+    blocks.push({ start: st, end: st + dur, html: (top, h) => `<button class="agBlk ${cls}${t.accepted || t.fixedAt ? "" : " soft"}" data-ag="open" data-id="${esc(t.id)}" style="top:${top}px;height:${h}px">
+      <span class="agBlkE">${esc(t.emoji)}</span><div>${esc(t.text)}<small>${hm(st)} · ${esc(PLACES[t.plannedPlace || ""]?.verb || NEEDS[t.needs]?.label || "")} · ${fmtMin(dur)}${t.accepted || t.fixedAt ? "" : " · propuesta"}</small></div></button>` });
+  }
+  for (const t of done) {
+    const st = minOfDay(t.doneAt) - Math.min(realMinutes(t, C.factor), t.actualMinutes || realMinutes(t, C.factor));
+    if (minOfDay(t.doneAt) < startMin) continue;
+    blocks.push({ start: Math.max(startMin, st), end: minOfDay(t.doneAt), html: (top, h) => `<button class="agBlk done" data-ag="open" data-id="${esc(t.id)}" style="top:${top}px;height:${h}px">✓ <div>${esc(t.text)}</div></button>` });
+  }
+  const nowLine = key === C.today ? `<div class="agNowLine" style="top:${y(minOfDay(C.now))}px"></div>` : "";
+  // Las cortas tienen un alto mínimo: si se encimarían, van lado a lado (en su hora real)
+  const items = blocks.filter((b) => b.end > startMin).sort((a, b) => a.start - b.start).map((b) => {
+    const top = y(Math.max(b.start, startMin));
+    return { b, top, h: Math.max(28, (b.end - b.start) * PX_PER_MIN - 3) };
+  });
+  const laid = [];
+  let bottom = 0;
+  for (let i = 0; i < items.length;) {
+    // Un grupo: bloques que se tocan visualmente
+    const group = [items[i]];
+    let gEnd = items[i].top + items[i].h;
+    let j = i + 1;
+    while (j < items.length && items[j].top < gEnd + 2) { group.push(items[j]); gEnd = Math.max(gEnd, items[j].top + items[j].h); j++; }
+    const lanes = [];
+    for (const it of group) {
+      let l = lanes.findIndex((end) => end <= it.top + 1);
+      if (l < 0) { l = lanes.length; lanes.push(0); }
+      lanes[l] = it.top + it.h + 2;
+      it.lane = l;
+    }
+    const n = Math.min(lanes.length, 3);
+    for (const it of group) {
+      const html = it.b.html(it.top, it.h);
+      const lane = Math.min(it.lane, n - 1);
+      laid.push(n > 1 ? html.replace('style="', `style="left:calc(48px + (100% - 52px) * ${lane}/${n});right:auto;width:calc((100% - 52px) / ${n} - 4px);`) : html);
+    }
+    bottom = Math.max(bottom, gEnd);
+    i = j;
+  }
+  return `<div class="agTl" style="height:${Math.max(H, bottom) + 12}px">${wave}${hours.join("")}${ctxBars}${laid.join("")}${nowLine}</div>`;
+}
+
+function unplacedList(d, C) {
+  const list = d.tasks.filter((t) => isOpen(t) && !t.plannedAt);
+  if (!list.length) return "";
+  return `<div class="agUnp"><div class="agK">🧺 Sin hueco esta semana (${list.length})</div>
+    ${list.map((t) => `<button class="agUnpI" data-ag="open" data-id="${esc(t.id)}">${esc(t.emoji)} ${esc(t.text)} <small>${fmtMin(realMinutes(t, C.factor))} · ${esc(NEEDS[t.needs]?.label || "")}</small></button>`).join("")}
+    <div class="agMuted">No encontré dónde quepan con tu energía y tus lugares. Ábrela y ponle hora a mano, o divídela.</div></div>`;
+}
+
+function dock(place) {
+  return `<div class="agDock">
+    <div class="agChips">${PLACE_IDS.map((p) => `<button class="agChip${place === p ? " on" : ""}" data-ag="place" data-p="${p}">${PLACES[p].emoji} ${esc(PLACES[p].label)}</button>`).join("")}</div>
+    <form class="agInput" data-ag-form="chat">
+      <input id="agMsg" autocomplete="off" maxlength="600" placeholder="${ui.busy ? "Pensando…" : "Dime qué tienes que hacer…"}" value="${esc(ui.draft)}" ${ui.busy ? "disabled" : ""}/>
+      <button class="agSend" type="submit" ${ui.busy ? "disabled" : ""} aria-label="Enviar">${ui.busy ? "✨" : "➤"}</button>
+    </form>
+  </div>`;
+}
+
+function taskSheet(d, C) {
+  const t = d.tasks.find((x) => x.id === ui.open);
+  if (!t) return "";
+  const isDone = t.status === "done";
+  const local = t.plannedAt ? (() => { const x = new Date(t.plannedAt); const p = (n) => String(n).padStart(2, "0"); return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}T${p(x.getHours())}:${p(x.getMinutes())}`; })() : "";
+  return `<div class="agSheetBg" data-ag="close-sheet"></div>
+  <div class="agSheet" role="dialog" aria-label="${esc(t.text)}">
+    <div class="agSheetH"><span>${esc(t.emoji)} ${esc(t.text)}</span>${meter(t.energy)}</div>
+    <div class="agTags">${taskTags(t, C)}</div>
+    ${!isDone ? `<div class="agSlot">${t.plannedAt ? `${PLACES[t.plannedPlace || ""]?.emoji || "🕑"} ${t.accepted || t.fixedAt ? "Agendada" : "Propuesta"}: <b>${esc(whenLabel(t.plannedAt, C.now))}</b>${t.plannedPlace ? ` · ${esc(PLACES[t.plannedPlace].verb)}` : ""}` : "🧺 Sin hora todavía"}</div>` : `<div class="agSlot">✅ Hecha ${esc(whenLabel(new Date(t.doneAt).toISOString(), C.now))}${t.actualMinutes ? ` · te tomó ${fmtMin(t.actualMinutes)}` : ""}</div>`}
+    ${stepsList(t)}
+    ${!isDone ? `
+    <div class="agBtns">
+      ${t.plannedAt && !t.accepted && !t.fixedAt ? `<button class="agB p" data-ag="accept" data-id="${esc(t.id)}">👍 Va</button>` : ""}
+      <button class="agB" data-ag="other" data-id="${esc(t.id)}">Otra hora</button>
+      <button class="agB p" data-ag="done" data-id="${esc(t.id)}">✓ Hecho</button>
+    </div>
+    <div class="agRowF">
+      <label>Hora exacta <input type="datetime-local" class="agIn" data-ag-at="${esc(t.id)}" value="${esc(local)}"/></label>
+      <label>Min <input type="number" min="2" max="480" class="agIn agInS" data-ag-min="${esc(t.id)}" value="${esc(t.minutes)}"/></label>
+    </div>
+    <div class="agRowF">
+      <label>Dónde <select class="agIn" data-ag-needs="${esc(t.id)}">${Object.values(NEEDS).map((n) => `<option value="${n.id}" ${t.needs === n.id ? "selected" : ""}>${n.emoji} ${esc(n.label)}</option>`).join("")}</select></label>
+      <label>Energía <select class="agIn agInS" data-ag-energy="${esc(t.id)}">${[1, 2, 3, 4, 5].map((n) => `<option ${t.energy === n ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+      <label>Es <select class="agIn" data-ag-scope="${esc(t.id)}"><option value="personal" ${t.scope !== "work" ? "selected" : ""}>🙋 personal</option><option value="work" ${t.scope === "work" ? "selected" : ""}>💼 trabajo</option></select></label>
+    </div>` : `<div class="agBtns"><button class="agB" data-ag="undo" data-id="${esc(t.id)}">↺ No la terminé</button></div>`}
+    <div class="agBtns"><button class="agB danger" data-ag="delete" data-id="${esc(t.id)}">🗑 Borrar</button><button class="agB" data-ag="close-sheet">Cerrar</button></div>
+  </div>`;
+}
+
+function headerBar(d, C, place) {
+  const e = energyNow(C);
+  const sel = ui.day || C.today;
+  const dt = dateAt(sel, 720);
+  const pending = d.tasks.filter((t) => isOpen(t) && t.plannedAt && dayKey(t.plannedAt) === sel).length;
+  const like = likeness(d.feedback, C.now);
+  return `<div class="agTop">
+    <div><div class="agT">${ui.view === "chat" ? "Asistente" : ui.view === "me" ? "Lo que sé de ti" : "Mi Día"}</div>
+      <div class="agS">${ui.view === "day" ? `${esc(dt.toLocaleDateString("es-PE", { weekday: "long", day: "numeric", month: "short" }))} · ${pending} ${pending === 1 ? "cosa" : "cosas"}${place && sel === C.today ? ` · ${PLACES[place].emoji} ${esc(PLACES[place].verb)}` : ""}` : ui.view === "chat" ? "Suelta lo que tengas en la cabeza" : like != null ? `Me parezco a ti en un ${like}%` : "Todavía estoy aprendiendo"}</div></div>
+    ${battery(e, `data-ag="battery"`)}
+  </div>
+  <div class="agSeg">
+    <button class="${ui.view === "day" ? "on" : ""}" data-ag="view" data-v="day">🗓️ Día</button>
+    <button class="${ui.view === "chat" ? "on" : ""}" data-ag="view" data-v="chat">💬 Chat</button>
+    <button class="${ui.view === "me" ? "on" : ""}" data-ag="view" data-v="me">🧠 Tú</button>
+  </div>`;
+}
+
+function viewDay(d, C, place, ctx) {
+  const key = ui.day || C.today;
+  return `
+    ${weekStrip(d, C)}
+    ${key === C.today ? nowCard(d, C, place) : ""}
+    ${key === C.today ? energyAsk(d, C) : ""}
+    ${proposalCard(d)}
+    ${key === C.today ? paymentsCard(d, ctx, C) : ""}
+    <div class="agScope">${[["all", "Todo"], ["work", "💼 Trabajo"], ["personal", "🙋 Personal"]].map(([v, l]) => `<button class="${ui.scope === v ? "on" : ""}" data-ag="scope" data-v="${v}">${l}</button>`).join("")}</div>
+    <div class="agLegend"><span><i style="background:#38bdf8"></i>trabajo</span><span><i style="background:#7c5cff"></i>personal</span><span><i style="background:#36d399"></i>pagos</span><span><i class="dash"></i>propuesta</span></div>
+    ${timeline(d, C, key)}
+    ${unplacedList(d, C)}`;
+}
+
+function viewChat(d, C) {
+  const msgs = d.chat.slice(-40);
+  if (!msgs.length) {
+    return `<div class="agChatEmpty">
+      <div style="font-size:34px">🗓️✨</div>
+      <b>Cuéntame lo que tienes que hacer</b>
+      <div class="agMuted">Escribe como hablas: “tengo que pagar la luz antes del viernes y ordenar los papeles del seguro”.<br/>También dime dónde estás: “voy en el bus”, “me bajé”, “llegué a casa”.</div>
+    </div>`;
+  }
+  return `<div class="agChat">${msgs.map((m) => {
+    if (m.role === "sys") return `<div class="agSys">${esc(m.text)}</div>`;
+    const cards = (m.taskIds || []).map((id) => d.tasks.find((t) => t.id === id)).filter(Boolean).map((t) => `
+      <div class="agCard${t.status === "done" ? " done" : ""}">
+        <div class="agCardH"><span>${esc(t.emoji)} ${esc(t.text)}</span>${meter(t.energy)}</div>
+        <div class="agTags">${taskTags(t, C)}</div>
+        ${t.status === "done" ? `<div class="agSlot">✅ Hecha</div>` : `<div class="agSlot">${t.plannedAt ? `${PLACES[t.plannedPlace || ""]?.emoji || "🕑"} ${t.accepted || t.fixedAt ? "Agendada" : "Propuesta"}: <b>${esc(whenLabel(t.plannedAt, C.now))}</b>${t.plannedPlace ? ` ${esc(PLACES[t.plannedPlace].verb)}` : ""}` : "🧺 Sin hueco por ahora"}</div>`}
+        ${t.steps?.length ? `<div class="agAbc">${t.steps.map((s, i) => `<div class="agStep"><span class="agStepL">${"ABCDEF"[i]}</span><span>${esc(s.t)}</span></div>`).join("")}</div>` : ""}
+        ${t.status !== "done" && !t.deleted ? `<div class="agBtns"><button class="agB" data-ag="open" data-id="${esc(t.id)}">Otra hora / editar</button>${t.plannedAt && !t.accepted && !t.fixedAt ? `<button class="agB p" data-ag="accept" data-id="${esc(t.id)}">👍 Va</button>` : ""}</div>` : ""}
+      </div>`).join("");
+    return `<div class="agMsg ${m.role === "user" ? "me" : "ia"}">${esc(m.text)}</div>${cards}`;
+  }).join("")}${ui.busy ? `<div class="agMsg ia agTyping">✨ pensando…</div>` : ""}</div>`;
+}
+
+function viewMe(d, C) {
+  const like = likeness(d.feedback, C.now);
+  const auto = autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now: C.now });
+  const active = d.facts.filter((f) => f && !f.deleted && f.status === "active");
+  const areas = [["ritmo", "⏰ Tu ritmo"], ["trabajo", "💼 Tu trabajo"], ["yo", "🙋 Cómo eres"]];
+  const s = C.settings;
+  const work = d.worklog.slice(-8).reverse();
+  const doneWeek = d.tasks.filter((t) => t && t.status === "done" && t.doneAt && C.now - t.doneAt < 7 * 86400000);
+  const pct = like ?? 0;
+  return `
+    <div class="agMeTop">
+      <div class="agRing" style="background:conic-gradient(#7c5cff 0 ${pct}%,rgba(255,255,255,.1) ${pct}% 100%)"><b>${like != null ? `${like}%` : "…"}</b></div>
+      <div class="agMuted">${like != null ? "De las horas que te propongo, cuántas aceptas o cumples sin mover (últimos 30 días)." : "Cuando aceptes, muevas o termines algunas tareas, te digo cuánto me parezco a ti."}<br/>Esta semana cerraste <b>${doneWeek.length}</b> ${doneWeek.length === 1 ? "cosa" : "cosas"}.</div>
+    </div>
+    ${proposalCard(d)}
+    ${areas.map(([a, title]) => {
+      const mine = active.filter((f) => f.area === a);
+      const calc = auto.filter((f) => f.area === a);
+      return `<div class="agPc"><div class="agPt"><span>${title}</span></div>
+        ${mine.map((f) => ui.editFact === f.id
+          ? `<form class="agFactEdit" data-ag-form="fact" data-id="${esc(f.id)}"><input class="agIn" name="t" value="${esc(f.text)}" maxlength="200"/><button class="agB p">Guardar</button></form>`
+          : `<div class="agFact"><span>${esc(f.text)}</span><span class="agFactBtns"><button data-ag="fact-edit" data-id="${esc(f.id)}" aria-label="Editar">✏️</button><button data-ag="fact-del" data-id="${esc(f.id)}" aria-label="Borrar">🗑</button></span></div>`).join("")}
+        ${calc.map((f) => `<div class="agFact calc"><span>${esc(f.text)}</span><span class="agConf">${[1, 2, 3].map((i) => `<i class="${i <= f.confidence ? "f" : ""}"></i>`).join("")}</span></div>`).join("")}
+        ${!mine.length && !calc.length ? `<div class="agMuted">Todavía nada.</div>` : ""}
+      </div>`;
+    }).join("")}
+    ${ui.addingFact
+      ? `<form class="agPc" data-ag-form="newfact"><div class="agPt"><span>＋ Enséñame algo de ti</span></div>
+          <select class="agIn" name="a">${areas.map(([a, t]) => `<option value="${a}">${t}</option>`).join("")}</select>
+          <input class="agIn" name="t" maxlength="200" placeholder="Ej: los viernes salgo temprano del trabajo" />
+          <div class="agBtns"><button type="button" class="agB" data-ag="fact-cancel">Cancelar</button><button class="agB p">Guardar</button></div></form>`
+      : `<button class="agB wide" data-ag="fact-add">＋ Enséñame algo de ti</button>`}
+    <div class="agPc"><div class="agPt"><span>💼 Lo último que hiciste en el trabajo</span></div>
+      ${work.length ? work.map((w) => `<div class="agFact calc"><span>${esc(w.text)}</span><span class="agMuted">${w.minutes ? fmtMin(w.minutes) : ""} · ${esc(new Date(w.ts).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" }))}</span></div>`).join("") : `<div class="agMuted">Cuéntale al chat lo que vas haciendo (“💼 terminé el informe, me tomó 1h”) y lo anoto aquí.</div>`}
+    </div>
+    <form class="agPc" data-ag-form="settings"><div class="agPt"><span>⚙️ Tu horario base</span><span class="agMuted">lo demás lo aprendo</span></div>
+      <div class="agRowF">
+        <label>Despierto <input class="agIn" type="time" name="wake" value="${esc(s.wake)}"/></label>
+        <label>Duermo <input class="agIn" type="time" name="sleep" value="${esc(s.sleep)}"/></label>
+      </div>
+      <div class="agRowF">
+        <label>Entro <input class="agIn" type="time" name="workStart" value="${esc(s.workStart)}"/></label>
+        <label>Salgo <input class="agIn" type="time" name="workEnd" value="${esc(s.workEnd)}"/></label>
+        <label>Bus (min) <input class="agIn agInS" type="number" min="0" max="180" name="commuteMin" value="${esc(s.commuteMin)}"/></label>
+      </div>
+      <div class="agDays">${[1, 2, 3, 4, 5, 6, 0].map((n) => `<label><input type="checkbox" name="wd" value="${n}" ${(s.workDays || []).includes(n) ? "checked" : ""}/>${WEEK[n]}</label>`).join("")}</div>
+      <label class="agCheck"><input type="checkbox" name="flexibleWork" ${s.flexibleWork ? "checked" : ""}/> Mi trabajo es flexible: puedo hacer cosas personales ahí</label>
+      <div class="agBtns"><button class="agB p">Guardar horario</button></div>
+    </form>`;
+}
+
+// ---------------------------------------------------------------- render
+
+export function renderAgenda(state, ctx = {}) {
+  const d = loadAgenda();
+  const C = buildCtx(d, state, Date.now());
+  if (Date.now() - ui.lastPlan > 60000) replan(d, C);
+  const place = currentPlace(d, C.now);
+  const body = ui.view === "chat" ? viewChat(d, C) : ui.view === "me" ? viewMe(d, C) : viewDay(d, C, place, ctx);
+  return `${styles()}<div class="agWrap">
+    ${headerBar(d, C, place)}
+    ${ui.error ? `<div class="agErr">${esc(ui.error)}</div>` : ""}
+    ${body}
+    ${ui.view !== "me" ? dock(place) : ""}
+    ${ui.open ? taskSheet(d, C) : ""}
+  </div>`;
+}
+
+// ---------------------------------------------------------------- IA
+
+function aiKeys() {
+  const c = getClaudeSettings() || {};
+  let g = {};
+  try { g = getNeuroChatSettings() || {}; } catch (_e) {}
+  return { claude: { apiKey: c.apiKey || "", model: c.model }, gemini: { apiKey: (g.apiKey || "").trim().length > 8 ? g.apiKey : "", model: g.model || "gemini-2.5-flash" } };
+}
+
+/** Pregunta a la IA (Claude y, si falla, Gemini). Sin claves o si ambas fallan: entiende lo básico sin IA. */
+export async function askAgenda(prompt, deps = {}) {
+  const keys = deps.keys || aiKeys();
+  const claudeFn = deps.callClaude || callClaude;
+  const geminiFn = deps.geminiJson || geminiJson;
+  const errors = [];
+  if (keys.claude.apiKey) {
+    try {
+      const r = parseAgendaReply(await claudeFn([{ role: "system", content: prompt.system }, { role: "user", content: prompt.user }], keys.claude.apiKey, keys.claude.model));
+      if (r) return { ...r, provider: "claude" };
+      errors.push("Claude respondió algo que no entendí");
+    } catch (e) { errors.push(`Claude: ${e?.message || e}`); }
+  }
+  if (keys.gemini.apiKey) {
+    try {
+      const r = parseAgendaReply(await geminiFn({ system: prompt.system, user: prompt.user, apiKey: keys.gemini.apiKey, model: keys.gemini.model }));
+      if (r) return { ...r, provider: "gemini" };
+      errors.push("Gemini respondió algo que no entendí");
+    } catch (e) { errors.push(`Gemini: ${e?.message || e}`); }
+  }
+  return { ...localParse(prompt.text || "", Date.now()), provider: "local", errors };
+}
+
+/** Aplica lo que entendió la IA. Devuelve el mensaje de Carl. */
+export function applyReply(d, r, C, now = Date.now()) {
+  const msg = { id: uid("msg"), ts: now, role: "carl", text: r.reply, taskIds: [] };
+  if (r.place) {
+    const last = d.places[d.places.length - 1];
+    if (!last || last.place !== r.place || now - last.ts > 10 * 60000) d.places.push({ id: uid("pl"), ts: now, place: r.place, source: "chat", updatedAt: now });
+  }
+  if (r.energy) d.checks.push({ id: uid("ck"), ts: now, level: r.energy, predicted: energyNow(C), updatedAt: now });
+  for (const t of r.tasks || []) { d.tasks.push(t); msg.taskIds.push(t.id); }
+  for (const u of r.updates || []) {
+    const t = d.tasks.find((x) => x.id === u.id);
+    if (!t) continue;
+    if (u.action === "done") markDone(d, t, now, u.actualMinutes);
+    else if (u.action === "drop") { t.deleted = true; t.updatedAt = now; }
+    else if (u.action === "postpone") postpone(d, t, now);
+    else if (u.action === "edit") {
+      if (u.text) t.text = u.text;
+      if (u.at) { t.fixedAt = u.at; t.plannedAt = u.at; t.accepted = true; }
+      t.updatedAt = now;
+    }
+    if (!msg.taskIds.includes(t.id)) msg.taskIds.push(t.id);
+  }
+  for (const l of r.learn || []) {
+    if (similarFact(d.facts, l.text)) continue;
+    d.facts.push({ id: uid("fact"), area: l.area, text: l.text, status: "proposed", source: "ia", ts: now, updatedAt: now });
+  }
+  for (const w of r.log || []) d.worklog.push({ id: uid("wl"), ts: now, text: w.text, minutes: w.minutes, updatedAt: now });
+  return msg;
+}
+
+function markDone(d, t, now, actual = null) {
+  const measured = t.startedAt && now - t.startedAt > 60000 && now - t.startedAt < 10 * 3600000 ? Math.round((now - t.startedAt) / 60000) : null;
+  t.status = "done";
+  t.doneAt = now;
+  t.actualMinutes = actual || measured || t.actualMinutes || null;
+  t.steps = (t.steps || []).map((s) => ({ ...s, done: true }));
+  t.updatedAt = now;
+  d.feedback.push({ id: uid("fb"), ts: now, kind: "done", taskId: t.id, from: t.plannedAt, updatedAt: now });
+}
+
+function postpone(d, t, now) {
+  d.feedback.push({ id: uid("fb"), ts: now, kind: "postpone", taskId: t.id, from: t.plannedAt, updatedAt: now });
+  t.notBefore = new Date(Math.max(now, Date.parse(t.plannedAt || 0) || 0) + 45 * 60000).toISOString();
+  t.plannedAt = null;
+  t.fixedAt = null;
+  t.accepted = false;
+  t.postponed = (t.postponed || 0) + 1;
+  t.updatedAt = now;
+}
+
+// ---------------------------------------------------------------- eventos
+
+export function wireAgenda(root, ctx) {
+  const wrap = root.querySelector(".agWrap");
+  if (!wrap) return;
+  const { state } = ctx;
+  const rerender = () => ctx.view();
+  const withData = (fn, { plan = true } = {}) => {
+    const d = loadAgenda();
+    const now = Date.now();
+    const res = fn(d, now);
+    if (plan) replan(d, buildCtx(d, state, now), { save: false });
+    saveAgenda(d);
+    try { ctx.onAgendaChange?.(); } catch (_e) {}
+    rerender();
+    return res;
+  };
+
+  async function send(text) {
+    text = String(text || "").trim();
+    if (!text || ui.busy) return;
+    ui.busy = true;
+    ui.error = "";
+    ui.draft = "";
+    ui.view = "chat";
+    let d = loadAgenda();
+    const now = Date.now();
+    d.chat.push({ id: uid("msg"), ts: now, role: "user", text });
+    saveAgenda(d);
+    rerender();
+    try {
+      const C = buildCtx(d, state, now);
+      const prompt = buildAgendaPrompt({
+        text, now, place: currentPlace(d, now), settings: C.settings, tasks: d.tasks,
+        facts: d.facts, auto: autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now }),
+        factor: C.factor, energyNow: energyNow(C), chat: d.chat.slice(0, -1), segments: C.segmentsFor(C.today),
+      });
+      prompt.text = text;
+      const r = await askAgenda(prompt);
+      d = loadAgenda();
+      const C2 = buildCtx(d, state, Date.now());
+      const msg = applyReply(d, r, C2);
+      if (r.provider === "local" && r.errors?.length) ui.error = `La IA no respondió (${r.errors.join(" · ")}). Lo anoté sin IA.`;
+      else if (r.provider === "local") msg.text += " · Configura la clave de Claude en Ajustes de NeuroChat para que arme los pasos.";
+      d.chat.push(msg);
+      replan(d, buildCtx(d, state, Date.now()), { save: false });
+      saveAgenda(d);
+      try { ctx.onAgendaChange?.(); } catch (_e) {}
+    } catch (e) {
+      ui.error = `No pude procesarlo: ${e?.message || e}`;
+    } finally {
+      ui.busy = false;
+      rerender();
+      setTimeout(() => { const c = document.querySelector(".agChat"); if (c) c.lastElementChild?.scrollIntoView({ block: "end" }); }, 30);
+    }
+  }
+
+  wrap.addEventListener("submit", (ev) => {
+    const form = ev.target.closest("[data-ag-form]");
+    if (!form) return;
+    ev.preventDefault();
+    const kind = form.dataset.agForm;
+    if (kind === "chat") { send(form.querySelector("#agMsg")?.value); return; }
+    if (kind === "fact") {
+      const text = form.querySelector("[name=t]").value.trim();
+      withData((d, now) => { const f = d.facts.find((x) => x.id === form.dataset.id); if (f && text) { f.text = text; f.updatedAt = now; } ui.editFact = null; }, { plan: false });
+      return;
+    }
+    if (kind === "newfact") {
+      const text = form.querySelector("[name=t]").value.trim();
+      const area = form.querySelector("[name=a]").value;
+      if (!text) return;
+      withData((d, now) => { d.facts.push({ id: uid("fact"), area, text, status: "active", source: "yo", ts: now, updatedAt: now }); ui.addingFact = false; }, { plan: false });
+      ctx.toast?.("🧠 Aprendido");
+      return;
+    }
+    if (kind === "settings") {
+      const fd = new FormData(form);
+      withData((d, now) => {
+        d.settings = {
+          ...d.settings,
+          wake: fd.get("wake") || d.settings.wake,
+          sleep: fd.get("sleep") || d.settings.sleep,
+          workStart: fd.get("workStart") || d.settings.workStart,
+          workEnd: fd.get("workEnd") || d.settings.workEnd,
+          commuteMin: clamp(Number(fd.get("commuteMin")) || 0, 0, 180),
+          workDays: fd.getAll("wd").map(Number),
+          flexibleWork: fd.get("flexibleWork") === "on",
+        };
+        d.settingsAt = now;
+        // Con otro horario, las propuestas se vuelven a ubicar
+        for (const t of d.tasks) if (isOpen(t) && !t.accepted && !t.fixedAt) t.plannedAt = null;
+      });
+      ctx.toast?.("⚙️ Horario guardado");
+    }
+  });
+
+  wrap.addEventListener("input", (ev) => { if (ev.target.id === "agMsg") ui.draft = ev.target.value; });
+
+  wrap.addEventListener("change", (ev) => {
+    const el = ev.target;
+    const ds = el.dataset;
+    if (ds.ag === "step") {
+      withData((d, now) => { const t = d.tasks.find((x) => x.id === ds.id); if (t?.steps?.[ds.i]) { t.steps[ds.i].done = el.checked; t.updatedAt = now; if (!t.startedAt && el.checked) t.startedAt = now; } }, { plan: false });
+      return;
+    }
+    const edit = (id, fn) => withData((d, now) => { const t = d.tasks.find((x) => x.id === id); if (t) { fn(t, now); t.updatedAt = now; } });
+    if (ds.agAt !== undefined) edit(ds.agAt, (t) => { const v = Date.parse(el.value); if (Number.isFinite(v)) { t.fixedAt = new Date(v).toISOString(); t.plannedAt = t.fixedAt; t.accepted = true; t.plannedPlace = null; } else { t.fixedAt = null; t.accepted = false; t.plannedAt = null; } });
+    if (ds.agMin !== undefined) edit(ds.agMin, (t) => { t.minutes = clamp(Math.round(Number(el.value) || t.minutes), 2, 480); });
+    if (ds.agNeeds !== undefined) edit(ds.agNeeds, (t) => { t.needs = el.value; if (!t.fixedAt) { t.accepted = false; t.plannedAt = null; } });
+    if (ds.agEnergy !== undefined) edit(ds.agEnergy, (t) => { t.energy = clamp(Number(el.value), 1, 5); if (!t.fixedAt) { t.accepted = false; t.plannedAt = null; } });
+    if (ds.agScope !== undefined) edit(ds.agScope, (t) => { t.scope = el.value === "work" ? "work" : "personal"; if (!t.fixedAt) { t.accepted = false; t.plannedAt = null; } });
+  });
+
+  wrap.addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-ag]");
+    if (!b || b.tagName === "INPUT") return;
+    const a = b.dataset.ag;
+    const id = b.dataset.id;
+    switch (a) {
+      case "view": ui.view = b.dataset.v; ui.error = ""; rerender(); break;
+      case "day": ui.day = b.dataset.k; ui.view = "day"; rerender(); break;
+      case "week": ui.day = addDays(ui.day || dayKey(), Number(b.dataset.n)); rerender(); break;
+      case "scope": ui.scope = b.dataset.v; rerender(); break;
+      case "abc": ui.abc = !ui.abc; rerender(); break;
+      case "battery": ui.view = "day"; ui.day = null; ui.forceAsk = true; rerender(); setTimeout(() => document.querySelector(".agAsk")?.scrollIntoView({ block: "center" }), 30); break;
+      case "place": {
+        addPlace(b.dataset.p, "app");
+        ctx.toast?.(`${PLACES[b.dataset.p].emoji} ${PLACES[b.dataset.p].verb}`);
+        withData(() => {});
+        break;
+      }
+      case "energy": {
+        const n = Number(b.dataset.n);
+        ui.forceAsk = false;
+        withData((d, now) => { d.checks.push({ id: uid("ck"), ts: now, level: n, predicted: energyNow(buildCtx(d, state, now)), updatedAt: now }); });
+        ctx.toast?.("🔋 Gracias, ajusto tu curva");
+        break;
+      }
+      case "start": withData((d, now) => { const t = d.tasks.find((x) => x.id === id); if (t) { t.startedAt = now; t.updatedAt = now; } ui.abc = true; }, { plan: false }); break;
+      case "done":
+        withData((d, now) => { const t = d.tasks.find((x) => x.id === id); if (t) markDone(d, t, now); ui.open = null; ui.abc = false; });
+        ctx.toast?.("✅ ¡Hecho!");
+        break;
+      case "undo": withData((d, now) => { const t = d.tasks.find((x) => x.id === id); if (t) { t.status = "pending"; t.doneAt = null; t.plannedAt = null; t.accepted = false; t.updatedAt = now; } }); break;
+      case "later":
+        withData((d, now) => { const t = d.tasks.find((x) => x.id === id); if (t) postpone(d, t, now); ui.abc = false; });
+        ctx.toast?.("↻ Te la muevo a un mejor momento");
+        break;
+      case "accept":
+        withData((d, now) => { const t = d.tasks.find((x) => x.id === id); if (t && t.plannedAt) { t.accepted = true; t.updatedAt = now; d.feedback.push({ id: uid("fb"), ts: now, kind: "accept", taskId: t.id, from: t.plannedAt, updatedAt: now }); } }, { plan: false });
+        ctx.toast?.("👍 Agendada");
+        break;
+      case "other":
+        withData((d, now) => {
+          const t = d.tasks.find((x) => x.id === id);
+          if (!t) return;
+          d.feedback.push({ id: uid("fb"), ts: now, kind: "move", taskId: t.id, from: t.plannedAt, updatedAt: now });
+          t.notBefore = new Date((Date.parse(t.plannedAt || 0) || now) + 15 * 60000).toISOString();
+          t.plannedAt = null; t.fixedAt = null; t.accepted = false; t.updatedAt = now;
+        });
+        break;
+      case "open": ui.open = id; rerender(); break;
+      case "close-sheet": ui.open = null; rerender(); break;
+      case "delete":
+        if (!confirm("¿Borrar esta tarea?")) return;
+        withData((d, now) => { const t = d.tasks.find((x) => x.id === id); if (t) { t.deleted = true; t.updatedAt = now; } ui.open = null; });
+        break;
+      case "pay":
+        withData((d, now) => {
+          const nowD = new Date(now);
+          const due = dayKey(new Date(nowD.getFullYear(), nowD.getMonth(), Number(b.dataset.day)));
+          const t = makeTask({ text: `Pagar ${b.dataset.name}`, emoji: "💳", minutes: 5, energy: 1, needs: "phone", due: due >= dayKey(now) ? due : dayKey(now), steps: ["Abre la app del banco", `Busca “${b.dataset.name}” en pagos`, "Paga y regístralo en Finanzas"], source: `finance:${id}` }, now);
+          d.tasks.push(t);
+        });
+        ctx.toast?.("💳 Agendado");
+        break;
+      case "fact-yes": withData((d, now) => { const f = d.facts.find((x) => x.id === id); if (f) { f.status = "active"; f.updatedAt = now; } }, { plan: false }); ctx.toast?.("🧠 Aprendido"); break;
+      case "fact-no": withData((d, now) => { const f = d.facts.find((x) => x.id === id); if (f) { f.status = "rejected"; f.updatedAt = now; } }, { plan: false }); break;
+      case "fact-edit": ui.editFact = id; rerender(); break;
+      case "fact-del": if (confirm("¿Olvidar esto?")) withData((d, now) => { const f = d.facts.find((x) => x.id === id); if (f) { f.deleted = true; f.updatedAt = now; } }, { plan: false }); break;
+      case "fact-add": ui.addingFact = true; rerender(); break;
+      case "fact-cancel": ui.addingFact = false; rerender(); break;
+      default: break;
+    }
+  });
+}
+
+/** Para los widgets: tareas con hora de la agenda (las próximas 2 semanas). */
+export function agendaWidgetTasks(now = Date.now()) {
+  const d = loadAgenda();
+  const factor = durationFactor(d.tasks);
+  const horizon = now + 14 * 86400000;
+  return d.tasks
+    .filter((t) => isOpen(t) && t.plannedAt && Date.parse(t.plannedAt) <= horizon && Date.parse(t.plannedAt) + realMinutes(t, factor) * 60000 > now - 3600000)
+    .sort((a, b) => Date.parse(a.plannedAt) - Date.parse(b.plannedAt))
+    .slice(0, 30)
+    .map((t) => ({
+      id: t.id,
+      text: `${t.emoji} ${t.text}`.slice(0, 120),
+      remindAt: new Date(t.plannedAt).toISOString(),
+      minutes: realMinutes(t, factor),
+      needs: t.needs,
+      energy: t.energy,
+      scope: t.scope,
+      ...(t.steps?.length ? { stepsDone: t.steps.filter((s) => s.done).length, stepsTotal: t.steps.length, firstStep: (t.steps.find((s) => !s.done) || t.steps[0]).t.slice(0, 120) } : {}),
+    }));
+}
+
+/** Para los widgets: lo que se puede hacer en cada lugar y cuánto dura llegar a casa. */
+export function agendaWidgetInfo() {
+  const d = loadAgenda();
+  const s = { ...DEFAULT_SETTINGS, ...d.settings };
+  const r = learnRhythm(d.places, s);
+  return { walkMin: r.weekday.walkMin || s.walkMin, commuteMin: r.weekday.commuteMin || s.commuteMin, place: currentPlace(d) };
+}
+
+/** Aplica cosas que llegan de los widgets: tarea hecha / pospuesta / lugar tocado. */
+export function applyAgendaFromWidget(kind, data = {}, ts = Date.now()) {
+  const d = loadAgenda();
+  if (kind === "place") {
+    if (!PLACES[data.place]) return false;
+    d.places.push({ id: uid("pl"), ts, place: data.place, source: "widget", updatedAt: ts });
+    d.places.sort((a, b) => a.ts - b.ts);
+    saveAgenda(d);
+    return true;
+  }
+  const t = d.tasks.find((x) => x.id === data.taskId);
+  if (!t) return null;
+  if (kind === "task_done" && t.status !== "done") markDone(d, t, ts);
+  if (kind === "task_snooze") {
+    const at = Date.parse(data.remindAt);
+    if (Number.isFinite(at)) {
+      d.feedback.push({ id: uid("fb"), ts, kind: "postpone", taskId: t.id, from: t.plannedAt, updatedAt: ts });
+      t.plannedAt = new Date(at).toISOString();
+      t.fixedAt = t.plannedAt;
+      t.accepted = true;
+      t.postponed = (t.postponed || 0) + 1;
+      t.updatedAt = ts;
+    }
+  }
+  saveAgenda(d);
+  return t;
+}
+
+export { isWorkDay };
+
+function styles() {
+  return `<style id="agStyles">
+  .agWrap{display:flex;flex-direction:column;gap:10px;padding-bottom:12px}
+  .agTop{display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .agT{font-size:22px;font-weight:900;letter-spacing:-.3px}
+  .agS{font-size:12px;opacity:.65;margin-top:2px}
+  .agBattery{display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);padding:6px 10px;border-radius:999px;font-size:13px;color:inherit;cursor:pointer}
+  .agBat{width:26px;height:12px;border:1.5px solid rgba(255,255,255,.7);border-radius:3px;position:relative;padding:1px;display:block}
+  .agBat::after{content:"";position:absolute;right:-4px;top:3px;width:2px;height:4px;background:rgba(255,255,255,.7);border-radius:1px}
+  .agBat i{display:block;height:100%;border-radius:1px}
+  .agSeg,.agScope{display:flex;gap:4px;padding:3px;border-radius:12px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1)}
+  .agSeg button,.agScope button{flex:1;border:0;background:transparent;color:inherit;font-size:13px;padding:7px;border-radius:9px;opacity:.65;cursor:pointer;font-weight:600}
+  .agSeg .on,.agScope .on{background:rgba(124,92,255,.28);opacity:1;font-weight:800}
+  .agScope button{font-size:12px;padding:5px}
+  .agWeek{display:flex;gap:4px;align-items:stretch}
+  .agWkNav{border:0;background:transparent;color:inherit;opacity:.5;font-size:18px;padding:0 2px;cursor:pointer}
+  .agD{flex:1;text-align:center;padding:7px 0 6px;border-radius:14px;background:rgba(255,255,255,.05);border:1px solid transparent;color:inherit;cursor:pointer;min-width:0}
+  .agD small{display:block;font-size:10px;opacity:.6}
+  .agD b{font-size:15px}
+  .agD.today small{color:#a78bfa;opacity:1;font-weight:800}
+  .agD.on{background:linear-gradient(160deg,rgba(124,92,255,.55),rgba(124,92,255,.2));border-color:rgba(124,92,255,.7)}
+  .agDot{display:block;width:6px;height:6px;border-radius:50%;margin:4px auto 0}
+  .agNow{padding:12px 14px;border-radius:18px;background:linear-gradient(135deg,rgba(124,92,255,.35),rgba(56,189,248,.16));border:1px solid rgba(124,92,255,.5)}
+  .agNow.work{background:linear-gradient(135deg,rgba(56,189,248,.3),rgba(124,92,255,.15));border-color:rgba(56,189,248,.6)}
+  .agNow--empty{background:rgba(255,255,255,.04);border-color:rgba(255,255,255,.1)}
+  .agK{font-size:10px;letter-spacing:1px;text-transform:uppercase;opacity:.75;font-weight:800}
+  .agH{font-size:17px;font-weight:800;margin:3px 0 6px}
+  .agTags{display:flex;gap:5px;flex-wrap:wrap}
+  .agTag{font-size:11px;padding:3px 8px;border-radius:999px;background:rgba(0,0,0,.22);border:1px solid rgba(255,255,255,.12)}
+  .agBtns{display:flex;gap:7px;margin-top:10px;flex-wrap:wrap}
+  .agB{flex:1;min-width:max-content;text-align:center;font-size:12.5px;font-weight:800;padding:9px 10px;border-radius:12px;background:rgba(0,0,0,.22);border:1px solid rgba(255,255,255,.14);color:inherit;cursor:pointer}
+  .agB.p{background:#36d399;color:#05210f;border-color:transparent}
+  .agB.danger{color:#fda4af}
+  .agB.wide{width:100%}
+  .agMuted{font-size:12px;opacity:.6;line-height:1.4}
+  .agAbc{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+  .agStep{display:flex;gap:8px;align-items:flex-start;font-size:13px;line-height:1.35}
+  .agStep input{margin-top:3px;accent-color:#7c5cff}
+  .agStep.done span:last-child{text-decoration:line-through;opacity:.55}
+  .agStepL{flex:none;width:22px;height:22px;border-radius:8px;display:grid;place-items:center;font-weight:800;font-size:11px;background:rgba(124,92,255,.5)}
+  .agAsk{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);font-size:13px;font-weight:700;flex-wrap:wrap}
+  .agLevels{display:flex;gap:5px}
+  .agLvl{width:34px;height:32px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.07);color:inherit;font-weight:800;cursor:pointer}
+  .agNew{background:rgba(124,92,255,.14);border:1px dashed rgba(124,92,255,.6);border-radius:14px;padding:10px 12px;font-size:13px;line-height:1.4}
+  .agPays{padding:10px 12px;border-radius:14px;background:rgba(54,211,153,.08);border:1px solid rgba(54,211,153,.35)}
+  .agPay{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;font-size:13px;font-weight:700}
+  .agPay small{display:block;font-weight:500;opacity:.6;font-size:11px}
+  .agPay .agB{flex:0}
+  .agLegend{display:flex;gap:12px;font-size:11px;opacity:.65;padding:0 2px}
+  .agLegend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+  .agLegend i.dash{border:1px dashed rgba(255,255,255,.7)}
+  .agTl{position:relative;margin-top:2px}
+  .agWave{position:absolute;left:38px;right:0;top:0;width:calc(100% - 38px);height:calc(100% - 12px);pointer-events:none}
+  .agHr{position:absolute;left:0;font-size:10px;opacity:.55;width:32px;text-align:right}
+  .agHl{position:absolute;left:38px;right:0;height:1px;background:rgba(255,255,255,.06)}
+  .agCtx{position:absolute;left:38px;width:4px;border-radius:3px;opacity:.55}
+  .agCtx.real{opacity:1;box-shadow:0 0 8px currentColor}
+  .agCtxL{position:absolute;right:4px;font-size:10px;opacity:.7;background:rgba(11,15,25,.75);padding:1px 6px;border-radius:6px;pointer-events:none}
+  .agBlk{position:absolute;left:48px;right:4px;border-radius:11px;padding:4px 9px;font-size:12px;font-weight:700;display:flex;align-items:center;gap:7px;color:inherit;text-align:left;overflow:hidden;cursor:pointer;font-family:inherit}
+  .agBlk small{font-weight:500;opacity:.7;font-size:10px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .agBlk div{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .agBlkE{flex:none}
+  .agBlk.fix{background:rgba(255,255,255,.06);border:1px dashed rgba(255,255,255,.2);opacity:.85;cursor:default}
+  .agBlk.ai{background:rgba(124,92,255,.32);border:1px solid rgba(124,92,255,.75)}
+  .agBlk.work{background:rgba(56,189,248,.22);border:1px solid rgba(56,189,248,.7)}
+  .agBlk.pay{background:rgba(54,211,153,.22);border:1px solid rgba(54,211,153,.7)}
+  .agBlk.soft{border-style:dashed;opacity:.88}
+  .agBlk.done{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);opacity:.55;text-decoration:line-through;font-weight:500}
+  .agNowLine{position:absolute;left:32px;right:0;height:2px;background:#fb7185;pointer-events:none;z-index:2}
+  .agNowLine::before{content:"";position:absolute;left:0;top:-4px;width:10px;height:10px;border-radius:50%;background:#fb7185}
+  .agUnp{padding:10px 12px;border-radius:14px;background:rgba(251,191,36,.07);border:1px solid rgba(251,191,36,.3);display:flex;flex-direction:column;gap:6px}
+  .agUnpI{text-align:left;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);color:inherit;border-radius:10px;padding:8px 10px;font-weight:700;font-size:13px;cursor:pointer}
+  .agUnpI small{font-weight:500;opacity:.6}
+  .agDock{position:sticky;bottom:calc(var(--navH, 68px) + 6px);z-index:5;padding:8px;margin:4px -6px 0;border-radius:18px;background:rgba(11,15,25,.92);border:1px solid rgba(255,255,255,.1);backdrop-filter:blur(10px)}
+  .agChips{display:flex;gap:6px;overflow-x:auto;margin-bottom:8px;scrollbar-width:none}
+  .agChips::-webkit-scrollbar{display:none}
+  .agChip{flex:none;font-size:12px;padding:6px 10px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);white-space:nowrap;color:inherit;cursor:pointer}
+  .agChip.on{background:rgba(56,189,248,.22);border-color:#38bdf8;font-weight:800}
+  .agInput{display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);border-radius:18px;padding:5px 5px 5px 14px}
+  .agInput input{flex:1;min-width:0;background:transparent;border:0;color:inherit;font-size:15px;outline:none;font-family:inherit;padding:6px 0}
+  .agSend{width:36px;height:36px;border-radius:50%;background:#7c5cff;border:0;color:#fff;font-size:15px;cursor:pointer;flex:none}
+  .agChat{display:flex;flex-direction:column;gap:10px}
+  .agChatEmpty{text-align:center;padding:28px 12px;display:flex;flex-direction:column;gap:8px;align-items:center}
+  .agMsg{max-width:84%;padding:9px 12px;border-radius:16px;font-size:14px;line-height:1.4;white-space:pre-wrap;word-break:break-word}
+  .agMsg.me{align-self:flex-end;background:#7c5cff;color:#fff;border-bottom-right-radius:4px}
+  .agMsg.ia{align-self:flex-start;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.1);border-bottom-left-radius:4px}
+  .agTyping{opacity:.7;animation:agPulse 1s infinite}
+  @keyframes agPulse{50%{opacity:.35}}
+  .agSys{align-self:center;font-size:11px;opacity:.6;background:rgba(255,255,255,.05);padding:4px 10px;border-radius:999px}
+  .agCard{border-radius:18px;padding:12px;background:linear-gradient(160deg,rgba(124,92,255,.22),rgba(255,255,255,.03));border:1px solid rgba(124,92,255,.5)}
+  .agCard.done{opacity:.6}
+  .agCardH,.agSheetH{font-weight:800;font-size:15px;display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+  .agMeter{display:flex;gap:3px;flex:none}
+  .agMeter i{width:7px;height:12px;border-radius:2px;background:rgba(255,255,255,.15)}
+  .agMeter i.f{background:#36d399}
+  .agSlot{margin:10px 0 4px;padding:8px 10px;border-radius:12px;background:rgba(0,0,0,.22);font-size:12.5px}
+  .agSheetBg{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:60}
+  .agSheet{position:fixed;left:0;right:0;bottom:0;max-width:520px;margin:0 auto;z-index:61;background:#121829;border-top-left-radius:22px;border-top-right-radius:22px;border:1px solid rgba(255,255,255,.12);padding:16px 16px calc(16px + env(safe-area-inset-bottom));max-height:85vh;overflow:auto;box-sizing:border-box}
+  .agRowF{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .agRowF label{display:flex;flex-direction:column;gap:3px;font-size:11px;opacity:.85;flex:1;min-width:90px}
+  .agIn{box-sizing:border-box;width:100%;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);color:inherit;border-radius:10px;padding:8px 9px;font-size:14px;font-family:inherit}
+  .agInS{max-width:90px}
+  .agErr{background:rgba(251,113,133,.14);border:1px solid rgba(251,113,133,.35);color:#fecdd3;border-radius:12px;padding:10px 12px;font-size:13px}
+  .agMeTop{display:flex;gap:14px;align-items:center}
+  .agRing{width:72px;height:72px;border-radius:50%;flex:none;display:grid;place-items:center;position:relative}
+  .agRing::after{content:"";position:absolute;inset:7px;border-radius:50%;background:var(--bg,#0b0f19)}
+  .agRing b{position:relative;z-index:1;font-size:16px}
+  .agPc{border-radius:16px;padding:11px 12px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);display:flex;flex-direction:column;gap:4px}
+  .agPt{font-size:11px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;opacity:.75;margin-bottom:4px;display:flex;justify-content:space-between;gap:8px}
+  .agPt .agMuted{text-transform:none;letter-spacing:0;font-weight:500}
+  .agFact{display:flex;gap:8px;align-items:center;justify-content:space-between;font-size:13px;line-height:1.35;padding:5px 0;border-top:1px solid rgba(255,255,255,.05)}
+  .agFact:first-of-type{border-top:0}
+  .agFact.calc span:first-child{opacity:.85}
+  .agFactBtns{display:flex;gap:2px;flex:none}
+  .agFactBtns button{background:none;border:0;cursor:pointer;opacity:.6;font-size:13px;padding:2px 4px}
+  .agFactEdit{display:flex;gap:6px}
+  .agConf{display:flex;gap:2px;flex:none}
+  .agConf i{width:5px;height:5px;border-radius:50%;background:rgba(255,255,255,.2)}
+  .agConf i.f{background:#36d399}
+  .agDays{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;font-size:12px}
+  .agDays label{display:flex;align-items:center;gap:3px;background:rgba(255,255,255,.05);padding:4px 8px;border-radius:8px}
+  .agCheck{display:flex;gap:6px;align-items:center;font-size:12.5px;margin-top:8px}
+  </style>`;
+}

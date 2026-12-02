@@ -33,6 +33,7 @@ import { mergeProducts, mergeById, libraryPayload } from "../shopping/productLib
 import { tdhaPayload, mergeTdha, loadTdha, saveTdha } from "../tdha/tdhaStore.js";
 import { scalesPayload, mergeScales, loadScales, saveScales } from "../scales/dailyScalesStore.js";
 import { magicPayload, mergeMagicFromCloud } from "../todo/magicTodoStore.js";
+import { agendaPayload, mergeAgendaFromCloud } from "../agenda/agendaStore.js";
 import { currentWidgetSummary, summaryForHash } from "../widgets/widgetBridge.js";
 import { getFullChatHistory } from "../chat/neurochat.js";
 import {
@@ -596,6 +597,8 @@ function fastHash(item) {
     // Magic ToDo: marcar un paso o editarlo cambia por dentro
     if (item.id === "reminders") return `rem:${contentHash(p)}`;
     if (item.id === "magic_todo") return `mt:${contentHash(p)}`;
+    // Mi Día: tareas, lugares, chequeos de energía y lo que sabe de ti
+    if (item.id === "agenda") return `ag:${contentHash(p)}`;
     // Resumen de los widgets: no cuenta la hora en que se armó
     if (item.id === "widget_summary") return `ws:${contentHash(summaryForHash(p))}`;
     if (item.id === "shopping") return `sh:${contentHash(p)}`;
@@ -701,6 +704,8 @@ function getAppModulesList() {
     { id: "daily_scales", payload: scalesPayload() || undefined },
     // Magic ToDo: las tareas cumplidas (de ahí aprende) y sus preferencias
     { id: "magic_todo", payload: magicPayload() || undefined },
+    // Mi Día: la agenda que arma el ABC (tareas, lugares, energía, lo que sabe de ti)
+    { id: "agenda", payload: agendaPayload() || undefined },
     // Lo que muestran los widgets de la APK (cuentas, categorías, hasta el cobro, tareas con hora)
     { id: "widget_summary", payload: currentWidgetSummary() || undefined },
     { id: "inventory", payload: { inventory: st.inventory, inventoryLots: st.inventoryLots } },
@@ -1630,6 +1635,9 @@ export async function pullFromSupabase({ isManual = false } = {}) {
         }
         case "magic_todo":
           if (mergeMagicFromCloud(p)) changed = true;
+          break;
+        case "agenda":
+          if (mergeAgendaFromCloud(p)) changed = true;
           break;
         case "shopping":
         case "product_library": {
