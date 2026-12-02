@@ -97,6 +97,7 @@ import { enrichProductData } from "./shopping/productIntelligence.js";
 import { renderBasket, wireBasket } from "./shopping/basket-ui.js?v=2085";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
 import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
+import { uploadStatsToday, fmtBytes } from "./services/syncTransfer.js";
 import { renderAgenda, wireAgenda, agendaWidgetTasks, agendaWidgetInfo, applyAgendaFromWidget } from "./agenda/agenda-ui.js";
 import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js";
 import { proposeGroups, groupEmoji, classifyProductName } from "./shopping/productGroups.js";
@@ -5765,6 +5766,13 @@ function viewSettings(){
             if (st.ok) return `<div class="small" style="color:#34d399;margin-top:2px;">✓ Última sincronización: ${escapeHtml(hm)}</div>`;
             if (st.offline) return `<div class="small" style="color:#fbbf24;margin-top:2px;">⚡ Sin internet: se subirá sola al volver la conexión</div>`;
             return `<div class="small" style="color:#fda4af;margin-top:4px;padding:6px 8px;border-radius:8px;background:rgba(244,63,94,.1);border:1px solid rgba(244,63,94,.3);word-break:break-word;">⚠️ ${escapeHtml(hm)} · ${escapeHtml(String(st.message || "No se pudo sincronizar").slice(0, 400))}</div>`;
+          })()}
+          ${(() => {
+            // Cuánto subió hoy al servidor (Vercel cobra por lo que entra)
+            const u = uploadStatsToday();
+            if (!u) return "";
+            const saved = u.raw > 0 ? Math.round((1 - u.sent / u.raw) * 100) : 0;
+            return `<div class="small" style="color:#93c5fd;margin-top:2px;">📶 Hoy subiste ${escapeHtml(fmtBytes(u.sent))} en ${u.n} envíos${saved > 5 ? ` (comprimido: ${saved}% menos)` : ""}${u.top.length ? ` · lo que más: ${escapeHtml(u.top.map(([k, b]) => `${k} ${fmtBytes(b)}`).join(", "))}` : ""}</div>`;
           })()}
           <div class="small" style="color:#34d399;margin-top:2px;">💾 Memoria Ilimitada: ${getStorageStats().totalMB} MB guardados en el teléfono • ${getStorageStats().nativeLocalStorageKB} KB en el almacén rápido (lo que no cabe pasa solo a IndexedDB)</div>
         </div>
