@@ -96,7 +96,7 @@ import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
 import { renderBasket, wireBasket } from "./shopping/basket-ui.js?v=2085";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
-import { commitmentDueInMonth, nextDueMonths, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
+import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
 import { renderAgenda, wireAgenda, agendaWidgetTasks, agendaWidgetInfo, applyAgendaFromWidget } from "./agenda/agenda-ui.js";
 import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js";
 import { proposeGroups, groupEmoji, classifyProductName } from "./shopping/productGroups.js";
@@ -21882,7 +21882,7 @@ function financeEnsureCommitmentInstancesForMonth(monthKey){
   let created = 0;
   for(const t of (state.financeCommitmentTemplates||[])){
     if(t.isActive===false || t.autoCreateMonthly===false) continue;
-    // Trimestral (ej. arbitrios): solo cada 3 meses desde su primer mes
+    // Trimestral (ej. arbitrios): solo cada 3 meses desde su primer mes · Una vez: solo en su mes
     if(!commitmentDueInMonth(t, monthKey)) continue;
     const exists = state.financeCommitmentInstances.some(i=>i.templateId===t.id && i.periodKey===monthKey);
     if(exists) continue;
@@ -22136,8 +22136,8 @@ function openFinanceCommitmentModal(existing){
           <input type="hidden" id="cmtRecurrence" value="${escapeAttr(t.recurrence||'monthly')}">
         </div>
 
-        <div class="cmt-field" id="cmtStartWrap" style="${String(t.recurrence||'monthly')==='quarterly'?'':'display:none'}">
-          <div class="cmt-field-label">Primer mes (de ahí cada 3 meses)</div>
+        <div class="cmt-field" id="cmtStartWrap" style="${needsStartMonth(String(t.recurrence||'monthly'))?'':'display:none'}">
+          <div class="cmt-field-label" id="cmtStartLbl">${String(t.recurrence)==='once' ? 'Mes del pago' : 'Primer mes (de ahí cada 3 meses)'}</div>
           <input class="cmt-inp" id="cmtStartMonth" type="month" value="${escapeAttr(startMonth0)}">
           <div id="cmtNextMonths" style="font-size:11.5px;color:rgba(255,255,255,.55);margin-top:6px"></div>
         </div>
@@ -22211,7 +22211,9 @@ function openFinanceCommitmentModal(existing){
     btn.classList.add('active');
     overlay.querySelector('#cmtRecurrence').value = btn.dataset.rec;
     const sw = overlay.querySelector('#cmtStartWrap');
-    if(sw) sw.style.display = btn.dataset.rec==='quarterly' ? '' : 'none';
+    if(sw) sw.style.display = needsStartMonth(btn.dataset.rec) ? '' : 'none';
+    const lbl = overlay.querySelector('#cmtStartLbl');
+    if(lbl) lbl.textContent = btn.dataset.rec==='once' ? 'Mes del pago' : 'Primer mes (de ahí cada 3 meses)';
     showNextMonths();
   });
   // Trimestral: muestra en qué meses toca
@@ -22219,6 +22221,11 @@ function openFinanceCommitmentModal(existing){
     const box = overlay.querySelector('#cmtNextMonths');
     if(!box) return;
     const sm = overlay.querySelector('#cmtStartMonth')?.value || '';
+    const rec = overlay.querySelector('#cmtRecurrence')?.value || 'monthly';
+    if(rec==='once'){
+      box.textContent = sm && sm < getCurrentMonthKey() ? 'Ese mes ya pasó: elige este mes o uno que venga.' : (sm ? `Solo aparece en ${_cmtMonthLabel(sm)}` : '');
+      return;
+    }
     const ms = nextDueMonths({ recurrence:'quarterly', startMonth: sm }, getCurrentMonthKey(), 4);
     box.textContent = ms.length ? `Toca en: ${ms.map(mk=>_cmtMonthLabel(mk)).join(' · ')}` : '';
   }
@@ -22248,7 +22255,7 @@ function openFinanceCommitmentModal(existing){
     const dueDay = Math.max(1, Math.min(31, Number(overlay.querySelector('#cmtDay').value||1)));
     const recurrence = overlay.querySelector('#cmtRecurrence').value || 'monthly';
     const smVal = overlay.querySelector('#cmtStartMonth')?.value || '';
-    const startMonth = recurrence==='quarterly' ? (/^\d{4}-\d{2}$/.test(smVal) ? smVal : getCurrentMonthKey()) : undefined;
+    const startMonth = needsStartMonth(recurrence) ? (/^\d{4}-\d{2}$/.test(smVal) ? smVal : getCurrentMonthKey()) : undefined;
     const amountMode = overlay.querySelector('#cmtAmountMode').value || 'fixed';
     const baseAmount = Number(overlay.querySelector('#cmtAmount').value||0);
     const notes = (overlay.querySelector('#cmtNote').value||'').trim();
@@ -22262,8 +22269,8 @@ function openFinanceCommitmentModal(existing){
     const obj = {...base, name, category:group, recurrence, dueDay, amountMode, baseAmount, lastKnownAmount:Number(base.lastKnownAmount??baseAmount), autoCreateMonthly, isActive, notes, updatedAt:nowIso};
     if(startMonth) obj.startMonth = startMonth; else delete obj.startMonth;
     if(idx>=0) arr[idx]=obj; else arr.unshift(obj);
-    // Si pasó a trimestral: quita los meses que ya no le tocan (solo los pendientes sin nada pagado)
-    if(recurrence==='quarterly' && Array.isArray(state.financeCommitmentInstances)){
+    // Si pasó a trimestral o "una vez": quita los meses que ya no le tocan (solo los pendientes sin nada pagado)
+    if(needsStartMonth(recurrence) && Array.isArray(state.financeCommitmentInstances)){
       const cur = getCurrentMonthKey();
       state.financeCommitmentInstances = state.financeCommitmentInstances.filter(i=>!(
         i.templateId===obj.id && String(i.periodKey||'')>=cur && !commitmentDueInMonth(obj, i.periodKey)
