@@ -28,12 +28,12 @@ object Api {
         }
     }
 
-    fun request(ctx: Context, method: String, path: String, body: String? = null): Response {
+    fun request(ctx: Context, method: String, path: String, body: String? = null, connectMs: Int = 15000, readMs: Int = 25000): Response {
         val conn = URL(Store.serverUrl(ctx).trimEnd('/') + path).openConnection() as HttpURLConnection
         return try {
             conn.requestMethod = method
-            conn.connectTimeout = 15000
-            conn.readTimeout = 25000
+            conn.connectTimeout = connectMs
+            conn.readTimeout = readMs
             conn.setRequestProperty("Authorization", "Bearer " + Store.apiKey(ctx))
             conn.setRequestProperty("Content-Type", "application/json")
             if (body != null) {
@@ -53,6 +53,18 @@ object Api {
  * Sincroniza: manda lo que está en la cola (de a 50) y baja el resumen. Después actualiza los
  * widgets y reprograma los avisos. Si no hay internet, WorkManager lo reintenta solo.
  */
+/** Baja el resumen de MemoryCarl rápido (para revisar justo antes de un aviso). false si no se pudo. */
+fun quickRefreshSummary(ctx: Context, timeoutMs: Int = 4000): Boolean = try {
+    val s = Api.request(ctx, "GET", "/api/widget/summary", connectMs = timeoutMs, readMs = timeoutMs)
+    if (s.ok) {
+        JSONObject(s.body).optJSONObject("data")?.let { Store.saveSummary(ctx, it) }
+        Store.setLastSync(ctx, System.currentTimeMillis())
+        true
+    } else false
+} catch (e: Exception) {
+    false
+}
+
 class SyncWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
         val ctx = applicationContext

@@ -31,6 +31,21 @@ class TodayWidget : AppWidgetProvider() {
     }
 }
 
+/** ↻ en los widgets: baja ya lo último de MemoryCarl (lo que completaste en la app desaparece). */
+class RefreshReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        SyncWorker.now(ctx)
+        android.widget.Toast.makeText(ctx, "↻ Actualizando…", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        fun pending(ctx: Context): PendingIntent = PendingIntent.getBroadcast(
+            ctx, 7100, Intent(ctx, RefreshReceiver::class.java).setAction("com.memorycarl.widgets.REFRESH"),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+}
+
 /** Mi Día: "¿Dónde estás?" con un toque, y lo próximo que sirve ahí. */
 class PlaceWidget : AppWidgetProvider() {
     override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
@@ -93,6 +108,7 @@ object Widgets {
         v.setViewVisibility(R.id.energy_row, if (ask) View.VISIBLE else View.GONE)
         energyBtns.forEachIndexed { i, b -> v.setOnClickPendingIntent(b, EnergyAsk.answerIntent(ctx, i + 1)) }
         v.setOnClickPendingIntent(R.id.place_title, openActivity(ctx, MainActivity::class.java, 401))
+        v.setOnClickPendingIntent(R.id.place_refresh, RefreshReceiver.pending(ctx))
         mgr.updateAppWidget(id, v)
     }
 
@@ -162,6 +178,7 @@ object Widgets {
             v.setOnClickPendingIntent(dones[i], ActionReceiver.pending(ctx, ActionReceiver.DONE, t))
         }
         v.setOnClickPendingIntent(R.id.root, openActivity(ctx, MainActivity::class.java, 300))
+        v.setOnClickPendingIntent(R.id.refresh, RefreshReceiver.pending(ctx))
         mgr.updateAppWidget(id, v)
     }
 }
