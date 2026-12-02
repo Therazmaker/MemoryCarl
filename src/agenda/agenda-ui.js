@@ -38,7 +38,11 @@ const ui = {
   openCheck: null,    // id del chequeo con su explicación abierta
   statsWeeks: 1,      // 1 = esta semana · 4 = 4 semanas
   forceAsk: false,
+  chatAll: false,     // false = solo lo de hoy
 };
+
+/** Mensajes visibles (los vaciados quedan como marca para que la nube no los devuelva). */
+const liveChat = (d) => d.chat.filter((m) => m && !m.deleted);
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const WEEK = ["D", "L", "M", "X", "J", "V", "S"];
@@ -409,15 +413,23 @@ function viewDay(d, C, place, ctx) {
 }
 
 function viewChat(d, C) {
-  const msgs = d.chat.slice(-40);
+  const live = liveChat(d);
+  const todayMsgs = live.filter((m) => dayKey(m.ts) === C.today);
+  const older = live.length - todayMsgs.length;
+  const msgs = (ui.chatAll ? live : todayMsgs).slice(-60);
+  const bar = live.length ? `<div class="agChatBar">
+      <span class="agMuted">${ui.chatAll ? `Todo (${live.length})` : `Hoy · ${todayMsgs.length} ${todayMsgs.length === 1 ? "mensaje" : "mensajes"}`}</span>
+      ${older ? `<button class="agLinkB" data-ag="chat-all">${ui.chatAll ? "Solo hoy" : `Ver anteriores (${older})`}</button>` : ""}
+      <button class="agLinkB" data-ag="chat-clear">🧹 Vaciar chat</button>
+    </div>` : "";
   if (!msgs.length) {
-    return `<div class="agChatEmpty">
+    return `${bar}<div class="agChatEmpty">
       <div style="font-size:34px">🗓️✨</div>
       <b>Cuéntame lo que tienes que hacer</b>
       <div class="agMuted">Escribe como hablas: “tengo que pagar la luz antes del viernes y ordenar los papeles del seguro”.<br/>También dime dónde estás: “voy en el bus”, “me bajé”, “llegué a casa”.</div>
     </div>`;
   }
-  return `<div class="agChat">${msgs.map((m) => {
+  return `${bar}<div class="agChat">${msgs.map((m) => {
     if (m.role === "sys") return `<div class="agSys">${esc(m.text)}</div>`;
     const cards = (m.taskIds || []).map((id) => d.tasks.find((t) => t.id === id)).filter(Boolean).map((t) => `
       <div class="agCard${t.status === "done" ? " done" : ""}">
@@ -676,7 +688,7 @@ export function wireAgenda(root, ctx) {
       const prompt = buildAgendaPrompt({
         text, now, place: currentPlace(d, now), settings: C.settings, tasks: d.tasks,
         facts: d.facts, auto: autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now }),
-        factor: C.factor, energyNow: energyNow(C), chat: d.chat.slice(0, -1), segments: C.segmentsFor(C.today),
+        factor: C.factor, energyNow: energyNow(C), chat: liveChat(d).slice(0, -1), segments: C.segmentsFor(C.today),
       });
       prompt.text = text;
       const r = await askAgenda(prompt);
@@ -780,6 +792,16 @@ export function wireAgenda(root, ctx) {
         if (b.dataset.p === "home") setTimeout(() => document.querySelector(".agAsk")?.scrollIntoView({ block: "center" }), 40);
         break;
       }
+      case "chat-all": ui.chatAll = !ui.chatAll; rerender(); break;
+      case "chat-clear":
+        if (!confirm("¿Vaciar el chat? Las tareas que ya creó se quedan en tu día.")) return;
+        withData((d, now) => {
+          // Quedan solo como marca de borrado (sin texto) para que la nube no los devuelva
+          d.chat = d.chat.map((m) => (m && !m.deleted ? { id: m.id, ts: m.ts, deleted: true, updatedAt: now } : m));
+          ui.chatAll = false;
+        }, { plan: false });
+        ctx.toast?.("🧹 Chat vacío");
+        break;
       case "check": ui.openCheck = ui.openCheck === id ? null : id; rerender(); break;
       case "stats": ui.statsWeeks = Number(b.dataset.w) || 1; rerender(); break;
       case "energy": {
@@ -996,6 +1018,9 @@ function styles() {
   .agInput input{flex:1;min-width:0;background:transparent;border:0;color:inherit;font-size:15px;outline:none;font-family:inherit;padding:6px 0}
   .agSend{width:36px;height:36px;border-radius:50%;background:#7c5cff;border:0;color:#fff;font-size:15px;cursor:pointer;flex:none}
   .agChat{display:flex;flex-direction:column;gap:10px}
+  .agChatBar{display:flex;align-items:center;gap:10px;justify-content:flex-end}
+  .agChatBar .agMuted{margin-right:auto}
+  .agLinkB{background:none;border:0;color:#a78bfa;font-weight:700;font-size:12.5px;cursor:pointer;padding:4px 0}
   .agChatEmpty{text-align:center;padding:28px 12px;display:flex;flex-direction:column;gap:8px;align-items:center}
   .agMsg{max-width:84%;padding:9px 12px;border-radius:16px;font-size:14px;line-height:1.4;white-space:pre-wrap;word-break:break-word}
   .agMsg.me{align-self:flex-end;background:#7c5cff;color:#fff;border-bottom-right-radius:4px}
