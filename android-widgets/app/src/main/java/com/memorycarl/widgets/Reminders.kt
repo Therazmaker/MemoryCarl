@@ -216,6 +216,39 @@ class ReminderReceiver : BroadcastReceiver() {
         val id = intent.getStringExtra("id") ?: return
         // Si ya la marcaste aquí, no avisa
         if (id in Store.localDone(ctx)) return
+        // Antes de avisar, pregunta rápido a MemoryCarl si sigue pendiente (quizá la hiciste en la app)
+        val pending: BroadcastReceiver.PendingResult? = if (Store.isConfigured(ctx)) goAsync() else null
+        if (pending != null) {
+            Thread {
+                try {
+                    val fresh = quickRefreshSummary(ctx)
+                    val now = System.currentTimeMillis()
+                    val t = Store.tasks(ctx).firstOrNull { it.id == id }
+                    when {
+                        // Sin internet: avisa con lo que sabe
+                        !fresh -> show(ctx, intent, id)
+                        // Ya no está pendiente: no avisa
+                        t == null -> Unit
+                        // La movieron a más tarde: avisa a la hora nueva
+                        (t.remindAt ?: 0L) > now + 2 * 60_000L -> Unit
+                        else -> Reminders.notify(ctx, t)
+                    }
+                    if (fresh) {
+                        Reminders.reschedule(ctx)
+                        Widgets.updateAll(ctx)
+                    }
+                } catch (e: Exception) {
+                    show(ctx, intent, id)
+                } finally {
+                    pending.finish()
+                }
+            }.start()
+            return
+        }
+        show(ctx, intent, id)
+    }
+
+    private fun show(ctx: Context, intent: Intent, id: String) {
         val t = TaskInfo(
             id, intent.getStringExtra("text") ?: "Tarea", intent.getLongExtra("at", 0L),
             intent.getIntExtra("stepsDone", 0), intent.getIntExtra("stepsTotal", 0),

@@ -918,16 +918,24 @@ export function applyAgendaFromWidget(kind, data = {}, ts = Date.now(), state = 
   }
   const t = d.tasks.find((x) => x.id === data.taskId);
   if (!t) return null;
-  if (kind === "task_done" && t.status !== "done") markDone(d, t, ts);
-  if (kind === "task_snooze") {
+  // Lo que marcaste en el widget cuenta con la hora en que llega (no la del toque):
+  // si Mi Día ya había movido la tarea por "atrasada", la versión de la nube no le gana al ✓
+  const applied = Math.max(Date.now(), (t.updatedAt || 0) + 1);
+  if (kind === "task_done" && t.status !== "done") {
+    markDone(d, t, ts);
+    t.updatedAt = applied;
+    const fb = d.feedback[d.feedback.length - 1];
+    if (fb && fb.taskId === t.id) fb.updatedAt = applied;
+  }
+  if (kind === "task_snooze" && t.status !== "done") {
     const at = Date.parse(data.remindAt);
     if (Number.isFinite(at)) {
-      d.feedback.push({ id: uid("fb"), ts, kind: "postpone", taskId: t.id, from: t.plannedAt, updatedAt: ts });
+      d.feedback.push({ id: uid("fb"), ts, kind: "postpone", taskId: t.id, from: t.plannedAt, updatedAt: applied });
       t.plannedAt = new Date(at).toISOString();
       t.fixedAt = t.plannedAt;
       t.accepted = true;
       t.postponed = (t.postponed || 0) + 1;
-      t.updatedAt = ts;
+      t.updatedAt = applied;
     }
   }
   saveAgenda(d);

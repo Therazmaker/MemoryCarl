@@ -99,6 +99,7 @@
         <receiver android:name=".ActionReceiver" android:exported="false" />
         <receiver android:name=".PlaceReceiver" android:exported="false" />
         <receiver android:name=".EnergyReceiver" android:exported="false" />
+        <receiver android:name=".RefreshReceiver" android:exported="false" />
         <receiver android:name=".ReminderReceiver" android:exported="false" />
         <receiver
             android:name=".BootReceiver"
