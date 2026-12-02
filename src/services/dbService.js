@@ -19,6 +19,7 @@
  * =====================================================================================
  */
 
+import { postJsonCompressed } from "./syncTransfer.js";
 import { hydrateUnlimitedStorage, getStorageStats } from "./unlimitedStorage.js";
 import { getAllNeurons } from "../neuro/neuronStore.js";
 import { getAllMemories } from "../memory/memoryStore.js";
@@ -1210,14 +1211,15 @@ export async function flushOfflineQueue({ isManual = false, forceAll = false } =
         } else {
           const headers = { "Content-Type": "application/json" };
           if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
-          const res = await fetchWithTimeout(`${cfg.apiUrl}/api/sync`, {
-            method: "POST",
+          // Comprimido (gzip): Vercel cobra por lo que entra y el JSON baja a ~10%
+          const what = targetTable === "app_modules" ? `módulo ${slice[0]?.[1]?.id || ""}`.trim() : targetTable;
+          const res = await postJsonCompressed(
+            (url, opts) => fetchWithTimeout(url, opts),
+            `${cfg.apiUrl}/api/sync`,
             headers,
-            body: JSON.stringify({
-              tableUpserts: byTableUpserts,
-              tableDeletes: byTableDeletes,
-            }),
-          });
+            JSON.stringify({ tableUpserts: byTableUpserts, tableDeletes: byTableDeletes }),
+            { what },
+          );
           if (!res.ok) {
             const errText = await res.text().catch(() => `HTTP ${res.status}`);
             throw new Error(errText);
