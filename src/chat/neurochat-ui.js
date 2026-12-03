@@ -2939,7 +2939,8 @@ function wireSettingsModal(root) {
     const originalText = btn.textContent;
     btn.textContent = "Sincronizando...";
     btn.disabled = true;
-    const status = await schedulePush({ immediate: true });
+    // A mano: sube todo ya, sin esperar el turno de los módulos ni la pausa por fallos
+    const status = await pushNeurochatNow();
     uiState.settingsMsg = status?.ok
       ? { type: "success", text: status.counts && (status.counts.neurons || status.counts.memories || status.counts.days || status.counts.chat || status.counts.appState)
           ? `✓ Subido: ${status.counts.neurons} neuronas, ${status.counts.memories} memorias, ${status.counts.days} días y ${status.counts.chat} mensajes${status.pending ? ` · quedan ${status.pending}` : ""}.`

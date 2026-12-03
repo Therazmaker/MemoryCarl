@@ -70,4 +70,9 @@ test("el ciclo de subida usa el ritmo y lo manual se lo salta", async () => {
   assert.ok(flush.includes("entries = paced(entries);"));
   assert.ok(flush.includes("noteFailure(pacing, targetTable);"));
   assert.ok(flush.includes("noteModuleSent(pacing, it.id)"));
+  // Los botones de NeuroChat ("Sincronizar ahora" y los que pasan true) se saltan el ritmo
+  const ui = readFileSync(new URL("../src/chat/neurochat-ui.js", import.meta.url), "utf8");
+  const btn = ui.slice(ui.indexOf('querySelector("#btnSyncSupabase")'), ui.indexOf('querySelector("#btnSyncSupabase")') + 500);
+  assert.ok(btn.includes("await pushNeurochatNow()"));
+  assert.ok(ui.includes("(isManual ? pushNeurochatNow() : schedulePush())"));
 });
