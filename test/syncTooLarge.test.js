@@ -38,3 +38,10 @@ test("la cola parte el lote o aparta el elemento gigante en vez de atascarse", (
   assert.ok(warn.indexOf("scheduleSync({ immediate: true, urgent })") < warn.indexOf("return saveSyncStatusObj"));
   assert.ok(warn.indexOf("paced(Object.entries(loadOfflineQueue().items || {}))") < warn.indexOf("return saveSyncStatusObj"));
 });
+
+test("el tamaño se mide en bytes UTF-8, no en caracteres", async () => {
+  const { utf8Bytes } = await import("../src/services/syncTransfer.js");
+  assert.equal(utf8Bytes("abc"), 3);
+  assert.equal(utf8Bytes("ñ"), 2);
+  assert.equal(utf8Bytes("😀"), 4);
+});
