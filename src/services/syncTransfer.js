@@ -74,8 +74,15 @@ export const fmtBytes = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` 
  * POST de JSON, comprimido si conviene. fetchFn(url, opts) → Response.
  * @returns {Promise<Response>}
  */
+/** Bytes reales en UTF-8 (tildes y emojis ocupan más de 1), que es lo que mide Vercel */
+export function utf8Bytes(str) {
+  const s = String(str ?? "");
+  try { if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(s).length; } catch (_e) {}
+  try { return unescape(encodeURIComponent(s)).length; } catch (_e) { return s.length * 3; }
+}
+
 export async function postJsonCompressed(fetchFn, url, headers, bodyStr, { what = "", now = Date.now() } = {}) {
-  const raw = bodyStr.length;
+  const raw = utf8Bytes(bodyStr);
   if (raw >= MIN_BYTES && gzipAvailable() && !gzipOff(now)) {
     let gz = null;
     try { gz = await gzipString(bodyStr); } catch (_e) { gz = null; }
