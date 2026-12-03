@@ -161,3 +161,16 @@ test("normaliza tipos de entrada y de entidad", () => {
   assert.equal(log.normalizeEntityType("project"), "proyecto");
   assert.equal(log.normalizeEntityType("trabajo"), "empresa");
 });
+
+test("editar una entrada: corregir el nombre, la interpretación y el tipo", () => {
+  localStorage.clear();
+  upsertPerson({ name: "Fergis Marrero", source: "user" });
+  const e = log.addLogEntry({ entity: { name: "Fergis Marrero" }, date: "2026-12-03", what: "Fermis envió un audio", meaning: "Fernanda está construyendo un argumento", kind: "conflicto", source: "carl" }, { today: TODAY });
+  const u = log.updateLogEntry(e.id, { what: "Fergis envió un audio", meaning: "", kind: "vigilar", date: "2026-12-02" });
+  assert.equal(u.what, "Fergis envió un audio");
+  assert.equal(u.meaning, undefined);
+  assert.equal(u.kind, "vigilar");
+  assert.equal(u.status, "open");
+  assert.equal(u.date, "2026-12-02");
+  assert.equal(u.source, "user");
+});
