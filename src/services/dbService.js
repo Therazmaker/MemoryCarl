@@ -61,7 +61,9 @@ export const SUPABASE_URL_KEY = "memorycarl_supabase_url";
 export const SUPABASE_ANON_KEY = "memorycarl_supabase_anon_key";
 export const INITIAL_BACKFILL_DONE_KEY = "memorycarl_dbservice_backfill_v4";
 
-const DEFAULT_API_ORIGIN = "https://memory-carl.vercel.app";
+const DEFAULT_API_ORIGIN = "https://memorycarl.vercel.app";
+// Servidor anterior (pausado en diciembre de 2026): si quedó guardado en ajustes, se cambia solo
+const OLD_API_ORIGIN_RE = /^https?:\/\/memory-carl\.vercel\.app\/?$/i;
 const DEBOUNCE_MS = 1200;
 const REQUEST_TIMEOUT_MS = 25000;
 const BATCH_SIZE = 40; // Micro-tandas de 40 elementos para cero picos de RAM
@@ -71,6 +73,9 @@ try {
   if (typeof localStorage !== "undefined") {
     localStorage.removeItem("memorycarl_offline_queue");
     localStorage.removeItem("memorycarl_sync_hashes_v3");
+    for (const k of ["memorycarl_api_url", "memorycarl_script_url"]) {
+      if (OLD_API_ORIGIN_RE.test((localStorage.getItem(k) || "").trim())) localStorage.setItem(k, DEFAULT_API_ORIGIN);
+    }
   }
 } catch (_e) {}
 
