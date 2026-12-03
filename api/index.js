@@ -21,10 +21,12 @@ const { getAllMemories } = require("./src/memory/memoryStore.js");
 const { processChat } = require("./src/chat/neurochat.js");
 const { mountWidgetRoutes } = require("./src/widget/widgetInbox.js");
 
-const supabaseUrl =
+const { normalizeSupabaseUrl } = require("./src/services/supabaseUrl.js");
+const supabaseUrl = normalizeSupabaseUrl(
   process.env.NEXT_PUBLIC_SUPABASE_URL ||
   process.env.SUPABASE_URL ||
-  "";
+  ""
+);
 
 const supabaseAnonKey =
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
