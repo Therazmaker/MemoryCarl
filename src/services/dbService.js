@@ -26,6 +26,7 @@ import { getAllMemories } from "../memory/memoryStore.js";
 import { getAllDays, mergeDaysFromCloud } from "../day/dayStore.js";
 import { loadLifeFacts, LIFE_FACTS_KEY } from "../chat/lifeFacts.js";
 import { loadPeople, mergePeople, PEOPLE_KEY } from "../chat/peopleDirectory.js";
+import { loadLog, mergeLog, ENTITY_LOG_KEY } from "../chat/entityLog.js";
 import { loadCorrections, mergeCorrections, CORRECTIONS_KEY } from "../chat/corrections.js";
 import { loadOpenThreads, OPEN_THREADS_KEY } from "../chat/openThreads.js";
 import { loadTombstones, saveTombstones, mergeTombstones } from "../neuro/neuronTombstones.js";
@@ -727,7 +728,7 @@ function getAppModulesList() {
         financeMissionPayments: st.financeMissionPayments,
       },
     },
-    { id: "neurochat_now", payload: { lifeFacts: loadLifeFacts(), openThreads: loadOpenThreads(), people: loadPeople(), corrections: loadCorrections(), chatClearedAt: chatClearedAt() } },
+    { id: "neurochat_now", payload: { lifeFacts: loadLifeFacts(), openThreads: loadOpenThreads(), people: loadPeople(), entityLog: loadLog(), corrections: loadCorrections(), chatClearedAt: chatClearedAt() } },
     // Neuronas borradas/fusionadas (reparación del grafo): solo si este dispositivo tiene registro
     { id: "neuron_tombstones", payload: loadTombstones() || undefined },
   ];
@@ -1773,6 +1774,13 @@ export async function pullFromSupabase({ isManual = false } = {}) {
             const r = mergePeople(readLocalArray(PEOPLE_KEY), p.people);
             if (r.changed) {
               localStorage.setItem(PEOPLE_KEY, JSON.stringify(r.list));
+              changed = true;
+            }
+          }
+          if (Array.isArray(p.entityLog) && p.entityLog.length) {
+            const r = mergeLog(readLocalArray(ENTITY_LOG_KEY), p.entityLog);
+            if (r.changed) {
+              localStorage.setItem(ENTITY_LOG_KEY, JSON.stringify(r.list));
               changed = true;
             }
           }

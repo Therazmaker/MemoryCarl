@@ -11,7 +11,7 @@
 import { markSolvePlanSaved } from "./neurochat.js";
 import { INTENSITIES, STEPS, loadSolve, startSolve, stopSolve, setIntensity, declineOffer, planToTask } from "./solveMode.js";
 import { createTask as mtCreateTask, createStep as mtCreateStep } from "../todo/magicTodoEngine.js";
-import { sendMessage, forcePremiumGenerationForMessage, undoMessageLifeChanges, getFullChatHistory, getChatHistory, clearChatHistory, getNeurons, submitNeuronFeedback, submitNeuronRemoval, saveMemoryFromMessage, getMemories, getMemoryContextByNeuron } from "./neurochat.js";
+import { sendMessage, forcePremiumGenerationForMessage, undoMessageLifeChanges, undoMessageLogSave, getFullChatHistory, getChatHistory, clearChatHistory, getNeurons, submitNeuronFeedback, submitNeuronRemoval, saveMemoryFromMessage, getMemories, getMemoryContextByNeuron } from "./neurochat.js";
 import { processDislikeExplanation } from "../neuro/feedback.js";
 import { NeuroProbeUI } from "./neuroprobe-ui.js";
 import { NEUROPROBE_ENABLED } from "./neuroprobe.js";
@@ -72,6 +72,8 @@ import { schedulePush, pullNeurochat, getSyncStatus, getApiConfig as getSyncApiC
 import { pendingCount } from "../services/syncOutbox.js";
 import { todayLocalStr } from "./lifeDates.js";
 import { loadPeople, upsertPerson, deletePerson } from "./peopleDirectory.js";
+import { loadLog } from "./entityLog.js";
+import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, logUiState, personLogKey, ENTITY_LOG_CSS } from "./entityLog-ui.js";
 import { loadCorrections, addCorrection, deleteCorrection } from "./corrections.js";
 import { startDayOneImport } from "./dayoneImport-ui.js";
 import { getSemanticStatus, ensureSemanticIndex, getMemorySemanticStatus, ensureMemorySemanticIndex, searchableDocs } from "../neuro/semanticQuery.js";
@@ -340,7 +342,16 @@ function renderMessage(msg, isLastAssistant = false) {
       <button class="ncRfBtn ncRfBtn--wrong" data-wrong-msg="${esc(msg.messageId)}" title="Carl dijo algo que no es cierto">🚫 No es así</button>
     </div>` : "";
   const savedNote = !isUser && msg.memorySaved?.length
-    ? `<div class="ncSavedNote">${msg.memorySaved.map((m) => m.kind === "person" ? `👥 Anoté a ${esc(m.text)}` : `✍️ Corrección guardada: ${esc(m.text)}`).join(" · ")}</div>`
+    ? `<div class="ncSavedNote">${msg.memorySaved.map((m) => {
+        if (m.kind === "person") return `👥 Anoté a ${esc(m.text)}`;
+        if (m.kind === "log" || m.kind === "logClosed") {
+          const label = m.kind === "log" ? `${m.icon || "📌"} Anoté en la línea de ${esc(m.text)}` : `✓ Cerré: ${esc(m.text)}`;
+          return m.undone
+            ? `<s>${label}</s> (deshecho)`
+            : `${label} <button class="ncLinkBtn ncSavedUndo" data-undo-log="${esc(msg.messageId || "")}" data-log-id="${esc(m.id)}">Deshacer</button>`;
+        }
+        return `✍️ Corrección guardada: ${esc(m.text)}`;
+      }).join("<br>")}</div>`
     : "";
 
   const memoryRecall = !isUser ? renderCarlSearchCard(msg) + renderMemoryRecallCard(msg) : "";
@@ -1426,7 +1437,10 @@ function renderNowNotice() {
 }
 
 // ---- Personas (directorio fijo) y correcciones ----
-function renderPersonRow(p) {
+// Memorias para sugerir entradas de la línea de tiempo (solo si se está buscando)
+const logOpenMemories = () => (logUiState.suggestKey ? getMemories() : []);
+
+function renderPersonRow(p, _i, _arr, logList = loadLog()) {
   if (nowState.personEditId === p.id) {
     return `
       <div class="ncPerson ncPerson--editing" data-person-card="${esc(p.id)}">
@@ -1440,13 +1454,19 @@ function renderPersonRow(p) {
         </div>
       </div>`;
   }
+  const logKey = personLogKey(p.id);
+  const logOpen = logUiState.openKey === logKey;
   return `
-    <div class="ncPerson">
-      <div class="ncPersonBody">
-        <div class="ncPersonName">${esc(p.name)}${p.aliases?.length ? ` <span class="ncPersonAlias">(${esc(p.aliases.join(", "))})</span>` : ""}</div>
-        <div class="ncPersonRel">${p.relation ? esc(p.relation) : `<em>sin decir quién es</em>`}${p.source === "user" ? "" : ` · <span class="ncPersonSrc">${p.source === "carl" ? "lo anotó Carl" : "de tus neuronas"}</span>`}</div>
+    <div class="ncPerson ${logOpen ? "ncPerson--expanded" : ""}">
+      <div class="ncPersonTop">
+        <div class="ncPersonBody">
+          <div class="ncPersonName">${esc(p.name)}${p.aliases?.length ? ` <span class="ncPersonAlias">(${esc(p.aliases.join(", "))})</span>` : ""}</div>
+          <div class="ncPersonRel">${p.relation ? esc(p.relation) : `<em>sin decir quién es</em>`}${p.source === "user" ? "" : ` · <span class="ncPersonSrc">${p.source === "carl" ? "lo anotó Carl" : "de tus neuronas"}</span>`}</div>
+        </div>
+        ${renderLogButton(logKey, logList)}
+        <button class="ncGhostBtn" data-now="person-edit" data-id="${esc(p.id)}">Editar</button>
       </div>
-      <button class="ncGhostBtn" data-now="person-edit" data-id="${esc(p.id)}">Editar</button>
+      ${logOpen ? renderEntityTimeline(logKey, { list: logList, memories: logOpenMemories() }) : ""}
     </div>`;
 }
 
@@ -1468,9 +1488,9 @@ function renderPeopleSection() {
         <h3>👥 Personas${people.length ? ` <span class="ncNowCount">${people.length}</span>` : ""}</h3>
         <button class="ncGhostBtn" data-now="person-add-toggle">+ Persona</button>
       </div>
-      <div class="ncNowHint">Carl usa estos nombres tal cual en cada respuesta. Si alguien no está aquí, para Carl es otra persona y te pregunta quién es.</div>
+      <div class="ncNowHint">Carl usa estos nombres tal cual en cada respuesta. Si alguien no está aquí, para Carl es otra persona y te pregunta quién es. Con 📜 ves la línea de tiempo de cada persona: lo que ha pasado y lo que hay que vigilar.</div>
       ${composer}
-      ${people.length ? `<div class="ncPeopleList">${people.map(renderPersonRow).join("")}</div>` : `<div class="ncNowEmpty">Todavía nadie. Añade a las personas importantes o cuéntale a Carl quién es quién.</div>`}
+      ${people.length ? `<div class="ncPeopleList">${(() => { const logList = loadLog(); return people.map((p) => renderPersonRow(p, 0, null, logList)).join(""); })()}</div>` : `<div class="ncNowEmpty">Todavía nadie. Añade a las personas importantes o cuéntale a Carl quién es quién.</div>`}
     </section>`;
 }
 
@@ -1592,6 +1612,7 @@ export function renderNowTab() {
       </section>
 
       ${renderPeopleSection()}
+      ${renderOtherTimelinesSection({ memories: logOpenMemories() })}
       ${renderCorrectionsSection()}
 
       ${timelineAreas.length ? `
@@ -1609,6 +1630,11 @@ function wireNowTabEvents(root) {
   const field = (card, name) => card?.querySelector(`[data-now-field="${name}"]`)?.value?.trim() || "";
 
   wrap.addEventListener("click", (e) => {
+    const logBtn = e.target.closest("[data-log]");
+    if (logBtn) {
+      if (handleLogClick(logBtn, { memories: () => getMemories() })) fullRerender();
+      return;
+    }
     const btn = e.target.closest("[data-now]");
     if (!btn) return;
     const id = btn.dataset.id;
@@ -2118,6 +2144,12 @@ function wireMessageEvents(root) {
     btn.addEventListener("click", () => {
       uiState.activeTab = "now";
       fullRerender();
+    });
+  });
+  root.querySelectorAll("[data-undo-log]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      undoMessageLogSave(btn.getAttribute("data-undo-log"), btn.getAttribute("data-log-id"));
+      rerenderMessages(root);
     });
   });
   root.querySelectorAll("[data-undo-life]").forEach((btn) => {
@@ -3605,6 +3637,7 @@ function ncCss() {
   .ncPersonRel { font-size: 12px; opacity: .75; margin-top: 2px; word-break: break-word; }
   .ncPersonSrc { opacity: .7; font-style: italic; }
   .ncLinkBtn { background: none; border: none; color: #a78bfa; padding: 0; font: inherit; text-decoration: underline; cursor: pointer; }
+${ENTITY_LOG_CSS}
   .ncSavedNote { font-size: 11px; opacity: .8; margin-top: 6px; padding: 6px 10px; border-radius: 8px; background: rgba(167,139,250,.12); color: #c4b5fd; }
   .ncRfBtn--wrong { margin-left: auto; }
   .ncDue { font-weight: 700; }

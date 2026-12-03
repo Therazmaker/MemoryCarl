@@ -88,6 +88,7 @@ import { buildOpenThreadsPromptBlock } from "../chat/openThreads.js";
 import { buildRecentDaysPromptBlock, buildRecentJournalBlock, buildRecentFinanceBlock } from "../chat/recentContext.js";
 import { GROUNDING_RULES, buildHistoryMessages } from "../chat/grounding.js";
 import { buildPeopleBlock } from "../chat/peopleDirectory.js";
+import { buildEntityLogBlock } from "../chat/entityLog.js";
 import { buildCorrectionsBlock } from "../chat/corrections.js";
 
 // ---- System prompt para NeuroChat ----
@@ -188,6 +189,8 @@ function buildMessages({ userInput, context = [], history = [], insights = [], t
 
   // Quién es quién (siempre) y lo que el usuario ya corrigió
   systemContent += buildPeopleBlock(userInput);
+  // Línea de tiempo de quien nombra (qué ha pasado con esa persona o cosa, y lo que sigue abierto)
+  systemContent += buildEntityLogBlock(userInput);
   systemContent += buildCorrectionsBlock();
 
   // CAPA 1: SITUACIÓN ACTUAL (Hechos Vigentes)

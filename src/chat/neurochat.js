@@ -18,6 +18,7 @@ import { undoLifeChanges } from "./lifeChanges.js";
 import { recordAstroActivation } from "./astroLinks.js";
 import { cloudChatToLocal } from "../services/cloudRestore.js";
 import { noteStep } from "./solveMode.js";
+import { undoEntityLogSaves } from "./entityLog.js";
 
 const HISTORY_KEY = "memorycarl_neurochat_history";
 const DB_NAME = "memorycarl_chat";
@@ -484,6 +485,20 @@ export function undoMessageLifeChanges(messageId) {
   if (!msg || !msg.lifeChanges?.length || msg.lifeChangesUndone) return false;
   undoLifeChanges(msg.lifeChanges);
   msg.lifeChangesUndone = true;
+  saveHistory(getHistory());
+  void saveMessageToIdb(msg);
+  markChanged("chat", [chatKey(msg)]);
+  triggerNeuroChatPush();
+  return true;
+}
+
+/** Deshace una entrada de la línea de tiempo que Carl anotó (o cerró) en un mensaje. */
+export function undoMessageLogSave(messageId, logId) {
+  const msg = getHistory().find((m) => m.role === "assistant" && m.messageId === messageId);
+  const saved = msg?.memorySaved?.find((s) => (s.kind === "log" || s.kind === "logClosed") && s.id === logId && !s.undone);
+  if (!saved) return false;
+  undoEntityLogSaves([saved]);
+  saved.undone = true;
   saveHistory(getHistory());
   void saveMessageToIdb(msg);
   markChanged("chat", [chatKey(msg)]);
