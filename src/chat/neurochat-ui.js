@@ -70,7 +70,7 @@ import {
   reopenThread,
 } from "./openThreads.js";
 import { reconcileThreadsWithFacts, undoLifeChanges, describeLifeChange } from "./lifeChanges.js";
-import { schedulePush, pullNeurochat, getSyncStatus, getApiConfig as getSyncApiConfig, queueFullBackfill } from "../services/neurochatSync.js";
+import { schedulePush, pushNeurochatNow, pullNeurochat, getSyncStatus, getApiConfig as getSyncApiConfig, queueFullBackfill } from "../services/neurochatSync.js";
 import { pendingCount } from "../services/syncOutbox.js";
 import { todayLocalStr } from "./lifeDates.js";
 import { loadPeople, upsertPerson, deletePerson } from "./peopleDirectory.js";
@@ -3180,7 +3180,7 @@ export function initNeuroChat() {
     .catch((err) => console.warn("[NeuroChat] No se pudieron reparar los días:", err));
 
   // Sincronización con Supabase (ver services/neurochatSync.js)
-  window.neurochatPushToSupabase = (isManual = false) => (isManual ? schedulePush({ immediate: true }) : schedulePush());
+  window.neurochatPushToSupabase = (isManual = false) => (isManual ? pushNeurochatNow() : schedulePush());
   window.neurochatPullFromSupabase = async () => {
     const result = await pullNeurochat({ hasLocalChat: async () => (await getFullChatHistory()).length > 0 });
     if (result.changed) rerenderIfMounted();
@@ -3198,9 +3198,9 @@ export function initNeuroChat() {
   if (typeof window !== "undefined" && !window.__neurochatSyncEventsAttached) {
     window.__neurochatSyncEventsAttached = true;
     // Subir al salir o pasar a segundo plano
-    window.addEventListener("beforeunload", () => schedulePush({ immediate: true }));
+    window.addEventListener("beforeunload", () => schedulePush({ immediate: true, urgent: true }));
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden") schedulePush({ immediate: true });
+      if (document.visibilityState === "hidden") schedulePush({ immediate: true, urgent: true });
     });
     // Refrescar el estado de sincronización visible
     window.addEventListener("neurochat-sync-status", () => {
