@@ -74,7 +74,8 @@ import { schedulePush, pushNeurochatNow, pullNeurochat, getSyncStatus, getApiCon
 import { pendingCount } from "../services/syncOutbox.js";
 import { todayLocalStr } from "./lifeDates.js";
 import { loadPeople, upsertPerson, deletePerson } from "./peopleDirectory.js";
-import { loadLog, syncPersonNameInLog } from "./entityLog.js";
+import { loadLog, syncPersonNameInLog, personEntries } from "./entityLog.js";
+import { peopleUiState, filterAndSortPeople, renderPersonMeta, renderPeopleToolbar, renderPersonFormExtras, handlePeopleClick, collectPersonExtras, renderUpcomingDatesCard, PEOPLE_UI_CSS } from "./people-ui.js";
 import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, handleLogChange, logUiState, personLogKey, ENTITY_LOG_CSS, openQuickLogModal, renderRadarView, renderGlobalTimelineView, renderGlobalTimelineList, radarCounts } from "./entityLog-ui.js";
 import { dayDocsAsMemories } from "./carlTools.js";
 import { loadCorrections, addCorrection, deleteCorrection, updateCorrection } from "./corrections.js";
@@ -1300,6 +1301,11 @@ export function setNowSubTabForTest(k) {
   if (NOW_SUBTABS.some(([key]) => key === k)) nowState.subTab = k;
 }
 
+/** Solo para tests: abrir el formulario de edición de una persona. */
+export function setPersonEditForTest(id) {
+  nowState.personEditId = id || null;
+}
+
 /** Barra de sub-vistas de Ahora (4 partes iguales; cabe en un teléfono). */
 function renderNowSubTabs({ peopleCount = 0, radar = { open: 0, due: 0 } } = {}) {
   return `
@@ -1525,14 +1531,17 @@ const allLogSources = () => [
 ];
 const logOpenSources = () => (logUiState.suggestKey ? allLogSources() : []);
 
-function renderPersonRow(p, _i, _arr, logList = loadLog()) {
+function renderPersonRow(p, _i, _arr, logList = loadLog(), ctx = {}) {
   if (nowState.personEditId === p.id) {
+    const allPeople = ctx.people || loadPeople();
     return `
       <div class="ncPerson ncPerson--editing" data-person-card="${esc(p.id)}">
+        <div class="ncPplLabel">Editar a ${esc(p.name)}</div>
         <input class="ncSettingsInput" data-person-field="name" value="${esc(p.name)}" maxlength="60" placeholder="Nombre" />
         <textarea class="ncSettingsInput" data-person-field="relation" rows="3" maxlength="300" placeholder="Quién es para ti (ej: mi hermano, mi pareja)">${esc(p.relation || "")}</textarea>
         <input class="ncSettingsInput" data-person-field="aliases" value="${esc((p.aliases || []).join(", "))}" maxlength="200" placeholder="Apodos, separados por coma (opcional)" />
         <textarea class="ncSettingsInput" data-person-field="note" rows="3" maxlength="400" placeholder="Nota para Carl (opcional): algo que siempre debe tener en cuenta de esta persona">${esc(p.note || "")}</textarea>
+        ${renderPersonFormExtras(p, allPeople)}
         <div class="ncNowRow">
           <button class="ncActionBtn ncActionBtnPrimary" data-now="person-save" data-id="${esc(p.id)}">Guardar</button>
           <button class="ncActionBtn" data-now="person-cancel">Cancelar</button>
@@ -1549,6 +1558,7 @@ function renderPersonRow(p, _i, _arr, logList = loadLog()) {
           <div class="ncPersonName">${esc(p.name)}${p.aliases?.length ? ` <span class="ncPersonAlias">(${esc(p.aliases.join(", "))})</span>` : ""}</div>
           <div class="ncPersonRel">${p.relation ? esc(p.relation) : `<em>sin decir quién es</em>`}${p.source === "user" ? "" : ` · <span class="ncPersonSrc">${p.source === "carl" ? "lo anotó Carl" : "de tus neuronas"}</span>`}</div>
           ${p.note ? `<div class="ncPersonRel ncPersonNote">📝 ${esc(p.note)}</div>` : ""}
+          ${renderPersonMeta(p, { byId: ctx.byId || new Map(), debts: ctx.debts || null })}
         </div>
         ${renderLogButton(logKey, logList)}
         <button class="ncGhostBtn" data-now="person-edit" data-id="${esc(p.id)}">Editar</button>
@@ -1557,18 +1567,32 @@ function renderPersonRow(p, _i, _arr, logList = loadLog()) {
     </div>`;
 }
 
+function renderPeopleListHtml(people, logList) {
+  const { list, debts } = filterAndSortPeople(people, logList);
+  const ctx = { people, byId: new Map(people.map((p) => [p.id, p])), debts };
+  if (!list.length) return `<div class="ncNowEmpty">Nadie coincide con la búsqueda o el filtro.</div>`;
+  // Si se está editando a alguien que el filtro esconde, igual se muestra
+  const editing = nowState.personEditId && !list.some((p) => p.id === nowState.personEditId)
+    ? people.filter((p) => p.id === nowState.personEditId) : [];
+  return [...editing, ...list].map((p) => renderPersonRow(p, 0, null, logList, ctx)).join("");
+}
+
 function renderPeopleSection() {
-  const people = loadPeople().filter((p) => !p.deleted).sort((a, b) => a.name.localeCompare(b.name));
+  const people = loadPeople().filter((p) => !p.deleted);
+  const logList = loadLog();
   const composer = nowState.personAddOpen ? `
     <div class="ncNowComposer" data-person-card="new">
       <input class="ncSettingsInput" data-person-field="name" maxlength="60" placeholder="Nombre (tal como le dices)" />
       <textarea class="ncSettingsInput" data-person-field="relation" rows="2" maxlength="300" placeholder="Quién es para ti (ej: mi hermano, amiga del trabajo)"></textarea>
       <input class="ncSettingsInput" data-person-field="aliases" maxlength="200" placeholder="Apodos, separados por coma (opcional)" />
+      <textarea class="ncSettingsInput" data-person-field="note" rows="2" maxlength="400" placeholder="Nota para Carl (opcional)"></textarea>
+      ${renderPersonFormExtras({}, people, { full: false })}
       <div class="ncNowRow">
         <button class="ncActionBtn ncActionBtnPrimary" data-now="person-save" data-id="">Añadir</button>
         <button class="ncActionBtn" data-now="person-add-toggle">Cancelar</button>
       </div>
     </div>` : "";
+  const { circlesPresent } = filterAndSortPeople(people, logList);
   return `
     <section class="ncNowSection">
       <div class="ncNowSectionHead">
@@ -1577,7 +1601,8 @@ function renderPeopleSection() {
       </div>
       <div class="ncNowHint">Carl usa estos nombres tal cual en cada respuesta. Si alguien no está aquí, para Carl es otra persona y te pregunta quién es. Con 📜 ves la línea de tiempo de cada persona: lo que ha pasado y lo que hay que vigilar.</div>
       ${composer}
-      ${people.length ? `<div class="ncPeopleList">${(() => { const logList = loadLog(); return people.map((p) => renderPersonRow(p, 0, null, logList)).join(""); })()}</div>` : `<div class="ncNowEmpty">Todavía nadie. Añade a las personas importantes o cuéntale a Carl quién es quién.</div>`}
+      ${renderPeopleToolbar({ circlesPresent, total: people.length })}
+      ${people.length ? `<div class="ncPeopleList">${renderPeopleListHtml(people, logList)}</div>` : `<div class="ncNowEmpty">Todavía nadie. Añade a las personas importantes o cuéntale a Carl quién es quién.</div>`}
     </section>`;
 }
 
@@ -1719,6 +1744,7 @@ export function renderNowTab() {
       <button class="ncNowRadarShortcut" data-now="subtab" data-id="radar">
         <span>👀 <b>${radar.due} pendiente${radar.due === 1 ? "" : "s"}</b> por revisar</span><span class="ncNowRadarGo">Ver Radar →</span>
       </button>` : ""}
+      ${renderUpcomingDatesCard(loadPeople(), todayLocalStr())}
       ${pendingHtml}
 
       <section class="ncNowSection">
@@ -1758,7 +1784,26 @@ function wireNowTabEvents(root) {
   const wrap = root.querySelector(".ncNowWrap");
   if (!wrap) return;
   // Cambiar el tipo en un formulario de bitácora muestra u oculta dirección y "revisar el…"
-  wrap.addEventListener("change", (e) => { handleLogChange(e.target); });
+  wrap.addEventListener("change", (e) => {
+    if (e.target.matches?.("[data-ppl-sort]")) {
+      peopleUiState.sort = e.target.value;
+      const box = wrap.querySelector(".ncPeopleList");
+      if (box) box.innerHTML = renderPeopleListHtml(loadPeople().filter((p) => !p.deleted), loadLog());
+      return;
+    }
+    handleLogChange(e.target);
+  });
+  // Personas: buscar re-pinta solo la lista
+  let pplTimer = null;
+  wrap.querySelector("#ncPplSearch")?.addEventListener("input", (e) => {
+    clearTimeout(pplTimer);
+    const val = e.target.value;
+    pplTimer = setTimeout(() => {
+      peopleUiState.query = val;
+      const box = wrap.querySelector(".ncPeopleList");
+      if (box) box.innerHTML = renderPeopleListHtml(loadPeople().filter((p) => !p.deleted), loadLog());
+    }, 200);
+  });
   // Cronología: buscar re-pinta solo la lista (no se pierde el foco del buscador)
   let tlTimer = null;
   wrap.querySelector("#ncTlSearch")?.addEventListener("input", (e) => {
@@ -1786,6 +1831,13 @@ function wireNowTabEvents(root) {
         return;
       }
       if (changed) fullRerender();
+      return;
+    }
+    const pplBtn = e.target.closest("[data-ppl]");
+    if (pplBtn) {
+      e.preventDefault();
+      const r = handlePeopleClick(pplBtn, { people: loadPeople() });
+      if (r === "rerender") fullRerender();
       return;
     }
     const btn = e.target.closest("[data-now]");
@@ -1948,18 +2000,20 @@ function wireNowTabEvents(root) {
         const pf = (name) => pcard?.querySelector(`[data-person-field="${name}"]`)?.value?.trim() || "";
         const name = pf("name");
         if (!name) return;
-        const saved = upsertPerson({ id: id || undefined, name, relation: pf("relation"), aliases: pf("aliases").split(",").map((a) => a.trim()).filter(Boolean), ...(pcard?.querySelector('[data-person-field="note"]') ? { note: pf("note") } : {}), source: "user" });
+        const saved = upsertPerson({ id: id || undefined, name, relation: pf("relation"), aliases: pf("aliases").split(",").map((a) => a.trim()).filter(Boolean), ...(pcard?.querySelector('[data-person-field="note"]') ? { note: pf("note") } : {}), ...collectPersonExtras(pcard), source: "user" });
         // Si se renombró, su línea de tiempo toma el nombre nuevo
         if (id && saved?.id === id) syncPersonNameInLog(id, saved.name);
         nowState.personEditId = null;
         nowState.personAddOpen = false;
         break;
       }
-      case "person-delete":
-        if (!confirm("¿Quitar a esta persona del directorio?")) return;
+      case "person-delete": {
+        const n = personEntries(id).length;
+        if (!confirm(n ? `Tiene ${n} entrada${n === 1 ? "" : "s"} en su línea de tiempo. ¿Quitarla del directorio?` : "¿Quitar a esta persona del directorio?")) return;
         deletePerson(id);
         nowState.personEditId = null;
         break;
+      }
       case "correction-delete":
         deleteCorrection(id);
         break;
@@ -3887,6 +3941,7 @@ function ncCss() {
   .ncStage--editing textarea, .ncPerson--editing textarea { resize: vertical; font: inherit; }
   .ncLinkBtn { background: none; border: none; color: #a78bfa; padding: 0; font: inherit; text-decoration: underline; cursor: pointer; }
 ${ENTITY_LOG_CSS}
+${PEOPLE_UI_CSS}
   .ncNowPills { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 3px; border-radius: 14px; background: rgba(11,15,25,.92); border: 1px solid rgba(255,255,255,.08); backdrop-filter: blur(6px); }
   .ncNowPill { position: relative; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 2px 5px; border: none; border-radius: 11px; background: none; color: #cbd5e1; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; min-width: 0; white-space: nowrap; }
   .ncNowPill:hover { background: rgba(255,255,255,.05); }

@@ -15,6 +15,7 @@
 import { todayLocalStr, stampUpdatedAt } from "./lifeDates.js";
 import { markAppStateChanged } from "../services/syncOutbox.js";
 import { loadPeople, findPerson, upsertPerson, normName, namesOf, findUniqueRoleMentions } from "./peopleDirectory.js";
+import { personDebtLine } from "./personDebts.js";
 
 export const ENTITY_LOG_KEY = "memorycarl_entity_log_v1";
 
@@ -409,17 +410,30 @@ function entryLine(e, today) {
   return line;
 }
 
+/** Última fecha de bitácora por persona: { [personId]: "YYYY-MM-DD" }. */
+export function lastActivityByPerson(list = loadLog()) {
+  const out = {};
+  for (const e of list || []) {
+    if (!e || e.deleted || e.entityType !== "person" || !String(e.entityKey || "").startsWith("person:")) continue;
+    const id = e.entityKey.slice(7);
+    if (!out[id] || e.date > out[id]) out[id] = e.date;
+  }
+  return out;
+}
+
 /**
  * Bloque del prompt: la línea de tiempo de las personas o cosas que nombra este mensaje.
  * Lo abierto (a vigilar, promesas) va siempre; del resto, lo más reciente.
  */
 export function buildEntityLogBlock(userInput = "", opts = {}) {
   const list = (opts.list || loadLog()).filter((e) => !e.deleted);
-  if (!list.length) return "";
   const today = opts.today || todayLocalStr();
   const people = opts.people || loadPeople();
   const reception = opts.reception || null;
-  const keys = findLoggedMentions(userInput, {
+  const debtOpts = opts.debts || opts.loans ? { debts: opts.debts, loans: opts.loans } : {};
+  const debtFor = (person) => { try { return person ? personDebtLine(person, debtOpts) : ""; } catch (_) { return ""; } };
+  const personByKey = (k) => people.find((p) => !p.deleted && entityKeyOf("person", p.id) === k) || null;
+  const keys = !list.length ? [] : findLoggedMentions(userInput, {
     people,
     list,
     history: opts.history,
@@ -427,7 +441,14 @@ export function buildEntityLogBlock(userInput = "", opts = {}) {
     extraNames: reception?.names,
     extraText: reception?.references,
   }).slice(0, MAX_ENTITIES_IN_PROMPT);
-  if (!keys.length) return "";
+  // Personas nombradas sin bitácora pero con deuda: solo la línea de deuda
+  const debtOnly = [...new Set(mentionsIn(userInput, people, list))]
+    .filter((k) => k.startsWith("person:") && !keys.includes(k))
+    .map((k) => ({ person: personByKey(k) }))
+    .map((x) => ({ ...x, line: debtFor(x.person) }))
+    .filter((x) => x.line)
+    .slice(0, 3);
+  if (!keys.length && !debtOnly.length) return "";
   const sections = keys.map((k) => {
     const entries = entriesFor(k, list);
     const open = entries.filter(isOpenEntry);
@@ -436,12 +457,14 @@ export function buildEntityLogBlock(userInput = "", opts = {}) {
     const head = entries[0];
     const icon = ENTITY_TYPES[head.entityType]?.icon || "📦";
     // Para una persona, el nombre de hoy en el directorio (aunque la hayan renombrado)
-    const person = head.entityType === "person" ? people.find((p) => !p.deleted && entityKeyOf("person", p.id) === k) : null;
+    const person = head.entityType === "person" ? personByKey(k) : null;
     const name = person?.name || head.entityName;
     const hidden = entries.length - shown.length;
     const calib = buildCalibrationSummaryLine(calibrationStats(list, { entityKey: k }));
-    return `### ${icon} ${name}${hidden > 0 ? ` (${entries.length} entradas; se muestran ${shown.length})` : ""}\n${calib ? `${calib}\n` : ""}${shown.map((e) => entryLine(e, today)).join("\n")}`;
+    const debt = debtFor(person);
+    return `### ${icon} ${name}${hidden > 0 ? ` (${entries.length} entradas; se muestran ${shown.length})` : ""}\n${debt ? `${debt}\n` : ""}${calib ? `${calib}\n` : ""}${shown.map((e) => entryLine(e, today)).join("\n")}`;
   });
+  for (const x of debtOnly) sections.push(`### 👤 ${x.person.name}\n${x.line}`);
   if (Array.isArray(opts.usedKeys)) opts.usedKeys.push(...keys);
   return `\n\n## LÍNEA DE TIEMPO DE QUIEN NOMBRA (bitácora: lo que ha pasado, con fecha)
 Úsala para dar continuidad: si lo de ahora se conecta con algo de aquí, menciónalo con naturalidad y con su fecha ("en octubre me contaste que…"). Lo marcado como interpretación es lo que el usuario pensó o temió, no algo que pasó: no lo trates como hecho ni alimentes sospechas; ayúdale a ver si lo de ahora lo confirma o no. Si algo ABIERTO ya se cumplió o quedó claro que no, pregúntale y ciérralo con closeLogEntry.${sections.some((x) => x.includes("\nCalibración histórica — ")) ? `

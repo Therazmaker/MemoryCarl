@@ -17,8 +17,8 @@ import { buildOpenThreadsPromptBlock } from "../chat/openThreads.js";
 import { CARL_TOOLS, CARL_TOOLS_PROMPT, CARL_TOOL_LIMITS, runCarlToolAsync } from "../chat/carlTools.js";
 import { buildRecentDaysPromptBlock, buildRecentJournalBlock, buildRecentFinanceBlock } from "../chat/recentContext.js";
 import { GROUNDING_RULES, buildHistoryMessages } from "../chat/grounding.js";
-import { buildPeopleBlockParts } from "../chat/peopleDirectory.js";
-import { buildEntityLogBlock, buildOpenRadarBlock } from "../chat/entityLog.js";
+import { buildPeopleBlockParts, loadPeople } from "../chat/peopleDirectory.js";
+import { buildEntityLogBlock, buildOpenRadarBlock, lastActivityByPerson } from "../chat/entityLog.js";
 import { buildCorrectionsBlock } from "../chat/corrections.js";
 import { buildUserStatusBlock } from "../chat/userStatusBlock.js";
 import { buildIndexPromptBlock, buildReceptionPromptBlock } from "../chat/receptionist.js";
@@ -178,7 +178,12 @@ function buildClaudePayload({ userInput, context = [], history = [], insights = 
   fixedContent += `\n\n## HOY\nHoy es ${todayLongStr()}.`;
 
   // Quién es quién (siempre) y lo que el usuario ya corrigió (manda sobre todo lo demás)
-  const peopleParts = buildPeopleBlockParts(userInput);
+  // La actividad reciente solo decide el corte si hay más de 40 personas (así el bloque fijo cambia poco)
+  let peopleParts;
+  try {
+    const allPeople = loadPeople().filter((p) => !p.deleted);
+    peopleParts = buildPeopleBlockParts(userInput, allPeople.length > 40 ? { lastActivityByPersonId: lastActivityByPerson() } : {});
+  } catch (_) { peopleParts = buildPeopleBlockParts(userInput); }
   fixedContent += peopleParts.fixed;
   fixedContent += buildCorrectionsBlock();
 
