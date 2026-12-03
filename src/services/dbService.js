@@ -47,6 +47,7 @@ import {
   applyNeuronTombstones,
 } from "./cloudRestore.js";
 import { readPullMark, writePullMark, sinceForPull, restoreUrl, nextPullMark } from "./pullMark.js";
+import { readPacing, writePacing, splitQueue, noteModuleSent, noteFailure, noteSuccess, clearFailures } from "./syncPacing.js";
 
 // Usamos una nueva clave limpia v4 para descartar cualquier cola pesada v3 que causaba OOM
 export const OFFLINE_QUEUE_KEY = "memorycarl_offline_queue_v4";
@@ -1070,14 +1071,15 @@ async function directSupabaseSelect(cfg, table, query = "select=*") {
 let flushInFlight = null;
 let flushDebounceTimer = null;
 
-export function scheduleSync({ immediate = false } = {}) {
+// `urgent`: la app pasa a segundo plano o se cierra (los módulos pueden salir antes)
+export function scheduleSync({ immediate = false, urgent = false } = {}) {
   if (immediate) {
     if (flushDebounceTimer) {
       clearTimeout(flushDebounceTimer);
       flushDebounceTimer = null;
     }
     flushInFlight = (flushInFlight || Promise.resolve())
-      .then(() => flushOfflineQueue())
+      .then(() => flushOfflineQueue({ urgent }))
       .finally(() => {
         flushInFlight = null;
       });
@@ -1092,6 +1094,22 @@ export function scheduleSync({ immediate = false } = {}) {
   return null;
 }
 
+// Un solo temporizador para lo que quedó esperando (módulo subido hace poco o tabla en pausa)
+let pacingTimer = null;
+let pacingTimerAt = 0;
+function armPacingTimer(nextAt) {
+  if (!nextAt) return;
+  if (pacingTimer && pacingTimerAt <= nextAt) return;
+  if (pacingTimer) clearTimeout(pacingTimer);
+  pacingTimerAt = nextAt;
+  pacingTimer = setTimeout(() => {
+    pacingTimer = null;
+    pacingTimerAt = 0;
+    scheduleSync({ immediate: true });
+  }, Math.max(1000, nextAt - Date.now() + 250));
+}
+const pacingStorage = () => (typeof localStorage !== "undefined" ? localStorage : null);
+
 const TABLE_LABELS = {
   finance_ledger: "movimientos de Finanzas", finance_accounts: "cuentas", finance_debts: "deudas",
   neurons: "neuronas", memories: "memorias", days: "días", chat_history: "chat", app_modules: "módulos",
@@ -1103,7 +1121,7 @@ export function getLastSyncStatus() {
   try { return JSON.parse(localStorage.getItem(SYNC_STATUS_KEY) || "null"); } catch (_e) { return null; }
 }
 
-export async function flushOfflineQueue({ isManual = false, forceAll = false } = {}) {
+export async function flushOfflineQueue({ isManual = false, forceAll = false, urgent = false } = {}) {
   await captureLocalChangesToQueue({ forceAll });
 
   const q = loadOfflineQueue();
@@ -1157,6 +1175,17 @@ export async function flushOfflineQueue({ isManual = false, forceAll = false } =
       message: "",
     });
   }
+
+  // Ritmo: a mano o "subir todo" sale todo ya; si no, los módulos recién subidos y las tablas
+  // que fallaron hace poco esperan su turno (ver syncPacing.js)
+  const pacing = readPacing(pacingStorage());
+  const bypass = isManual || forceAll;
+  const paced = (list) => {
+    const r = splitQueue(list, pacing, { urgent, bypass });
+    armPacingTimer(r.nextAt);
+    return r.ready;
+  };
+  entries = paced(entries);
 
   const counts = { finance: 0, neurons: 0, memories: 0, days: 0, chat: 0, appState: false };
   const tableErrors = {};
@@ -1241,6 +1270,8 @@ export async function flushOfflineQueue({ isManual = false, forceAll = false } =
         // Sin internet o API key incorrecta: no tiene sentido seguir con otras tablas
         if (/No autorizado|HTTP 401|Failed to fetch|NetworkError|Load failed|aborted|timeout/i.test(msg)) throw tableErr;
         tableErrors[targetTable] = msg.slice(0, 300);
+        noteFailure(pacing, targetTable);
+        writePacing(pacingStorage(), pacing);
         entries = entries.filter(([, it]) => it.t !== targetTable);
         continue;
       }
@@ -1251,6 +1282,9 @@ export async function flushOfflineQueue({ isManual = false, forceAll = false } =
       counts.days += byTableUpserts.days?.length || 0;
       counts.chat += byTableUpserts.chat_history?.length || 0;
       counts.appState = counts.appState || Boolean(byTableUpserts.app_modules?.length);
+      noteSuccess(pacing, targetTable);
+      if (targetTable === "app_modules") for (const [, it] of slice) noteModuleSent(pacing, it.id);
+      writePacing(pacingStorage(), pacing);
 
       const currentQueue = loadOfflineQueue();
       for (const [key, seq] of Object.entries(batchSeqs)) {
@@ -1262,7 +1296,7 @@ export async function flushOfflineQueue({ isManual = false, forceAll = false } =
 
       totalSyncedSoFar += slice.length;
       // Las tablas que ya fallaron en esta vuelta no se reintentan hasta la próxima
-      entries = Object.entries(currentQueue.items || {}).filter(([, it]) => !tableErrors[it.t]);
+      entries = paced(Object.entries(currentQueue.items || {}).filter(([, it]) => !tableErrors[it.t]));
 
       if (entries.length > 0) {
         await new Promise((r) => setTimeout(r, 60));
@@ -1283,7 +1317,7 @@ export async function flushOfflineQueue({ isManual = false, forceAll = false } =
     if (entries.length > 0) {
       updateSyncBannerUI({ syncing: true, pendingOverride: entries.length });
       setTimeout(() => {
-        scheduleSync({ immediate: true });
+        scheduleSync({ immediate: true, urgent });
       }, 500);
       return saveSyncStatusObj({
         ok: true,
@@ -1302,12 +1336,16 @@ export async function flushOfflineQueue({ isManual = false, forceAll = false } =
       at: Date.now(),
       kind: "push",
       counts,
-      pending: 0,
+      // Lo que espera su turno (módulo subido hace poco) sigue en la cola
+      pending: getOfflineQueueCount(),
       fullData: true,
       message: "",
     });
   } catch (err) {
     console.warn("[dbService] Pausa en sincronización (el progreso ya subido se conservó):", err);
+    // Sin internet o clave mala: esperar antes de reintentar (no con cada guardado de la app)
+    noteFailure(pacing);
+    writePacing(pacingStorage(), pacing);
     if (/No autorizado/i.test(String(err?.message || ""))) {
       err = new Error("La API key de Ajustes no coincide con la API_SECRET_KEY de Vercel. Pega la correcta en \"Opcional: API_SECRET_KEY del servidor Vercel\".");
     }
@@ -2090,6 +2128,9 @@ export function initDbService() {
 
   window.addEventListener("online", () => {
     updateSyncBannerUI({ syncing: true });
+    // Volvió internet: se olvidan las pausas por fallos y se reintenta ya
+    const pacing = clearFailures(readPacing(pacingStorage()));
+    writePacing(pacingStorage(), pacing);
     scheduleSync({ immediate: true });
   });
 
@@ -2099,7 +2140,7 @@ export function initDbService() {
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden" && getOfflineQueueCount() > 0) {
-      scheduleSync({ immediate: true });
+      scheduleSync({ immediate: true, urgent: true });
     } else if (document.visibilityState === "visible" && navigator.onLine !== false) {
       if (getOfflineQueueCount() > 0) {
         scheduleSync({ immediate: true });

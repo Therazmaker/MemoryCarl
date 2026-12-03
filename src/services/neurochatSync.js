@@ -58,8 +58,8 @@ export async function pushNeurochatNow() {
   return await flushOfflineQueue({ isManual: true });
 }
 
-export function schedulePush({ immediate = false } = {}) {
-  return scheduleSync({ immediate });
+export function schedulePush({ immediate = false, urgent = false } = {}) {
+  return scheduleSync({ immediate, urgent });
 }
 
 export const scheduleAutoSync = schedulePush;
