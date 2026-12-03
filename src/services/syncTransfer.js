@@ -12,6 +12,16 @@
 const OFF_KEY = "memorycarl_sync_gzip_off_until";
 const STATS_KEY = "memorycarl_sync_bytes_v1";
 const MIN_BYTES = 1024;
+// Vercel rechaza cuerpos de más de 4,5 MB antes de llegar a la API (sin cabeceras CORS, así que el
+// navegador solo ve "Failed to fetch"). Se mide antes de mandar y no se manda lo que no cabe.
+export const MAX_SEND_BYTES = 4_200_000;
+
+export function tooLargeError(bytes) {
+  const e = new Error(`Demasiado grande para subir (${(bytes / 1048576).toFixed(1)} MB; Vercel acepta hasta 4,5 MB)`);
+  e.code = "MC_TOO_LARGE";
+  e.bytes = bytes;
+  return e;
+}
 const OFF_DAYS = 3;
 
 const dayKey = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
@@ -70,12 +80,13 @@ export async function postJsonCompressed(fetchFn, url, headers, bodyStr, { what 
     let gz = null;
     try { gz = await gzipString(bodyStr); } catch (_e) { gz = null; }
     if (gz) {
+      if (gz.length > MAX_SEND_BYTES) throw tooLargeError(gz.length);
       const res = await fetchFn(url, { method: "POST", headers: { ...headers, "Content-Encoding": "gzip" }, body: gz });
       const st = res?.status || 0;
       // Rechazo por formato: se reintenta sin comprimir y se apaga unos días
       if (st === 400 || st === 415 || st === 413 || st === 422) {
         disableGzip(now);
-      } else if (st >= 500) {
+      } else if (st >= 500 && raw <= MAX_SEND_BYTES) {
         // ¿Fue por comprimir? Se prueba sin comprimir: si así sí entra, se apaga gzip unos días
         const plain = await fetchFn(url, { method: "POST", headers, body: bodyStr });
         recordUpload(what, raw, gz.length + raw, now);
@@ -87,6 +98,7 @@ export async function postJsonCompressed(fetchFn, url, headers, bodyStr, { what 
       }
     }
   }
+  if (raw > MAX_SEND_BYTES) throw tooLargeError(raw);
   const res = await fetchFn(url, { method: "POST", headers, body: bodyStr });
   recordUpload(what, raw, raw, now);
   return res;
