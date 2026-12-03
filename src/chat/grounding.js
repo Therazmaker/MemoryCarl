@@ -13,6 +13,7 @@
 import { todayLocalStr } from "./lifeDates.js";
 import { upsertPerson } from "./peopleDirectory.js";
 import { addCorrection } from "./corrections.js";
+import { applyEntityLogActions, ENTITY_LOG_ACTIONS_PROMPT } from "./entityLog.js";
 
 export const GROUNDING_RULES = `
 REGLAS DE VERDAD (las más importantes):
@@ -26,7 +27,7 @@ REGLAS DE VERDAD (las más importantes):
 
 DIRECTORIO Y CORRECCIONES (también van en el JSON de acciones):
 - { "type": "upsertPerson", "person": { "name": "Nombre exacto", "relation": "quién es para el usuario (ej. hermano, pareja, amiga del trabajo)", "aliases": ["apodo"] } } — solo cuando el usuario diga quién es alguien. No adivines la relación.
-- { "type": "correction", "wrong": "lo que dijiste o creías mal", "right": "lo cierto según el usuario" } — cuando el usuario te corrija ("no, eso no es así", "no se llama así", "todavía no llega").`;
+- { "type": "correction", "wrong": "lo que dijiste o creías mal", "right": "lo cierto según el usuario" } — cuando el usuario te corrija ("no, eso no es así", "no se llama así", "todavía no llega").${ENTITY_LOG_ACTIONS_PROMPT}`;
 
 const WEEKDAYS = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
 const MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
@@ -135,7 +136,7 @@ export function guardLifeActions(actions = [], opts = {}) {
 }
 
 /**
- * Aplica las acciones de directorio y correcciones.
+ * Aplica las acciones de directorio, correcciones y bitácora (línea de tiempo de cada persona o cosa).
  * @returns {Array<{ kind: string, text: string }>} lo que se guardó (para avisarle al usuario)
  */
 export function applyMemoryActions(actions = []) {
@@ -153,5 +154,7 @@ export function applyMemoryActions(actions = []) {
       console.warn("[grounding] No se pudo aplicar:", a?.type, err);
     }
   }
+  // Después del directorio, para que una persona recién anotada ya tenga su línea
+  done.push(...applyEntityLogActions(actions));
   return done;
 }

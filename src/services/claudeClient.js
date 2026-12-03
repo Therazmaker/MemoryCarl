@@ -18,6 +18,7 @@ import { CARL_TOOLS, CARL_TOOLS_PROMPT, CARL_TOOL_LIMITS, runCarlToolAsync } fro
 import { buildRecentDaysPromptBlock, buildRecentJournalBlock, buildRecentFinanceBlock } from "../chat/recentContext.js";
 import { GROUNDING_RULES, buildHistoryMessages } from "../chat/grounding.js";
 import { buildPeopleBlock } from "../chat/peopleDirectory.js";
+import { buildEntityLogBlock } from "../chat/entityLog.js";
 import { buildCorrectionsBlock } from "../chat/corrections.js";
 import { buildUserStatusBlock } from "../chat/userStatusBlock.js";
 import { buildIndexPromptBlock, buildReceptionPromptBlock } from "../chat/receptionist.js";
@@ -174,6 +175,8 @@ function buildClaudePayload({ userInput, context = [], history = [], insights = 
 
   // Quién es quién (siempre) y lo que el usuario ya corrigió (manda sobre todo lo demás)
   systemContent += buildPeopleBlock(userInput);
+  // Línea de tiempo de quien nombra (qué ha pasado con esa persona o cosa, y lo que sigue abierto)
+  systemContent += buildEntityLogBlock(userInput);
   systemContent += buildCorrectionsBlock();
 
   // Índice de la memoria: Carl sabe QUÉ sabe del usuario (y lo busca si no tiene el detalle)
