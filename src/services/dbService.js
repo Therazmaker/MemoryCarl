@@ -1095,6 +1095,8 @@ export function scheduleSync({ immediate = false, urgent = false } = {}) {
 }
 
 // Un solo temporizador para lo que quedó esperando (módulo subido hace poco o tabla en pausa)
+// Lotes más chicos para tablas cuyo envío no cupo en Vercel (dura la sesión)
+const batchCapByTable = {};
 let pacingTimer = null;
 let pacingTimerAt = 0;
 function armPacingTimer(nextAt) {
@@ -1189,6 +1191,7 @@ export async function flushOfflineQueue({ isManual = false, forceAll = false, ur
 
   const counts = { finance: 0, neurons: 0, memories: 0, days: 0, chat: 0, appState: false };
   const tableErrors = {};
+  const oversized = [];
   let totalSyncedSoFar = 0;
   const MAX_BATCHES_PER_CYCLE = 6; // Máximo 6 micro-tandas por ciclo para liberar el recolector de basura (GC)
   let batchesRun = 0;
@@ -1198,14 +1201,16 @@ export async function flushOfflineQueue({ isManual = false, forceAll = false, ur
       batchesRun++;
       // Agrupar por la tabla del primer elemento pendiente para cargar EN RAM solo 1 tabla a la vez
       const targetTable = entries[0][1].t;
-      const maxForTable =
+      const maxForTable = Math.min(
         targetTable === "app_modules"
           ? 1
           : targetTable === "days"
           ? 5
           : targetTable === "neurons" || targetTable === "memories"
           ? 25
-          : BATCH_SIZE;
+          : BATCH_SIZE,
+        batchCapByTable[targetTable] || Infinity
+      );
 
       const slice = entries.filter(([, it]) => it.t === targetTable).slice(0, maxForTable);
       updateSyncBannerUI({ syncing: true, pendingOverride: entries.length });
@@ -1266,6 +1271,22 @@ export async function flushOfflineQueue({ isManual = false, forceAll = false, ur
           }
         }
       } catch (tableErr) {
+        // Envío demasiado grande para Vercel: se parte el lote; si es UN solo elemento, se aparta
+        // (queda en el teléfono) y se avisa cuál, en vez de bloquear toda la cola para siempre
+        if (tableErr?.code === "MC_TOO_LARGE") {
+          if (slice.length > 1) {
+            batchCapByTable[targetTable] = Math.max(1, Math.floor(slice.length / 2));
+            batchesRun--;
+            continue;
+          }
+          const [bigKey, bigItem] = slice[0];
+          oversized.push(`${TABLE_LABELS[bigItem.t] || bigItem.t} "${bigItem.id}" (${(tableErr.bytes / 1048576).toFixed(1)} MB)`);
+          const qBig = loadOfflineQueue();
+          if (qBig.items[bigKey]?.seq === bigItem.seq) delete qBig.items[bigKey];
+          persistOfflineQueue();
+          entries = entries.filter(([k]) => k !== bigKey);
+          continue;
+        }
         const msg = String(tableErr?.message || tableErr);
         // Sin internet o API key incorrecta: no tiene sentido seguir con otras tablas
         if (/No autorizado|HTTP 401|Failed to fetch|NetworkError|Load failed|aborted|timeout/i.test(msg)) throw tableErr;
@@ -1305,9 +1326,16 @@ export async function flushOfflineQueue({ isManual = false, forceAll = false, ur
 
     // Tablas que fallaron: quedan en la cola para la próxima vuelta y se avisa cuáles y por qué
     const failedTables = Object.keys(tableErrors);
-    if (failedTables.length) {
+    if (failedTables.length || oversized.length) {
       const pendingNow = getOfflineQueueCount();
-      const message = `No se pudo subir ${failedTables.map((t) => `${TABLE_LABELS[t] || t} (${tableErrors[t]})`).join(" · ")}`;
+      const parts = [];
+      if (failedTables.length) parts.push(`No se pudo subir ${failedTables.map((t) => `${TABLE_LABELS[t] || t} (${tableErrors[t]})`).join(" · ")}`);
+      if (oversized.length) parts.push(`No se subió por ser demasiado grande (Vercel acepta hasta 4,5 MB): ${oversized.join(" · ")}. Sigue guardado en el teléfono`);
+      const message = parts.join(" — ");
+      // Aunque haya avisos, lo demás sigue: se programa el siguiente ciclo si quedan lotes, y el
+      // reintento de las tablas en pausa cuando termine su espera
+      if (entries.length > 0) setTimeout(() => scheduleSync({ immediate: true, urgent }), 500);
+      paced(Object.entries(loadOfflineQueue().items || {}));
       updateSyncBannerUI({ error: message });
       return saveSyncStatusObj({ ok: false, at: Date.now(), kind: "push", counts, pending: pendingNow, failedTables: tableErrors, synced: totalSyncedSoFar, message });
     }
