@@ -17,11 +17,14 @@
 import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
 import { claudeCallParams, claudeReplyText } from "../services/claudeModels.js";
 import { loadPeople } from "./peopleDirectory.js";
+import { listOtherEntities } from "./entityLog.js";
 
 export const RECEPTIONIST_LOG_KEY = "memorycarl_receptionist_log";
 export const DEFAULT_RECEPTIONIST_MODEL = "claude-haiku-4-5";
 const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
 const MAX_INDEX = 220;
+const MAX_INDEX_PEOPLE = 80;
+const MAX_INDEX_THINGS = 40;
 const TIMEOUT_MS = 9000;
 
 const TYPE_LABEL = {
@@ -47,9 +50,12 @@ function importance(n) {
 /**
  * Índice de lo que existe en la memoria: una línea por cosa, con una referencia corta (n1, n2…)
  * para no gastar tokens en ids largos. Las personas del directorio suman sus apodos.
- * @returns {{ entries: Array<{ ref, id, name, aliases, kind, summary }>, byRef: Map<string, object> }}
+ * Suma (p1, p2…) las personas del directorio sin neurona y (e1, e2…) las cosas con línea de tiempo.
+ * @returns {{ entries: Array<{ ref, id?, name, aliases, kind, summary, entityKey? }>, byRef: Map<string, object> }}
  */
-export function buildMemoryIndex(neurons = [], people = [], opts = {}) {
+export function buildMemoryIndex(neurons = [], people = [], otherEntities = [], opts = {}) {
+  // Compatibilidad: buildMemoryIndex(neurons, people, opts)
+  if (otherEntities && !Array.isArray(otherEntities)) { opts = otherEntities; otherEntities = []; }
   const max = opts.max || MAX_INDEX;
   const live = neurons.filter((n) => n && n.id && !n.deleted && !n.feedbackStats?.removed && n.core?.concept);
   const peopleByName = new Map();
@@ -57,11 +63,13 @@ export function buildMemoryIndex(neurons = [], people = [], opts = {}) {
     if (!p || p.deleted || !p.name) continue;
     peopleByName.set(clean(p.name, 60).toLowerCase(), p);
   }
+  const matched = new Set();
   const chosen = [...live].sort((a, b) => importance(b) - importance(a)).slice(0, max);
   const entries = chosen.map((n, i) => {
     const name = clean(n.core.concept, 60);
     const head = name.split(/\s*(?:\(|:|—|–|,)\s*/)[0].toLowerCase();
     const person = peopleByName.get(name.toLowerCase()) || peopleByName.get(head);
+    if (person) matched.add(person);
     const aliases = [...new Set([...(n.meta?.aliases || []), ...(person?.aliases || []), ...(person?.relation ? [person.relation] : [])]
       .map((a) => clean(a, 30)).filter(Boolean))].slice(0, 5);
     return {
@@ -72,8 +80,33 @@ export function buildMemoryIndex(neurons = [], people = [], opts = {}) {
       kind: TYPE_LABEL[n.type] || n.core.domain || "tema",
       past: Boolean(n.temporal?.isPast || n.temporal?.isHistorical),
       summary: clean(n.core.summary, 70),
+      ...(person?.id ? { entityKey: `person:${person.id}` } : {}),
     };
   });
+  // Personas del directorio que no tienen neurona (orden fijo: alfabético)
+  const lonely = [...peopleByName.values()].filter((p) => !matched.has(p) && p.id)
+    .sort((a, b) => a.name.localeCompare(b.name)).slice(0, MAX_INDEX_PEOPLE);
+  lonely.forEach((p, i) => entries.push({
+    ref: `p${i + 1}`,
+    name: clean(p.name, 60),
+    aliases: [...new Set((p.aliases || []).map((a) => clean(a, 30)).filter(Boolean))].slice(0, 5),
+    kind: "persona",
+    past: false,
+    summary: clean(p.relation, 70),
+    entityKey: `person:${p.id}`,
+  }));
+  // Proyectos, empresas, lugares… con línea de tiempo
+  const things = (Array.isArray(otherEntities) ? otherEntities : []).filter((t) => t?.entityKey && t.entityName)
+    .sort((a, b) => a.entityName.localeCompare(b.entityName)).slice(0, MAX_INDEX_THINGS);
+  things.forEach((t, i) => entries.push({
+    ref: `e${i + 1}`,
+    name: clean(t.entityName, 60),
+    aliases: [],
+    kind: t.entityType || "cosa",
+    past: false,
+    summary: t.entries?.length ? `línea de tiempo (${t.entries.length})` : "",
+    entityKey: t.entityKey,
+  }));
   return { entries, byRef: new Map(entries.map((e) => [e.ref, e])) };
 }
 
@@ -87,7 +120,11 @@ export function buildIndexPromptBlock(index) {
   if (!index?.entries?.length) return "";
   const groups = new Map();
   // Va en cada mensaje a Claude (el modelo caro): solo las 120 más importantes; el resto lo encuentra buscando
-  for (const e of index.entries.slice(0, 120)) {
+  // Orden fijo (por tipo y alfabético): así el bloque no cambia de un mensaje a otro y el caché sirve
+  const neuronEntries = index.entries.filter((e) => e.id).slice(0, 120);
+  const rest = index.entries.filter((e) => !e.id);
+  const sorted = [...neuronEntries, ...rest].sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
+  for (const e of sorted) {
     const k = e.kind;
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(`${e.name}${e.aliases.length ? ` (${e.aliases.slice(0, 2).join(", ")})` : ""}`);
@@ -99,7 +136,7 @@ export function buildIndexPromptBlock(index) {
 const SYSTEM = `Eres el recepcionista de Carl, el asistente personal de un usuario. NO le respondes al usuario. Tu único trabajo: leer su mensaje (y los últimos del chat) y decirle a Carl qué de la memoria va a necesitar.
 
 Reglas:
-- Elige SOLO del índice, por su referencia (n12, n4…). Entre 0 y 6. Mejor una de más que olvidar una importante.
+- Elige SOLO del índice, por su referencia (n12, p3, e1…). Entre 0 y 6. Las "p" son personas del directorio y las "e" proyectos, empresas o lugares con línea de tiempo. Mejor una de más que olvidar una importante.
 - Resuelve referencias: "mi viejo" = papá, "ella", "eso que te conté", "lo de siempre"… usando los mensajes anteriores y los apodos del índice.
 - Si el mensaje es saludo o charla trivial, no elijas nada.
 - "busquedas": 0 a 3 búsquedas cortas (2-4 palabras) para el diario del usuario, solo si hace falta un recuerdo concreto (algo que pasó, una fecha, "¿te acuerdas…?").
@@ -137,7 +174,9 @@ export function parseReceptionistReply(text, index) {
   const entries = [...new Set(refs)].map((r) => index.byRef.get(r)).filter(Boolean).slice(0, 6);
   const searches = (Array.isArray(j.busquedas) ? j.busquedas : []).map((q) => clean(q, 60)).filter(Boolean).slice(0, 3);
   return {
-    neuronIds: entries.map((e) => e.id),
+    // Solo neuronas de verdad (neurocore las activa por id)
+    neuronIds: entries.filter((e) => e.id).map((e) => e.id),
+    entityKeys: [...new Set(entries.map((e) => e.entityKey).filter(Boolean))].slice(0, 6),
     names: entries.map((e) => e.name),
     searches,
     finance: j.finanzas === true,
@@ -149,7 +188,7 @@ export function parseReceptionistReply(text, index) {
 export function buildReceptionPromptBlock(reception) {
   if (!reception) return "";
   const parts = [];
-  if (reception.names?.length) parts.push(`- Para este mensaje importa: ${reception.names.join(", ")} (su detalle está en "Contexto neuronal activo").`);
+  if (reception.names?.length) parts.push(`- Para este mensaje importa: ${reception.names.join(", ")} (su detalle está en "Contexto neuronal activo" o en su línea de tiempo).`);
   if (reception.references) parts.push(`- Referencias: ${reception.references}`);
   if (reception.searches?.length) parts.push(`- Ya se buscó en su diario: ${reception.searches.map((q) => `"${q}"`).join(", ")} (resultados en "Memorias recordadas", si hubo).`);
   if (!parts.length) return "";
@@ -191,14 +230,16 @@ export function receptionistEnabled(apiKey) {
 /**
  * Corre el recepcionista. Nunca lanza error: si algo falla devuelve null y Carl sigue como antes.
  * @param {{ userInput: string, history?: object[], neurons?: object[], people?: object[], apiKey: string, fetchFn?: Function }} input
- * @returns {Promise<null | { neuronIds, names, searches, finance, references, ms, model, index, failed? }>}
+ * @returns {Promise<null | { neuronIds, entityKeys, names, searches, finance, references, ms, model, index, failed? }>}
  */
-export async function runReceptionist({ userInput, history = [], neurons = [], people, apiKey = "", fetchFn } = {}) {
+export async function runReceptionist({ userInput, history = [], neurons = [], people, otherEntities, apiKey = "", fetchFn } = {}) {
   const started = Date.now();
   const preview = clean(userInput, 300);
   const miss = isMissSignal(userInput);
   if (!receptionistEnabled(apiKey)) return null;
-  const index = buildMemoryIndex(neurons, people ?? loadPeople());
+  let things = otherEntities;
+  if (!Array.isArray(things)) { try { things = listOtherEntities(); } catch (_e) { things = []; } }
+  const index = buildMemoryIndex(neurons, people ?? loadPeople(), things);
   const model = getNeuroChatSettings().receptionistModel || DEFAULT_RECEPTIONIST_MODEL;
   try {
     const { system, messages } = buildReceptionistMessages(userInput, history, index);
@@ -230,6 +271,6 @@ export async function runReceptionist({ userInput, history = [], neurons = [], p
     return out;
   } catch (e) {
     logReception({ input: preview, model, ms: Date.now() - started, ok: false, error: String(e?.message || e).slice(0, 120), miss, indexSize: index.entries.length });
-    return { neuronIds: [], names: [], searches: [], finance: false, references: "", failed: true, index };
+    return { neuronIds: [], entityKeys: [], names: [], searches: [], finance: false, references: "", failed: true, index };
   }
 }

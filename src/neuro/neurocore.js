@@ -18,6 +18,7 @@ import { isOllamaConfigured, requestOllamaChatReply, requestOllamaNeuronGenerati
 import { isClaudeConfigured, requestClaudeChatReply, getClaudeSettings } from "../services/claudeClient.js";
 import { runReceptionist, buildMemoryIndex } from "../chat/receptionist.js";
 import { searchMemories } from "../memory/lifeSearch.js";
+import { dayDocsAsMemories } from "../chat/carlTools.js";
 import { loadPeople } from "../chat/peopleDirectory.js";
 import { dedupeGeneratedNeurons } from "./dedup.js";
 import { shouldUsePremiumGeneration } from "./premiumPolicy.js";
@@ -580,7 +581,8 @@ export async function processNeuroInput(userInput, options = {}) {
   // Búsquedas que pidió el recepcionista ("mudanza papá") en el diario
   if (reception?.searches?.length) {
     try {
-      const mems = getAllMemories();
+      // Memorias + Diario + resúmenes de días (sin el chat crudo, que ya está en el historial)
+      const mems = [...getAllMemories(), ...dayDocsAsMemories(getAllDays()).filter((d) => d.source === "diario" || d.source === "dia")];
       const memById = new Map(mems.map((m) => [m.id, m]));
       const seen = new Set(memoryRecallResult.ranked.map((r) => r.memory?.id));
       for (const q of reception.searches) {

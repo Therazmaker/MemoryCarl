@@ -148,3 +148,18 @@ test("modelos 5.x: más tokens y tiempo, y el texto sale aunque venga el pensami
   assert.deepEqual(p.body.output_config, { effort: "low" });
   assert.equal(claudeReplyText({ content: [{ type: "thinking", thinking: "..." }, { type: "text", text: "Hola" }] }), "Hola");
 });
+
+test("directorio partido para el caché: lo fijo no cambia con el mensaje", async () => {
+  const { buildPeopleBlockParts } = await import("../src/chat/peopleDirectory.js");
+  localStorage.clear();
+  upsertPerson({ name: "Zoe", relation: "jefa", source: "user" });
+  upsertPerson({ name: "Ana", relation: "prima", source: "user" });
+  const a = buildPeopleBlockParts("Hola, mi jefa y Ana");
+  const b = buildPeopleBlockParts("Nada que ver, le escribí a Mariela");
+  assert.equal(a.fixed, b.fixed);
+  assert.match(a.fixed, /- Ana — prima\n- Zoe — jefa/);
+  assert.match(a.dynamic, /Nombra a: Ana/);
+  assert.match(a.dynamic, /Por su rol se refiere a: Zoe \(jefa\)/);
+  assert.match(b.dynamic, /"Mariela"/);
+  assert.equal(buildPeopleBlockParts("hola").dynamic, "");
+});

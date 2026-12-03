@@ -174,3 +174,68 @@ test("editar una entrada: corregir el nombre, la interpretación y el tipo", () 
   assert.equal(u.date, "2026-12-02");
   assert.equal(u.source, "user");
 });
+
+test("continuidad: si sigue hablando con pronombres, la línea de quien venía nombrando sigue en el prompt", () => {
+  localStorage.clear();
+  upsertPerson({ name: "Lucas", relation: "amigo", source: "user" });
+  log.addLogEntry({ entity: { name: "Lucas" }, date: "2026-11-02", what: "Me pidió prestado S/ 200", kind: "favor" }, { today: TODAY });
+  const history = [
+    { role: "user", content: "Hoy hablé con Lucas" },
+    { role: "assistant", content: "¿Y cómo estaba?\n---NEURON_ACTIONS---\n{}" },
+    { role: "user", content: "sí, y ahora me pidió plata otra vez" },
+  ];
+  // Sin historial, nada (como antes)
+  assert.equal(log.buildEntityLogBlock("sí, y ahora me pidió plata otra vez", { today: TODAY }), "");
+  const block = log.buildEntityLogBlock("sí, y ahora me pidió plata otra vez", { today: TODAY, history });
+  assert.match(block, /### 👤 Lucas/);
+  assert.match(block, /S\/ 200/);
+  // Lo nombrado en el mensaje va primero que lo del historial
+  upsertPerson({ name: "Fergis", relation: "compañero", source: "user" });
+  log.addLogEntry({ entity: { name: "Fergis" }, date: "2026-11-10", what: "Se quedó con mi idea", kind: "conflicto" }, { today: TODAY });
+  const keys = log.findLoggedMentions("Fergis también", { history });
+  assert.equal(keys.length, 2);
+  assert.match(keys[0], /^person:/);
+  assert.equal(loadPeople().find((p) => `person:${p.id}` === keys[0]).name, "Fergis");
+});
+
+test("rol único: 'mi jefe' resuelve si hay un solo jefe; 'mi hermano' con dos hermanos no adivina", () => {
+  localStorage.clear();
+  const jefe = upsertPerson({ name: "Ricardo", relation: "jefe", source: "user" });
+  upsertPerson({ name: "Mateo", relation: "hermano", source: "user" });
+  upsertPerson({ name: "Tomás", relation: "hermano menor", source: "user" });
+  upsertPerson({ name: "Inés", relation: "mamá de Lucas", source: "user" });
+  log.addLogEntry({ entity: { name: "Ricardo" }, date: "2026-11-20", what: "Prometió revisar mi aumento", kind: "promesa" }, { today: TODAY });
+  log.addLogEntry({ entity: { name: "Mateo" }, date: "2026-11-21", what: "Me ayudó con la mudanza", kind: "favor" }, { today: TODAY });
+  log.addLogEntry({ entity: { name: "Inés" }, date: "2026-11-22", what: "Me invitó a almorzar", kind: "hecho" }, { today: TODAY });
+  assert.deepEqual(log.findLoggedMentions("Mi jefe otra vez con lo mismo"), [`person:${jefe.id}`]);
+  assert.match(log.buildEntityLogBlock("mi jefe no me dijo nada", { today: TODAY }), /Prometió revisar mi aumento/);
+  assert.deepEqual(log.findLoggedMentions("mi hermano me llamó"), []);
+  assert.deepEqual(log.findLoggedMentions("mi mamá me llamó"), [], "la mamá de otro no es 'mi mamá'");
+});
+
+test("el recepcionista también suma entidades (por clave, por nombre y por referencias)", () => {
+  localStorage.clear();
+  const papa = upsertPerson({ name: "Papá", aliases: ["mi viejo"], relation: "padre", source: "user" });
+  log.addLogEntry({ entity: { name: "Papá" }, date: "2026-10-01", what: "Dijo que me ayudaría con la mudanza", kind: "promesa" }, { today: TODAY });
+  log.addLogEntry({ entity: { type: "empresa", name: "Rimac" }, date: "2026-11-01", what: "Primera entrevista", kind: "hecho" }, { today: TODAY });
+  assert.equal(log.buildEntityLogBlock("¿y eso cómo lo ves?", { today: TODAY }), "");
+  const b1 = log.buildEntityLogBlock("¿y eso cómo lo ves?", { today: TODAY, reception: { entityKeys: ["empresa:rimac"], names: ["Papá"] } });
+  assert.match(b1, /🏢 Rimac/);
+  assert.match(b1, /👤 Papá/);
+  const b2 = log.buildEntityLogBlock("¿y eso?", { today: TODAY, reception: { names: [], references: "'eso' = la mudanza con Papá" } });
+  assert.match(b2, /👤 Papá/);
+  assert.ok(papa);
+});
+
+test("renombrar a una persona actualiza su bitácora y el encabezado del prompt", () => {
+  localStorage.clear();
+  const p = upsertPerson({ name: "Fergis", relation: "compañero", source: "user" });
+  log.addLogEntry({ entity: { name: "Fergis" }, date: "2026-11-01", what: "Me cubrió en la reunión", kind: "favor" }, { today: TODAY });
+  log.addLogEntry({ entity: { name: "Fergis" }, date: "2026-11-02", what: "Llegó tarde", kind: "hecho" }, { today: TODAY });
+  upsertPerson({ id: p.id, name: "Fergus", relation: "compañero", source: "user" });
+  // Aunque la bitácora tenga el nombre viejo, el prompt usa el del directorio
+  assert.match(log.buildEntityLogBlock("Fergus otra vez", { today: TODAY }), /### 👤 Fergus/);
+  assert.equal(log.syncPersonNameInLog(p.id, "Fergus"), 2);
+  assert.ok(log.personEntries(p.id).every((e) => e.entityName === "Fergus"));
+  assert.equal(log.syncPersonNameInLog(p.id, "Fergus"), 0, "si no cambia nada, no guarda");
+});

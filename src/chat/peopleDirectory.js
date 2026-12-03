@@ -227,6 +227,60 @@ export function findMentions(text = "", people = loadPeople()) {
   return { known, unknown, lookalikes };
 }
 
+// Roles que se nombran sin decir el nombre ("mi jefe", "mi mamá"). Cada uno lista las palabras
+// de la relación que cuentan como ese rol (sin tildes).
+const ROLE_GROUPS = {
+  pareja: ["pareja", "esposa", "esposo", "novia", "novio"],
+  esposa: ["esposa", "pareja"],
+  esposo: ["esposo", "pareja"],
+  novia: ["novia", "pareja"],
+  novio: ["novio", "pareja"],
+  mama: ["mama", "madre"],
+  papa: ["papa", "padre"],
+  jefe: ["jefe", "jefa"],
+  jefa: ["jefa", "jefe"],
+  hermano: ["hermano"],
+  hermana: ["hermana"],
+  hijo: ["hijo"],
+  hija: ["hija"],
+  abuela: ["abuela"],
+  abuelo: ["abuelo"],
+  psicologa: ["psicologa", "psicologo", "terapeuta"],
+  psicologo: ["psicologo", "psicologa", "terapeuta"],
+  terapeuta: ["terapeuta", "psicologa", "psicologo"],
+};
+const ROLE_RE = new RegExp(`(?:^|[^a-z0-9])(?:mi|tu|su|el|la|al|del)\\s+(${Object.keys(ROLE_GROUPS).join("|")})(?=[^a-z0-9]|$)`, "g");
+
+/** Las palabras que dicen QUÉ es la persona: la relación antes de " de …" ("hermana de mi mamá" → hermana). */
+function relationHeadWords(relation = "") {
+  const raw = String(relation || "");
+  // "mamá de Lucas" es la mamá de otro: no es "mi mamá"
+  if (/\bdel?\s+\p{Lu}/u.test(raw)) return [];
+  const head = normName(raw).split(/,|;|\(|—|–|\s-\s|\s(?:de|del)\s/)[0].replace(/^(mi|su)\s+/, "");
+  return head.split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+/**
+ * Personas nombradas por su rol ("mi jefe", "mi pareja"). Solo resuelve cuando EXACTAMENTE una
+ * persona del directorio tiene ese rol: con dos hermanos, "mi hermano" no se adivina.
+ * @returns {object[]} personas (sin repetir)
+ */
+export function findUniqueRoleMentions(text = "", people = loadPeople()) {
+  const t = normName(text);
+  const live = (people || []).filter((p) => p && !p.deleted && p.relation);
+  const out = [];
+  const seenRoles = new Set();
+  for (const m of t.matchAll(ROLE_RE)) {
+    const role = m[1];
+    if (seenRoles.has(role)) continue;
+    seenRoles.add(role);
+    const words = ROLE_GROUPS[role];
+    const matches = live.filter((p) => relationHeadWords(p.relation).some((w) => words.includes(w)));
+    if (matches.length === 1 && !out.includes(matches[0])) out.push(matches[0]);
+  }
+  return out;
+}
+
 /**
  * Bloque del prompt: el directorio completo y, para este mensaje, a quién nombra y qué
  * nombres no conoce.
@@ -247,6 +301,32 @@ export function buildPeopleBlock(userInput = "", opts = {}) {
   if (m.lookalikes.length && !plainUnknown.length) notes.push("- Si no sabes quién es, pregúntale de forma natural (y cuando te lo diga, guárdala con upsertPerson).");
   if (notes.length) out += `\n### En este mensaje\n${notes.join("\n")}`;
   return out;
+}
+
+/**
+ * El mismo bloque, partido en dos para el caché del prompt de Claude:
+ * - fixed: el directorio, en un orden que NO depende del mensaje (cambia solo si cambia el directorio).
+ * - dynamic: "En este mensaje" (a quién nombra, nombres que no conoce).
+ * @returns {{ fixed: string, dynamic: string }}
+ */
+export function buildPeopleBlockParts(userInput = "", opts = {}) {
+  const people = (opts.people || loadPeople()).filter((p) => !p.deleted);
+  const m = findMentions(userInput, people);
+  const ordered = [...people].sort((a, b) => (b.source === "user") - (a.source === "user") || a.name.localeCompare(b.name));
+  const lines = ordered.slice(0, MAX_IN_PROMPT).map((p) => `- ${p.name}${p.aliases?.length ? ` (también le dice: ${p.aliases.join(", ")})` : ""}${p.relation ? ` — ${p.relation}` : ""}${p.note ? `. ${p.note}` : ""}`);
+  const fixed = people.length
+    ? `\n\n## PERSONAS DE SU VIDA (directorio fijo: quién es quién)\nEscribe cada nombre EXACTAMENTE como aparece aquí. Nunca cambies un nombre por otro parecido ni inventes apodos. Alguien que no está en esta lista es otra persona: no la mezcles con nadie.\n${lines.join("\n")}`
+    : "";
+  const notes = [];
+  if (m.known.length) notes.push(`- Nombra a: ${m.known.map((p) => `${p.name}${p.relation ? ` (${p.relation})` : ""}`).join("; ")}.`);
+  const byRole = findUniqueRoleMentions(userInput, people).filter((p) => !m.known.includes(p));
+  if (byRole.length) notes.push(`- Por su rol se refiere a: ${byRole.map((p) => `${p.name} (${p.relation})`).join("; ")}.`);
+  for (const l of m.lookalikes) notes.push(`- "${l.said}" NO es ${l.person.name}: son nombres distintos aunque se parezcan. Llámala/llámalo "${l.said}".`);
+  const plainUnknown = m.unknown.filter((u) => !m.lookalikes.some((l) => l.said === u));
+  if (plainUnknown.length) notes.push(`- Nombres que no están en el directorio: ${plainUnknown.map((u) => `"${u}"`).join(", ")}. Si es una persona y no sabes quién es, pregúntale de forma natural (y cuando te lo diga, guárdala con upsertPerson).`);
+  if (m.lookalikes.length && !plainUnknown.length) notes.push("- Si no sabes quién es, pregúntale de forma natural (y cuando te lo diga, guárdala con upsertPerson).");
+  const dynamic = notes.length ? `\n\n## PERSONAS — En este mensaje${people.length ? "" : " (el directorio está vacío)"}\n${notes.join("\n")}` : "";
+  return { fixed, dynamic };
 }
 
 /** Une el directorio local con el de la nube (por id; gana el más reciente). */

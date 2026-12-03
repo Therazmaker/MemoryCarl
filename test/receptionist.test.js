@@ -93,3 +93,32 @@ test("si Haiku falla, no rompe nada y lo anota; sin clave ni siquiera corre", as
   assert.equal(R.getReceptionLog()[0].ok, false);
   assert.equal(await R.runReceptionist({ userInput: "hola", neurons, people, apiKey: "" }), null);
 });
+
+test("índice: suma personas sin neurona (p) y cosas con línea de tiempo (e), y devuelve sus claves", () => {
+  const dir = [...people, { id: "p-ana", name: "Ana", relation: "prima", aliases: ["Anita"] }];
+  const things = [{ entityKey: "empresa:rimac", entityType: "empresa", entityName: "Rimac", entries: [{}, {}] }];
+  const idx = R.buildMemoryIndex(neurons, dir, things);
+  const papa = idx.entries.find((e) => e.id === "id-papa");
+  assert.equal(papa.entityKey, "person:p1", "la neurona de una persona del directorio lleva su clave");
+  const ana = idx.entries.find((e) => e.name === "Ana");
+  assert.equal(ana.ref, "p1");
+  assert.equal(ana.entityKey, "person:p-ana");
+  assert.equal(ana.id, undefined);
+  const rimac = idx.entries.find((e) => e.name === "Rimac");
+  assert.equal(rimac.ref, "e1");
+  assert.equal(idx.entries.filter((e) => e.name === "Papá").length, 1, "Papá ya tiene neurona: no se repite");
+  // Compatibilidad: (neurons, people, opts)
+  assert.equal(R.buildMemoryIndex(neurons, people, { max: 1 }).entries.length, 1);
+
+  const r = R.parseReceptionistReply(`{"neuronas":["${papa.ref}","p1","e1","e9"],"busquedas":[],"finanzas":false,"referencias":""}`, idx);
+  assert.deepEqual(r.neuronIds, ["id-papa"], "solo neuronas de verdad");
+  assert.deepEqual(r.entityKeys, ["person:p1", "person:p-ana", "empresa:rimac"]);
+  assert.deepEqual(r.names, ["Papá", "Ana", "Rimac"]);
+
+  const block = R.buildIndexPromptBlock(idx);
+  assert.match(block, /persona: .*Ana \(Anita\)/);
+  assert.match(block, /empresa: Rimac/);
+  // Orden fijo aunque cambie la importancia (para el caché)
+  const again = R.buildMemoryIndex([...neurons].reverse().map((n) => ({ ...n, timesActivated: 100 - (n.timesActivated || 0) })), dir, things);
+  assert.equal(R.buildIndexPromptBlock(again), block);
+});

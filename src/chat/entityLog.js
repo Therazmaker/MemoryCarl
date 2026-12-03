@@ -14,7 +14,7 @@
 
 import { todayLocalStr, stampUpdatedAt } from "./lifeDates.js";
 import { markAppStateChanged } from "../services/syncOutbox.js";
-import { loadPeople, findPerson, upsertPerson, normName, namesOf } from "./peopleDirectory.js";
+import { loadPeople, findPerson, upsertPerson, normName, namesOf, findUniqueRoleMentions } from "./peopleDirectory.js";
 
 export const ENTITY_LOG_KEY = "memorycarl_entity_log_v1";
 
@@ -226,6 +226,23 @@ export function renameEntity(entityKey, { name, type } = {}) {
   return newKey;
 }
 
+/**
+ * Cuando se renombra a una persona en el directorio, su bitácora toma el nombre nuevo.
+ * @returns {number} cuántas entradas cambiaron
+ */
+export function syncPersonNameInLog(personId, newName) {
+  const name = clip(newName, 60);
+  if (!personId || name.length < 2) return 0;
+  const key = entityKeyOf("person", personId);
+  const list = loadLog();
+  let changed = 0;
+  for (const e of list) {
+    if (e.entityKey === key && e.entityName !== name) { e.entityName = name; changed++; }
+  }
+  if (changed) saveLog(list);
+  return changed;
+}
+
 /** Borra una entrada (queda marcada para que la nube no la devuelva). */
 export function deleteLogEntry(id) {
   const list = loadLog();
@@ -275,14 +292,51 @@ export function agoLabel(date, today = todayLocalStr()) {
   return `hace ${years} año${years === 1 ? "" : "s"}`;
 }
 
-/** Entidades nombradas en un texto (personas por nombre/apodo, cosas por su nombre). */
-export function findLoggedMentions(text = "", { people = loadPeople(), list = loadLog() } = {}) {
+const HISTORY_TURNS_FOR_MENTIONS = 4;
+
+/** Personas (por nombre, apodo o rol único) y cosas con bitácora nombradas en un texto, en orden. */
+function mentionsIn(text, people, list) {
   const t = ` ${normName(text).replace(/[^a-z0-9ñ]+/g, " ")} `;
   const has = (k) => k && t.includes(` ${k.replace(/[^a-z0-9ñ]+/g, " ").trim()} `);
-  const keys = new Set();
-  for (const p of people) if (!p.deleted && namesOf(p).some(has)) keys.add(entityKeyOf("person", p.id));
-  for (const e of list) if (!e.deleted && e.entityType !== "person" && has(normName(e.entityName))) keys.add(e.entityKey);
-  return [...keys].filter((k) => list.some((e) => !e.deleted && e.entityKey === k));
+  const keys = [];
+  for (const p of people) if (!p.deleted && namesOf(p).some(has)) keys.push(entityKeyOf("person", p.id));
+  for (const p of findUniqueRoleMentions(text, people)) keys.push(entityKeyOf("person", p.id));
+  for (const e of list) if (!e.deleted && e.entityType !== "person" && has(normName(e.entityName))) keys.push(e.entityKey);
+  return keys;
+}
+
+const msgText = (m) => String(m?.content ?? m?.text ?? "").split("---NEURON_ACTIONS---")[0];
+
+/**
+ * Entidades con bitácora de las que se está hablando, de la más segura a la menos:
+ * 1) nombradas en el mensaje (por nombre, apodo o rol único: "mi jefe" si hay un solo jefe);
+ * 2) las que señaló el recepcionista (opts.extraKeys, opts.extraNames, opts.extraText);
+ * 3) las nombradas en los últimos mensajes (opts.history), para seguir el hilo cuando el
+ *    usuario habla con pronombres ("sí, y ahora me pidió plata").
+ * Con solo `text` se comporta como antes.
+ */
+export function findLoggedMentions(text = "", opts = {}) {
+  const people = opts.people || loadPeople();
+  const list = opts.list || loadLog();
+  const ordered = [...mentionsIn(text, people, list)];
+
+  // 2) Lo que preparó el recepcionista
+  for (const k of opts.extraKeys || []) if (typeof k === "string") ordered.push(k);
+  for (const name of opts.extraNames || []) {
+    const p = findPerson(name, people);
+    if (p) { ordered.push(entityKeyOf("person", p.id)); continue; }
+    ordered.push(...mentionsIn(name, people, list));
+  }
+  if (opts.extraText) ordered.push(...mentionsIn(opts.extraText, people, list));
+
+  // 3) Los últimos mensajes (del más reciente al más viejo), sin el turno actual
+  const hist = (Array.isArray(opts.history) ? opts.history : []).filter((m) => m && (m.role === "user" || m.role === "assistant"));
+  const last = hist[hist.length - 1];
+  const prev = last && last.role === "user" && msgText(last).trim() === String(text || "").trim() ? hist.slice(0, -1) : hist;
+  for (const m of prev.slice(-HISTORY_TURNS_FOR_MENTIONS).reverse()) ordered.push(...mentionsIn(msgText(m), people, list));
+
+  const withEntries = new Set(list.filter((e) => !e.deleted).map((e) => e.entityKey));
+  return [...new Set(ordered)].filter((k) => withEntries.has(k));
 }
 
 function entryLine(e, today) {
@@ -303,7 +357,16 @@ export function buildEntityLogBlock(userInput = "", opts = {}) {
   const list = (opts.list || loadLog()).filter((e) => !e.deleted);
   if (!list.length) return "";
   const today = opts.today || todayLocalStr();
-  const keys = findLoggedMentions(userInput, { people: opts.people || loadPeople(), list }).slice(0, MAX_ENTITIES_IN_PROMPT);
+  const people = opts.people || loadPeople();
+  const reception = opts.reception || null;
+  const keys = findLoggedMentions(userInput, {
+    people,
+    list,
+    history: opts.history,
+    extraKeys: reception?.entityKeys,
+    extraNames: reception?.names,
+    extraText: reception?.references,
+  }).slice(0, MAX_ENTITIES_IN_PROMPT);
   if (!keys.length) return "";
   const sections = keys.map((k) => {
     const entries = entriesFor(k, list);
@@ -312,8 +375,11 @@ export function buildEntityLogBlock(userInput = "", opts = {}) {
     const shown = [...open, ...rest].sort((a, b) => b.date.localeCompare(a.date));
     const head = entries[0];
     const icon = ENTITY_TYPES[head.entityType]?.icon || "📦";
+    // Para una persona, el nombre de hoy en el directorio (aunque la hayan renombrado)
+    const person = head.entityType === "person" ? people.find((p) => !p.deleted && entityKeyOf("person", p.id) === k) : null;
+    const name = person?.name || head.entityName;
     const hidden = entries.length - shown.length;
-    return `### ${icon} ${head.entityName}${hidden > 0 ? ` (${entries.length} entradas; se muestran ${shown.length})` : ""}\n${shown.map((e) => entryLine(e, today)).join("\n")}`;
+    return `### ${icon} ${name}${hidden > 0 ? ` (${entries.length} entradas; se muestran ${shown.length})` : ""}\n${shown.map((e) => entryLine(e, today)).join("\n")}`;
   });
   return `\n\n## LÍNEA DE TIEMPO DE QUIEN NOMBRA (bitácora: lo que ha pasado, con fecha)
 Úsala para dar continuidad: si lo de ahora se conecta con algo de aquí, menciónalo con naturalidad y con su fecha ("en octubre me contaste que…"). Lo marcado como interpretación es lo que el usuario pensó o temió, no algo que pasó: no lo trates como hecho ni alimentes sospechas; ayúdale a ver si lo de ahora lo confirma o no. Si algo ABIERTO ya se cumplió o quedó claro que no, pregúntale y ciérralo con closeLogEntry.

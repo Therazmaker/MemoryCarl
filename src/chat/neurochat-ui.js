@@ -74,7 +74,7 @@ import { schedulePush, pushNeurochatNow, pullNeurochat, getSyncStatus, getApiCon
 import { pendingCount } from "../services/syncOutbox.js";
 import { todayLocalStr } from "./lifeDates.js";
 import { loadPeople, upsertPerson, deletePerson } from "./peopleDirectory.js";
-import { loadLog } from "./entityLog.js";
+import { loadLog, syncPersonNameInLog } from "./entityLog.js";
 import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, logUiState, personLogKey, ENTITY_LOG_CSS } from "./entityLog-ui.js";
 import { loadCorrections, addCorrection, deleteCorrection, updateCorrection } from "./corrections.js";
 import { startDayOneImport } from "./dayoneImport-ui.js";
@@ -1849,7 +1849,9 @@ function wireNowTabEvents(root) {
         const pf = (name) => pcard?.querySelector(`[data-person-field="${name}"]`)?.value?.trim() || "";
         const name = pf("name");
         if (!name) return;
-        upsertPerson({ id: id || undefined, name, relation: pf("relation"), aliases: pf("aliases").split(",").map((a) => a.trim()).filter(Boolean), ...(pcard?.querySelector('[data-person-field="note"]') ? { note: pf("note") } : {}), source: "user" });
+        const saved = upsertPerson({ id: id || undefined, name, relation: pf("relation"), aliases: pf("aliases").split(",").map((a) => a.trim()).filter(Boolean), ...(pcard?.querySelector('[data-person-field="note"]') ? { note: pf("note") } : {}), source: "user" });
+        // Si se renombró, su línea de tiempo toma el nombre nuevo
+        if (id && saved?.id === id) syncPersonNameInLog(id, saved.name);
         nowState.personEditId = null;
         nowState.personAddOpen = false;
         break;
