@@ -54,7 +54,8 @@ test("personas: la IA suma apodos pero no pisa lo que escribió el usuario", () 
   assert.deepEqual(t.aliases, ["Tommy"]);
   // Una persona nueva sí la guarda
   const saved = applyMemoryActions([{ type: "upsertPerson", person: { name: "Mariana", relation: "amiga del trabajo" } }]);
-  assert.deepEqual(saved, [{ kind: "person", text: "Mariana (amiga del trabajo)" }]);
+  const mariana = loadPeople().find((p) => p.name === "Mariana");
+  assert.deepEqual(saved, [{ kind: "person", id: mariana.id, entityKey: `person:${mariana.id}`, created: saved[0].created, text: "Mariana (amiga del trabajo)" }]);
   // Quitar a alguien no lo devuelve al sembrar desde neuronas
   deletePerson(t.id);
   seedPeopleFromNeurons([{ id: "n1", type: "person", core: { concept: "Tomás: hermano", summary: "Hermano." } }]);
@@ -147,4 +148,19 @@ test("modelos 5.x: más tokens y tiempo, y el texto sale aunque venga el pensami
   assert.equal(p.body.max_tokens, 16000);
   assert.deepEqual(p.body.output_config, { effort: "low" });
   assert.equal(claudeReplyText({ content: [{ type: "thinking", thinking: "..." }, { type: "text", text: "Hola" }] }), "Hola");
+});
+
+test("directorio partido para el caché: lo fijo no cambia con el mensaje", async () => {
+  const { buildPeopleBlockParts } = await import("../src/chat/peopleDirectory.js");
+  localStorage.clear();
+  upsertPerson({ name: "Zoe", relation: "jefa", source: "user" });
+  upsertPerson({ name: "Ana", relation: "prima", source: "user" });
+  const a = buildPeopleBlockParts("Hola, mi jefa y Ana");
+  const b = buildPeopleBlockParts("Nada que ver, le escribí a Mariela");
+  assert.equal(a.fixed, b.fixed);
+  assert.match(a.fixed, /- Ana — prima\n- Zoe — jefa/);
+  assert.match(a.dynamic, /Nombra a: Ana/);
+  assert.match(a.dynamic, /Por su rol se refiere a: Zoe \(jefa\)/);
+  assert.match(b.dynamic, /"Mariela"/);
+  assert.equal(buildPeopleBlockParts("hola").dynamic, "");
 });

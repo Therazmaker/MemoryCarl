@@ -8,11 +8,73 @@
  * exacto, quién es para el usuario y sus apodos, y avisa de los nombres que no conoce.
  */
 
-import { stampUpdatedAt } from "./lifeDates.js";
+import { stampUpdatedAt, todayLocalStr } from "./lifeDates.js";
 import { markAppStateChanged } from "../services/syncOutbox.js";
 
 export const PEOPLE_KEY = "memorycarl_people_v1";
 const MAX_IN_PROMPT = 40;
+
+/** Círculos de la vida del usuario. */
+export const PEOPLE_CIRCLES = {
+  familia: { label: "Familia", icon: "👨‍👩‍👧" },
+  pareja:  { label: "Pareja",  icon: "❤️" },
+  amigos:  { label: "Amigos",  icon: "🫂" },
+  trabajo: { label: "Trabajo", icon: "💼" },
+  salud:   { label: "Salud",   icon: "🩺" },
+  otro:    { label: "Otro",    icon: "✨" },
+};
+
+/** Cercanía: 3 = núcleo, 2 = frecuente, 1 = lejana. */
+export const CLOSENESS_LEVELS = { 3: "Núcleo", 2: "Frecuente", 1: "Lejana" };
+
+const MAX_LINKS = 8;
+const MAX_KEY_DATES = 5;
+
+/** Cercanía efectiva (sin dato: 2 si la escribió el usuario, 1 si no). */
+export function closenessOf(p) {
+  const c = Number(p?.closeness);
+  return c === 1 || c === 2 || c === 3 ? c : (p?.source === "user" ? 2 : 1);
+}
+
+function cleanCircle(v) {
+  const k = String(v || "").trim().toLowerCase();
+  return PEOPLE_CIRCLES[k] ? k : "";
+}
+
+function cleanCloseness(v) {
+  const n = Number(v);
+  return n === 1 || n === 2 || n === 3 ? n : null;
+}
+
+function cleanLinks(list, selfId) {
+  const out = [];
+  const seen = new Set();
+  for (const l of Array.isArray(list) ? list : []) {
+    const personId = String(l?.personId || "").trim();
+    if (!personId || personId === selfId || seen.has(personId)) continue;
+    seen.add(personId);
+    out.push({ personId, label: String(l.label || "").trim().replace(/\s+/g, " ").slice(0, 40) });
+  }
+  return out.slice(0, MAX_LINKS);
+}
+
+const KEY_DATE_RE = /^(?:(\d{4})-)?(\d{2})-(\d{2})$/;
+
+function cleanKeyDates(list) {
+  const out = [];
+  const seen = new Set();
+  for (const d of Array.isArray(list) ? list : []) {
+    const date = String(d?.date || "").trim();
+    const m = date.match(KEY_DATE_RE);
+    if (!m || Number(m[2]) < 1 || Number(m[2]) > 12 || Number(m[3]) < 1 || Number(m[3]) > 31) continue;
+    const label = String(d.label || "").trim().replace(/\s+/g, " ").slice(0, 40) || "Fecha";
+    const key = `${normName(label)}|${date}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ label, date, repeat: d.repeat === "once" ? "once" : "yearly" });
+  }
+  return out.slice(0, MAX_KEY_DATES);
+}
 
 /** Minúsculas y sin tildes, para comparar nombres. */
 export function normName(s = "") {
@@ -94,6 +156,15 @@ export function upsertPerson(input = {}, opts = {}) {
     else if (relation && (!userOwned || !existing.relation)) existing.relation = relation;
     if (userEdit && "note" in input) { if (note) existing.note = note; else delete existing.note; }
     else if (note && (!userOwned || !existing.note)) existing.note = note;
+    // Círculo, cercanía, vínculos y fechas clave: el usuario manda; la IA solo completa lo vacío
+    const setOrFill = (field, value, empty) => {
+      if (userEdit && field in input) { if (empty(value)) delete existing[field]; else existing[field] = value; }
+      else if (!empty(value) && (!userOwned || empty(existing[field]))) existing[field] = value;
+    };
+    if ("circle" in input) setOrFill("circle", cleanCircle(input.circle), (v) => !v);
+    if ("closeness" in input) setOrFill("closeness", cleanCloseness(input.closeness), (v) => v == null);
+    if ("links" in input) setOrFill("links", cleanLinks(input.links, existing.id), (v) => !v?.length);
+    if ("keyDates" in input) setOrFill("keyDates", cleanKeyDates(input.keyDates), (v) => !v?.length);
     const extra = source === "user" && byId ? cleanAliases(input.aliases, existing.name) : cleanAliases([...(existing.aliases || []), ...cleanAliases(input.aliases, name), ...(normName(name) !== normName(existing.name) ? [name] : [])], existing.name);
     existing.aliases = extra;
     if (source === "user") existing.source = "user";
@@ -111,6 +182,12 @@ export function upsertPerson(input = {}, opts = {}) {
     source,
     createdAt: new Date().toISOString(),
   };
+  if (cleanCircle(input.circle)) person.circle = cleanCircle(input.circle);
+  if (cleanCloseness(input.closeness)) person.closeness = cleanCloseness(input.closeness);
+  const links = cleanLinks(input.links, person.id);
+  if (links.length) person.links = links;
+  const keyDates = cleanKeyDates(input.keyDates);
+  if (keyDates.length) person.keyDates = keyDates;
   list.push(person);
   if (!opts.list) savePeople(list);
   return person;
@@ -227,6 +304,131 @@ export function findMentions(text = "", people = loadPeople()) {
   return { known, unknown, lookalikes };
 }
 
+// Roles que se nombran sin decir el nombre ("mi jefe", "mi mamá"). Cada uno lista las palabras
+// de la relación que cuentan como ese rol (sin tildes).
+const ROLE_GROUPS = {
+  pareja: ["pareja", "esposa", "esposo", "novia", "novio"],
+  esposa: ["esposa", "pareja"],
+  esposo: ["esposo", "pareja"],
+  novia: ["novia", "pareja"],
+  novio: ["novio", "pareja"],
+  mama: ["mama", "madre"],
+  papa: ["papa", "padre"],
+  jefe: ["jefe", "jefa"],
+  jefa: ["jefa", "jefe"],
+  hermano: ["hermano"],
+  hermana: ["hermana"],
+  hijo: ["hijo"],
+  hija: ["hija"],
+  abuela: ["abuela"],
+  abuelo: ["abuelo"],
+  psicologa: ["psicologa", "psicologo", "terapeuta"],
+  psicologo: ["psicologo", "psicologa", "terapeuta"],
+  terapeuta: ["terapeuta", "psicologa", "psicologo"],
+};
+const ROLE_RE = new RegExp(`(?:^|[^a-z0-9])(?:mi|tu|su|el|la|al|del)\\s+(${Object.keys(ROLE_GROUPS).join("|")})(?=[^a-z0-9]|$)`, "g");
+
+/** Las palabras que dicen QUÉ es la persona: la relación antes de " de …" ("hermana de mi mamá" → hermana). */
+function relationHeadWords(relation = "") {
+  const raw = String(relation || "");
+  // "mamá de Lucas" es la mamá de otro: no es "mi mamá"
+  if (/\bdel?\s+\p{Lu}/u.test(raw)) return [];
+  const head = normName(raw).split(/,|;|\(|—|–|\s-\s|\s(?:de|del)\s/)[0].replace(/^(mi|su)\s+/, "");
+  return head.split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+/**
+ * Personas nombradas por su rol ("mi jefe", "mi pareja"). Solo resuelve cuando EXACTAMENTE una
+ * persona del directorio tiene ese rol: con dos hermanos, "mi hermano" no se adivina.
+ * @returns {object[]} personas (sin repetir)
+ */
+export function findUniqueRoleMentions(text = "", people = loadPeople()) {
+  const t = normName(text);
+  const live = (people || []).filter((p) => p && !p.deleted && p.relation);
+  const out = [];
+  const seenRoles = new Set();
+  for (const m of t.matchAll(ROLE_RE)) {
+    const role = m[1];
+    if (seenRoles.has(role)) continue;
+    seenRoles.add(role);
+    const words = ROLE_GROUPS[role];
+    const matches = live.filter((p) => relationHeadWords(p.relation).some((w) => words.includes(w)));
+    if (matches.length === 1 && !out.includes(matches[0])) out.push(matches[0]);
+  }
+  return out;
+}
+
+const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+const MONTHS_SHORT = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+
+/**
+ * Cumpleaños, aniversarios y otras fechas clave de los próximos días (0 = hoy).
+ * Cruza el fin de año y lleva el 29 de febrero al 28 en años no bisiestos.
+ * @returns {Array<{ person, label, date: string, inDays: number, years?: number }>}
+ */
+export function upcomingKeyDates(people = loadPeople(), today = todayLocalStr(), daysAhead = 7) {
+  const [ty, tm, td] = today.split("-").map(Number);
+  const t0 = Date.UTC(ty, tm - 1, td);
+  const out = [];
+  for (const p of people || []) {
+    if (!p || p.deleted) continue;
+    for (const k of p.keyDates || []) {
+      const m = String(k.date || "").match(KEY_DATE_RE);
+      if (!m) continue;
+      const year0 = m[1] ? Number(m[1]) : null;
+      const month = Number(m[2]);
+      const day = Number(m[3]);
+      const candidates = k.repeat === "once" ? (year0 ? [year0] : [ty]) : [ty, ty + 1];
+      for (const y of candidates) {
+        const d = month === 2 && day === 29 && !isLeap(y) ? 28 : day;
+        const inDays = Math.round((Date.UTC(y, month - 1, d) - t0) / 86400000);
+        if (inDays < 0 || inDays > daysAhead) continue;
+        const date = `${y}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+        const years = k.repeat !== "once" && year0 && y - year0 > 0 ? y - year0 : undefined;
+        out.push({ person: p, label: k.label, date, inDays, ...(years ? { years } : {}) });
+        break;
+      }
+    }
+  }
+  return out.sort((a, b) => a.inDays - b.inDays || a.person.name.localeCompare(b.person.name));
+}
+
+/** "hoy", "mañana", "en 3 días (6 dic)" */
+export function inDaysLabel(item) {
+  const [, m, d] = item.date.split("-").map(Number);
+  const when = item.inDays === 0 ? "hoy" : item.inDays === 1 ? "mañana" : `en ${item.inDays} días`;
+  return `${when} (${d} ${MONTHS_SHORT[m - 1]})`;
+}
+
+/** Sub-bloque del prompt con las fechas de la semana. */
+function upcomingDatesBlock(people, today) {
+  const up = upcomingKeyDates(people, today, 7);
+  if (!up.length) return "";
+  return `\n### Próximas fechas (7 días)\n${up.map((u) => `- ${u.label} de ${u.person.name}${u.years ? ` (${u.years} años)` : ""}: ${inDaysLabel(u)}`).join("\n")}`;
+}
+
+/** Una línea del directorio: nombre, apodos, relación, círculo, vínculos y nota. */
+function directoryLine(p, byId) {
+  const circle = p.circle && p.circle !== "otro" && PEOPLE_CIRCLES[p.circle] ? ` [${PEOPLE_CIRCLES[p.circle].label.toLowerCase()}]` : "";
+  const links = (p.links || []).map((l) => ({ ...l, other: byId.get(l.personId) })).filter((l) => l.other);
+  const linkTxt = links.length ? ` [${links.map((l) => `${l.label || "vínculo"} de: ${l.other.name}`).join("; ")}]` : "";
+  return `- ${p.name}${p.aliases?.length ? ` (también le dice: ${p.aliases.join(", ")})` : ""}${p.relation ? ` — ${p.relation}` : ""}${circle}${linkTxt}${p.note ? `. ${p.note}` : ""}`;
+}
+
+/**
+ * Orden del directorio antes de cortar en 40: más cercanas, con actividad reciente en la
+ * bitácora, las que escribió el usuario y por nombre. (opts.mentionedFirst: las nombradas antes)
+ */
+function orderPeople(people, { mentioned = null, lastActivityByPersonId = null } = {}) {
+  const act = (p) => (lastActivityByPersonId && (lastActivityByPersonId[p.id] || (lastActivityByPersonId.get && lastActivityByPersonId.get(p.id)))) || "";
+  return [...people].sort((a, b) =>
+    (mentioned ? mentioned.has(b.id) - mentioned.has(a.id) : 0)
+    || closenessOf(b) - closenessOf(a)
+    || String(act(b)).localeCompare(String(act(a)))
+    || (b.source === "user") - (a.source === "user")
+    || a.name.localeCompare(b.name));
+}
+
 /**
  * Bloque del prompt: el directorio completo y, para este mensaje, a quién nombra y qué
  * nombres no conoce.
@@ -236,9 +438,11 @@ export function buildPeopleBlock(userInput = "", opts = {}) {
   const m = findMentions(userInput, people);
   if (!people.length && !m.unknown.length) return "";
   const mentioned = new Set(m.known.map((p) => p.id));
-  const ordered = [...people].sort((a, b) => (mentioned.has(b.id) - mentioned.has(a.id)) || (b.source === "user") - (a.source === "user") || a.name.localeCompare(b.name));
-  const lines = ordered.slice(0, MAX_IN_PROMPT).map((p) => `- ${p.name}${p.aliases?.length ? ` (también le dice: ${p.aliases.join(", ")})` : ""}${p.relation ? ` — ${p.relation}` : ""}${p.note ? `. ${p.note}` : ""}`);
+  const byId = new Map(people.map((p) => [p.id, p]));
+  const ordered = orderPeople(people, { mentioned, lastActivityByPersonId: opts.lastActivityByPersonId });
+  const lines = ordered.slice(0, MAX_IN_PROMPT).map((p) => directoryLine(p, byId));
   let out = `\n\n## PERSONAS DE SU VIDA (directorio fijo: quién es quién)\nEscribe cada nombre EXACTAMENTE como aparece aquí. Nunca cambies un nombre por otro parecido ni inventes apodos. Alguien que no está en esta lista es otra persona: no la mezcles con nadie.${lines.length ? `\n${lines.join("\n")}` : "\n(todavía vacío)"}`;
+  out += upcomingDatesBlock(people, opts.today || todayLocalStr());
   const notes = [];
   if (m.known.length) notes.push(`- Nombra a: ${m.known.map((p) => `${p.name}${p.relation ? ` (${p.relation})` : ""}`).join("; ")}.`);
   for (const l of m.lookalikes) notes.push(`- "${l.said}" NO es ${l.person.name}: son nombres distintos aunque se parezcan. Llámala/llámalo "${l.said}".`);
@@ -247,6 +451,34 @@ export function buildPeopleBlock(userInput = "", opts = {}) {
   if (m.lookalikes.length && !plainUnknown.length) notes.push("- Si no sabes quién es, pregúntale de forma natural (y cuando te lo diga, guárdala con upsertPerson).");
   if (notes.length) out += `\n### En este mensaje\n${notes.join("\n")}`;
   return out;
+}
+
+/**
+ * El mismo bloque, partido en dos para el caché del prompt de Claude:
+ * - fixed: el directorio, en un orden que NO depende del mensaje (cambia solo si cambia el directorio).
+ * - dynamic: "En este mensaje" (a quién nombra, nombres que no conoce).
+ * @returns {{ fixed: string, dynamic: string }}
+ */
+export function buildPeopleBlockParts(userInput = "", opts = {}) {
+  const people = (opts.people || loadPeople()).filter((p) => !p.deleted);
+  const m = findMentions(userInput, people);
+  // Sin "nombradas primero": así este bloque no cambia con cada mensaje (caché)
+  const byId = new Map(people.map((p) => [p.id, p]));
+  const ordered = orderPeople(people, { lastActivityByPersonId: opts.lastActivityByPersonId });
+  const lines = ordered.slice(0, MAX_IN_PROMPT).map((p) => directoryLine(p, byId));
+  const fixed = people.length
+    ? `\n\n## PERSONAS DE SU VIDA (directorio fijo: quién es quién)\nEscribe cada nombre EXACTAMENTE como aparece aquí. Nunca cambies un nombre por otro parecido ni inventes apodos. Alguien que no está en esta lista es otra persona: no la mezcles con nadie.\n${lines.join("\n")}${upcomingDatesBlock(people, opts.today || todayLocalStr())}`
+    : "";
+  const notes = [];
+  if (m.known.length) notes.push(`- Nombra a: ${m.known.map((p) => `${p.name}${p.relation ? ` (${p.relation})` : ""}`).join("; ")}.`);
+  const byRole = findUniqueRoleMentions(userInput, people).filter((p) => !m.known.includes(p));
+  if (byRole.length) notes.push(`- Por su rol se refiere a: ${byRole.map((p) => `${p.name} (${p.relation})`).join("; ")}.`);
+  for (const l of m.lookalikes) notes.push(`- "${l.said}" NO es ${l.person.name}: son nombres distintos aunque se parezcan. Llámala/llámalo "${l.said}".`);
+  const plainUnknown = m.unknown.filter((u) => !m.lookalikes.some((l) => l.said === u));
+  if (plainUnknown.length) notes.push(`- Nombres que no están en el directorio: ${plainUnknown.map((u) => `"${u}"`).join(", ")}. Si es una persona y no sabes quién es, pregúntale de forma natural (y cuando te lo diga, guárdala con upsertPerson).`);
+  if (m.lookalikes.length && !plainUnknown.length) notes.push("- Si no sabes quién es, pregúntale de forma natural (y cuando te lo diga, guárdala con upsertPerson).");
+  const dynamic = notes.length ? `\n\n## PERSONAS — En este mensaje${people.length ? "" : " (el directorio está vacío)"}\n${notes.join("\n")}` : "";
+  return { fixed, dynamic };
 }
 
 /** Une el directorio local con el de la nube (por id; gana el más reciente). */

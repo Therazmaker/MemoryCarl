@@ -32,7 +32,7 @@ test("sin modo activo: Carl puede ofrecer el plan y se lee offerSolve", async ()
   stopSolve();
   const sent = fakeClaude('Uf, entiendo. ¿Quieres que lo bajemos a un plan?\n---NEURON_ACTIONS---\n{"intent":"respond","actions":[],"offerSolve":true}');
   const r = await requestClaudeChatReply({ userInput: "Me cortan la luz el viernes y no sé qué hacer" });
-  assert.match(sent().system[0].text, /OFRECER EL MODO ABC/);
+  assert.match(sent().system.map((b) => b.text).join("\n"), /OFRECER EL MODO ABC/);
   assert.equal(r.solve.offerSolve, true);
   assert.doesNotMatch(r.reply, /NEURON_ACTIONS/);
 });
@@ -41,7 +41,7 @@ test("con el modo hardcore activo: el prompt lo guía y se lee el plan", async (
   startSolve("hardcore");
   const sent = fakeClaude('Listo. Hoy a las 7:30 pm ves el recibo. Sin excusas.\n---NEURON_ACTIONS---\n{"intent":"respond","actions":[],"solveStep":"done","plan":{"title":"Pagar la luz","firstStepAt":"2026-11-25T19:30","steps":[{"text":"Ver el recibo","minutes":10}]}}');
   const r = await requestClaudeChatReply({ userInput: "ok, lo hago" });
-  const sys = sent().system[0].text;
+  const sys = sent().system.map((b) => b.text).join("\n");
   assert.match(sys, /MODO ABC ACTIVO \(🔥 Hardcore\)/);
   assert.doesNotMatch(sys, /OFRECER EL MODO ABC/);
   assert.equal(r.solve.solveStep, "done");

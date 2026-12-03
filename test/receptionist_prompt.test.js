@@ -37,7 +37,12 @@ test("Claude recibe el índice de la memoria y la nota del recepcionista", async
     memoryRecall: Array.from({ length: 5 }, (_, i) => ({ memory: { title: `Memoria ${i + 1}` }, snippet: "..." })),
   });
   assert.equal(r.reply, "Hola");
-  const system = body.system[0].text;
+  // Dos bloques: lo fijo (cacheado) y lo de este mensaje
+  assert.equal(body.system[0].cache_control?.type, "ephemeral");
+  assert.equal(body.system[1].cache_control, undefined);
+  assert.match(body.system[0].text, /## ÍNDICE DE TU MEMORIA/);
+  assert.doesNotMatch(body.system[0].text, /NOTA DEL RECEPCIONISTA|Memoria 5/, "lo del mensaje no va en el bloque cacheado");
+  const system = body.system.map((b) => b.text).join("\n");
   assert.match(system, /## ÍNDICE DE TU MEMORIA[\s\S]*persona: Papá \(mi viejo\)/);
   assert.match(system, /## NOTA DEL RECEPCIONISTA[\s\S]*importa: Papá, Mudanza a Miraflores/);
   assert.match(system, /'lo que te conté' = la mudanza/);

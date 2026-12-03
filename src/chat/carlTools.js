@@ -6,7 +6,7 @@
  * así que solo se paga por el texto que Carl lee de vuelta.
  */
 
-import { searchMemories, readMemory, searchNeurons, memoryTimeline } from "../memory/lifeSearch.js";
+import { searchMemories, readMemory, searchNeurons, memoryTimeline, normalize, terms } from "../memory/lifeSearch.js";
 
 import { moodById } from "../day/journal.js";
 
@@ -84,6 +84,25 @@ export const CARL_TOOLS = [
       },
     },
   },
+  {
+    name: "leer_bitacora",
+    description:
+      "Lee la bitácora (línea de tiempo) de las personas y cosas del usuario: hechos, favores, conflictos, promesas y cosas a vigilar, con fecha y cómo terminaron. " +
+      "Úsala cuando el contexto muestre '(N entradas; se muestran 6)' y necesites el resto, o cuando el usuario pregunte algo transversal " +
+      "('¿qué promesas tengo abiertas?', '¿qué conflictos tuve este año?', '¿qué ha pasado con Lucas?').",
+    input_schema: {
+      type: "object",
+      properties: {
+        entidad: { type: "string", description: "Nombre o apodo de la persona, proyecto, empresa o lugar. Opcional." },
+        tipo: { type: "string", enum: ["hecho", "favor", "conflicto", "promesa", "vigilar"], description: "Solo este tipo de entrada. Opcional." },
+        solo_abiertas: { type: "boolean", description: "Solo promesas y cosas a vigilar que siguen abiertas. Opcional." },
+        consulta: { type: "string", description: "Palabras a buscar en lo que pasó, la interpretación o el cierre. Opcional." },
+        desde: dateProp("Fecha mínima"),
+        hasta: dateProp("Fecha máxima"),
+        limite: { type: "integer", description: "Cuántas devolver, 1 a 25. Por defecto 12." },
+      },
+    },
+  },
 ];
 
 const clampInt = (v, lo, hi, def) => {
@@ -100,6 +119,9 @@ export function describeToolCall(name, input = {}) {
     case "leer_memoria": return "Leyó una memoria completa";
     case "leer_dia": return `Leyó tu día ${input.fecha || ""}`.trim();
     case "buscar_neuronas": return `Buscó en tu grafo: “${input.consulta || ""}”`;
+    case "leer_bitacora":
+      if (input.entidad) return `Revisó la bitácora de “${input.entidad}”${input.solo_abiertas ? " (lo abierto)" : ""}`;
+      return input.solo_abiertas ? "Revisó tus bitácoras abiertas" : `Revisó tus bitácoras${input.tipo ? ` (${input.tipo})` : ""}${input.consulta ? `: “${input.consulta}”` : ""}`;
     case "linea_de_tiempo": return `Revisó tu línea de tiempo${input.tema ? `: “${input.tema}”` : ""}${range ? ` (${range})` : ""}`;
     default: return name;
   }
@@ -157,7 +179,7 @@ export function readDay(days = [], date, maxChars = 6000) {
 }
 
 /**
- * Ejecuta una herramienta. data = { memories, neurons, days }.
+ * Ejecuta una herramienta. data = { memories, neurons, days, entityLog, people }.
  * Devuelve { content: string (JSON para Claude), summary: { label, count, ids } }.
  */
 export function runCarlTool(name, input = {}, data = {}) {
@@ -197,6 +219,15 @@ export function runCarlTool(name, input = {}, data = {}) {
       const res = searchNeurons(neurons, { query: String(input.consulta || ""), limit: clampInt(input.limite, 1, 10, 6) });
       return { content: JSON.stringify({ resultados: res }), summary: { label, count: res.length, ids: [] } };
     }
+    if (name === "leer_bitacora") {
+      const res = readEntityLog(input, data);
+      const nota = res.entradas.length ? undefined
+        : (input.entidad ? "No hay nada en la bitácora de esa persona o cosa con esos filtros. Prueba sin filtros o con otro nombre." : "Nada en la bitácora con esos filtros.");
+      return {
+        content: JSON.stringify({ ...res, ...(nota ? { nota } : {}) }),
+        summary: { label, count: res.entradas.length, ids: [] },
+      };
+    }
     if (name === "linea_de_tiempo") {
       const res = memoryTimeline(memories, {
         query: String(input.tema || ""),
@@ -211,6 +242,69 @@ export function runCarlTool(name, input = {}, data = {}) {
   } catch (err) {
     return { content: JSON.stringify({ error: err?.message || "Error en la búsqueda" }), summary: { label, count: 0, ids: [] }, isError: true };
   }
+}
+
+// ---------------------------------------------------------------- bitácora (leer_bitacora)
+// Sin importar entityLog.js (que arrastra el almacenamiento del navegador): datos en data.entityLog y data.people.
+
+const OPEN_KINDS = new Set(["promesa", "vigilar"]);
+const LOG_KIND_NAMES = new Set(["hecho", "favor", "conflicto", "promesa", "vigilar"]);
+const normName = (s = "") => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+const personNames = (p) => [p?.name, ...(p?.aliases || [])].map(normName).filter(Boolean);
+const isOpenLog = (e) => OPEN_KINDS.has(e.kind) && e.status !== "closed";
+
+/** Entradas de la bitácora que piden los filtros, con el nombre vivo de cada persona. */
+export function readEntityLog(input = {}, data = {}) {
+  const people = (Array.isArray(data.people) ? data.people : []).filter((p) => p && !p.deleted);
+  const log = (Array.isArray(data.entityLog) ? data.entityLog : []).filter((e) => e && !e.deleted && e.entityKey && e.date);
+  const personByKey = new Map(people.map((p) => [`person:${p.id}`, p]));
+  const nameOf = (e) => personByKey.get(e.entityKey)?.name || e.entityName || "";
+
+  let list = log;
+  const entidad = String(input.entidad || "").trim();
+  if (entidad) {
+    const n = normName(entidad);
+    const person = people.find((p) => personNames(p).includes(n));
+    let keys;
+    if (person) keys = new Set([`person:${person.id}`]);
+    else {
+      keys = new Set(log.filter((e) => normName(nameOf(e)) === n).map((e) => e.entityKey));
+      if (!keys.size && n.length >= 3) keys = new Set(log.filter((e) => normName(nameOf(e)).includes(n)).map((e) => e.entityKey));
+    }
+    list = list.filter((e) => keys.has(e.entityKey));
+  }
+  const tipo = LOG_KIND_NAMES.has(input.tipo) ? input.tipo : "";
+  if (tipo) list = list.filter((e) => e.kind === tipo);
+  if (input.solo_abiertas === true) list = list.filter(isOpenLog);
+  const desde = dateOrEmpty(input.desde);
+  const hasta = dateOrEmpty(input.hasta);
+  if (desde) list = list.filter((e) => e.date.slice(0, desde.length) >= desde);
+  if (hasta) list = list.filter((e) => e.date.slice(0, hasta.length) <= hasta);
+  const q = terms(String(input.consulta || ""));
+  if (q.length) {
+    list = list.filter((e) => {
+      const have = new Set(terms(`${e.what || ""} ${e.meaning || ""} ${e.outcomeNote || ""} ${nameOf(e)}`));
+      return q.every((t) => have.has(t)) || normalize(`${e.what} ${e.meaning || ""}`).includes(normalize(String(input.consulta)).trim());
+    });
+  }
+  list = [...list].sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  const limit = clampInt(input.limite, 1, 25, 12);
+  const entradas = list.slice(0, limit).map((e) => {
+    const open = isOpenLog(e);
+    return {
+      id: e.id,
+      entidad: nameOf(e),
+      tipo_entidad: e.entityType || "cosa",
+      fecha: e.date,
+      ...(e.dateApprox ? { fecha_aprox: true } : {}),
+      tipo: e.kind,
+      hecho: e.what,
+      ...(e.meaning ? { interpretacion: `${e.meaning} (interpretación del usuario, NO un hecho)` } : {}),
+      ...(OPEN_KINDS.has(e.kind) ? { abierto: open } : {}),
+      ...(e.status === "closed" ? { cierre: { resultado: e.outcome === "no_paso" ? "no pasó" : "pasó", ...(e.outcomeNote ? { nota: e.outcomeNote } : {}), fecha_cierre: e.closedAt || null } } : {}),
+    };
+  });
+  return { entradas, total_coincidencias: list.length };
 }
 
 /**
@@ -230,7 +324,8 @@ export async function runCarlToolAsync(name, input = {}, data = {}) {
 export const CARL_TOOLS_PROMPT = `
 
 ## TU MEMORIA LARGA (herramientas)
-Tienes herramientas para buscar en la historia del usuario: buscar_memorias, leer_memoria, leer_dia, buscar_neuronas y linea_de_tiempo.
+Tienes herramientas para buscar en la historia del usuario: buscar_memorias, leer_memoria, leer_dia, buscar_neuronas, linea_de_tiempo y leer_bitacora.
+- leer_bitacora lee la línea de tiempo de personas y cosas (favores, conflictos, promesas, cosas a vigilar). Úsala cuando arriba veas "(N entradas; se muestran 6)" y te falte el resto, o cuando pregunte algo transversal ("¿qué promesas tengo abiertas?", "¿qué conflictos tuve este año?"). Lo que trae como "interpretacion" es lo que el usuario pensó o temió, no un hecho.
 - buscar_memorias también encuentra lo que el usuario escribió en su Diario y en el chat de cada día.
 - Si el usuario dice que algo está registrado en una fecha, usa leer_dia con esa fecha antes de responder. Nunca le digas que no lo tienes sin haber buscado.
 - Úsalas cuando lo que dice el usuario toque su pasado, una persona, un patrón o algo que no está en el contexto de arriba. No las uses para charla trivial.

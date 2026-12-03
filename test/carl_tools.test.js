@@ -57,7 +57,7 @@ test("neuronas con sus conexiones y línea de tiempo", () => {
 });
 
 test("herramientas de Carl: esquema, ejecución y resumen", () => {
-  assert.deepEqual(CARL_TOOLS.map((t) => t.name), ["buscar_memorias", "leer_memoria", "leer_dia", "buscar_neuronas", "linea_de_tiempo"]);
+  assert.deepEqual(CARL_TOOLS.map((t) => t.name), ["buscar_memorias", "leer_memoria", "leer_dia", "buscar_neuronas", "linea_de_tiempo", "leer_bitacora"]);
   for (const t of CARL_TOOLS) assert.equal(t.input_schema.type, "object");
   const out = runCarlTool("buscar_memorias", { consulta: "deuda", limite: 50 }, { memories, neurons });
   const parsed = JSON.parse(out.content);
@@ -119,4 +119,48 @@ test("leer_dia devuelve todo lo de una fecha", () => {
   assert.ok(runCarlTool("leer_dia", { fecha: "ayer" }, { days }).isError);
   const res = JSON.parse(runCarlTool("leer_memoria", { id: "dia_2026-11-24" }, { days }).content);
   assert.match(res.text, /tranquilo/);
+});
+
+test("leer_bitacora: por persona o apodo (más de 6), abiertas, tipo, palabras y fechas", () => {
+  const people = [
+    { id: "p_lu", name: "Lucas", aliases: ["Lucho"], relation: "amigo" },
+    { id: "p_old", name: "Viejo", deleted: true },
+  ];
+  const e = (id, entityKey, entityName, date, kind, what, extra = {}) => ({ id, entityKey, entityType: entityKey.startsWith("person:") ? "person" : "empresa", entityName, date, kind, what, createdAt: `${date}T10:00:00Z`, ...extra });
+  const entityLog = [
+    ...Array.from({ length: 8 }, (_, i) => e(`l${i}`, "person:p_lu", "Lucas viejo nombre", `2026-0${i + 1}-10`, "hecho", `Salimos a correr ${i}`)),
+    e("lp", "person:p_lu", "Lucas", "2026-10-01", "promesa", "Prometió devolverme los S/ 200", { status: "open", meaning: "Creo que no lo hará", direction: "to_me" }),
+    e("lc", "person:p_lu", "Lucas", "2026-11-01", "conflicto", "Discutimos por la plata"),
+    e("lv", "empresa:rimac", "Rimac", "2025-12-20", "vigilar", "Podrían no renovarme", { status: "closed", outcome: "no_paso", outcomeNote: "Me renovaron", closedAt: "2026-01-15" }),
+    e("ld", "empresa:rimac", "Rimac", "2026-02-01", "hecho", "Borrada", { deleted: true }),
+  ];
+  const data = { entityLog, people };
+  const call = (input) => JSON.parse(runCarlTool("leer_bitacora", input, data).content);
+
+  const all = call({ entidad: "lucho" });
+  assert.equal(all.total_coincidencias, 10);
+  assert.equal(all.entradas.length, 10);
+  assert.equal(all.entradas[0].id, "lc", "más reciente primero");
+  assert.ok(all.entradas.every((x) => x.entidad === "Lucas"), "siempre el nombre vivo del directorio");
+  const promesa = all.entradas.find((x) => x.id === "lp");
+  assert.equal(promesa.abierto, true);
+  assert.match(promesa.interpretacion, /interpretación del usuario/);
+
+  const open = call({ solo_abiertas: true });
+  assert.deepEqual(open.entradas.map((x) => x.id), ["lp"]);
+
+  const vig = call({ tipo: "vigilar" });
+  assert.equal(vig.entradas[0].cierre.resultado, "no pasó");
+  assert.equal(vig.entradas[0].cierre.nota, "Me renovaron");
+  assert.equal(vig.entradas[0].abierto, false);
+
+  assert.deepEqual(call({ consulta: "plata" }).entradas.map((x) => x.id), ["lc"]);
+  assert.deepEqual(call({ consulta: "renovaron" }).entradas.map((x) => x.id), ["lv"]);
+  assert.deepEqual(call({ desde: "2026-10", hasta: "2026-10-31" }).entradas.map((x) => x.id), ["lp"]);
+  assert.equal(call({ desde: "2026" }).total_coincidencias, 10, "Rimac 2025 queda fuera y la borrada no cuenta");
+  assert.equal(call({ entidad: "Lucas", limite: 3 }).entradas.length, 3);
+  assert.equal(call({ entidad: "Rimac" }).entradas.length, 1);
+  assert.match(call({ entidad: "Nadie" }).nota, /No hay nada/);
+  assert.equal(describeToolCall("leer_bitacora", { entidad: "Lucas" }), "Revisó la bitácora de “Lucas”");
+  assert.equal(describeToolCall("leer_bitacora", { solo_abiertas: true }), "Revisó tus bitácoras abiertas");
 });

@@ -17,8 +17,8 @@ import { buildOpenThreadsPromptBlock } from "../chat/openThreads.js";
 import { CARL_TOOLS, CARL_TOOLS_PROMPT, CARL_TOOL_LIMITS, runCarlToolAsync } from "../chat/carlTools.js";
 import { buildRecentDaysPromptBlock, buildRecentJournalBlock, buildRecentFinanceBlock } from "../chat/recentContext.js";
 import { GROUNDING_RULES, buildHistoryMessages } from "../chat/grounding.js";
-import { buildPeopleBlock } from "../chat/peopleDirectory.js";
-import { buildEntityLogBlock } from "../chat/entityLog.js";
+import { buildPeopleBlockParts, loadPeople } from "../chat/peopleDirectory.js";
+import { buildEntityLogBlock, buildOpenRadarBlock, lastActivityByPerson } from "../chat/entityLog.js";
 import { buildCorrectionsBlock } from "../chat/corrections.js";
 import { buildUserStatusBlock } from "../chat/userStatusBlock.js";
 import { buildIndexPromptBlock, buildReceptionPromptBlock } from "../chat/receptionist.js";
@@ -168,31 +168,49 @@ IMPORTANTE: El JSON de acciones debe ir SIEMPRE al final, después de ---NEURON_
  * Construye el prompt de sistema y los mensajes para la API de Claude.
  */
 function buildClaudePayload({ userInput, context = [], history = [], insights = [], temporalContext = null, dayContext = null, memoryRecall = [], conversationSession = null, financeContext = null, reception = null, memoryIndex = null }) {
-  let systemContent = NEUROCHAT_CLAUDE_SYSTEM_PROMPT;
+  // El prompt va en dos partes para el caché de Anthropic:
+  // - fixedContent: lo que NO depende del mensaje (se cachea y se cobra ~10% desde el 2.º turno).
+  // - systemContent: lo de este mensaje (personas nombradas, bitácora, recuerdos…).
+  // Cualquier cosa que cambie con el mensaje tiene que ir en la segunda, o rompe el caché.
+  let fixedContent = NEUROCHAT_CLAUDE_SYSTEM_PROMPT;
 
   // Fecha local de hoy: la IA la necesita para fechar etapas y entender "ayer", "el lunes"…
-  systemContent += `\n\n## HOY\nHoy es ${todayLongStr()}.`;
+  fixedContent += `\n\n## HOY\nHoy es ${todayLongStr()}.`;
 
   // Quién es quién (siempre) y lo que el usuario ya corrigió (manda sobre todo lo demás)
-  systemContent += buildPeopleBlock(userInput);
-  // Línea de tiempo de quien nombra (qué ha pasado con esa persona o cosa, y lo que sigue abierto)
-  systemContent += buildEntityLogBlock(userInput);
-  systemContent += buildCorrectionsBlock();
+  // La actividad reciente solo decide el corte si hay más de 40 personas (así el bloque fijo cambia poco)
+  let peopleParts;
+  try {
+    const allPeople = loadPeople().filter((p) => !p.deleted);
+    peopleParts = buildPeopleBlockParts(userInput, allPeople.length > 40 ? { lastActivityByPersonId: lastActivityByPerson() } : {});
+  } catch (_) { peopleParts = buildPeopleBlockParts(userInput); }
+  fixedContent += peopleParts.fixed;
+  fixedContent += buildCorrectionsBlock();
 
   // Índice de la memoria: Carl sabe QUÉ sabe del usuario (y lo busca si no tiene el detalle)
-  systemContent += buildIndexPromptBlock(memoryIndex);
+  fixedContent += buildIndexPromptBlock(memoryIndex);
 
-  // CAPA 1: SITUACIÓN ACTUAL (Hechos Vigentes)
+  // CAPA 2: HILOS ABIERTOS (Pendientes)
+  const openThreadsBlock = buildOpenThreadsPromptBlock();
+  if (openThreadsBlock.blockText) {
+    fixedContent += openThreadsBlock.blockText;
+  }
+
+  // ---- Desde aquí, lo que depende de este mensaje
+  let systemContent = "";
+  systemContent += peopleParts.dynamic;
+
+  // CAPA 1: SITUACIÓN ACTUAL (Hechos Vigentes). Depende del mensaje (dinero y salud solo si los toca)
   const lifeFactsBlock = buildLifeFactsPromptBlock(userInput);
   if (lifeFactsBlock.blockText) {
     systemContent += lifeFactsBlock.blockText;
   }
 
-  // CAPA 2: HILOS ABIERTOS (Pendientes)
-  const openThreadsBlock = buildOpenThreadsPromptBlock();
-  if (openThreadsBlock.blockText) {
-    systemContent += openThreadsBlock.blockText;
-  }
+  // Línea de tiempo de quien nombra (o de quien se viene hablando, o señaló el recepcionista)
+  const logKeys = [];
+  systemContent += buildEntityLogBlock(userInput, { history, reception, usedKeys: logKeys });
+  // Lo abierto que ya toca revisar (sin repetir lo de arriba)
+  systemContent += buildOpenRadarBlock({ excludeKeys: logKeys });
 
   // CAPA 3: DÍAS RECIENTES
   const recentDaysBlock = buildRecentDaysPromptBlock();
@@ -302,7 +320,7 @@ function buildClaudePayload({ userInput, context = [], history = [], insights = 
     }
   }
 
-  return { systemContent, messages: formattedMessages };
+  return { systemFixed: fixedContent, systemDynamic: systemContent.replace(/^\s+/, ""), systemContent: fixedContent + systemContent, messages: formattedMessages };
 }
 
 function splitReplyAndActions(fullText) {
@@ -347,7 +365,7 @@ export async function requestClaudeChatReply(payload, onRetryProgress = null) {
     return null;
   }
 
-  const { systemContent, messages } = buildClaudePayload(payload);
+  const { systemFixed, systemDynamic, messages } = buildClaudePayload(payload);
   // Memoria larga: si hay de dónde sacar datos, Carl puede buscar en la historia del usuario
   const toolData = typeof payload?.toolData === "function" ? payload.toolData : null;
   const useTools = Boolean(toolData) && getNeuroChatSettings().carlTools !== false;
@@ -358,11 +376,14 @@ export async function requestClaudeChatReply(payload, onRetryProgress = null) {
     model: modelToUse,
     ...params.body,
     system: [
+      // 1) Lo fijo (se cachea): reglas, hoy, directorio, correcciones, índice, pendientes, herramientas
       {
         type: "text",
-        text: useTools ? systemContent + CARL_TOOLS_PROMPT : systemContent,
+        text: useTools ? systemFixed + CARL_TOOLS_PROMPT : systemFixed,
         cache_control: { type: "ephemeral" },
       },
+      // 2) Lo de este mensaje (sin caché)
+      ...(systemDynamic ? [{ type: "text", text: systemDynamic }] : []),
     ],
     ...(useTools ? { tools: CARL_TOOLS, tool_choice: { type: "auto" } } : {}),
   };

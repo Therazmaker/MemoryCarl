@@ -18,7 +18,9 @@ import { isOllamaConfigured, requestOllamaChatReply, requestOllamaNeuronGenerati
 import { isClaudeConfigured, requestClaudeChatReply, getClaudeSettings } from "../services/claudeClient.js";
 import { runReceptionist, buildMemoryIndex } from "../chat/receptionist.js";
 import { searchMemories } from "../memory/lifeSearch.js";
+import { dayDocsAsMemories } from "../chat/carlTools.js";
 import { loadPeople } from "../chat/peopleDirectory.js";
+import { loadLog } from "../chat/entityLog.js";
 import { dedupeGeneratedNeurons } from "./dedup.js";
 import { shouldUsePremiumGeneration } from "./premiumPolicy.js";
 import { incrementPremiumUsage } from "./premiumUsage.js";
@@ -580,7 +582,8 @@ export async function processNeuroInput(userInput, options = {}) {
   // Búsquedas que pidió el recepcionista ("mudanza papá") en el diario
   if (reception?.searches?.length) {
     try {
-      const mems = getAllMemories();
+      // Memorias + Diario + resúmenes de días (sin el chat crudo, que ya está en el historial)
+      const mems = [...getAllMemories(), ...dayDocsAsMemories(getAllDays()).filter((d) => d.source === "diario" || d.source === "dia")];
       const memById = new Map(mems.map((m) => [m.id, m]));
       const seen = new Set(memoryRecallResult.ranked.map((r) => r.memory?.id));
       for (const q of reception.searches) {
@@ -693,7 +696,7 @@ export async function processNeuroInput(userInput, options = {}) {
         reception,
         memoryIndex: reception?.index || buildMemoryIndex(finalNeurons, loadPeople()),
         // Memoria larga: Carl puede buscar en memorias y neuronas cuando lo necesite
-        toolData: () => ({ memories: getAllMemories(), neurons: getAllNeurons(), days: getAllDays(), semanticSearch: (q) => semanticMemoryScores(q) }),
+        toolData: () => ({ memories: getAllMemories(), neurons: getAllNeurons(), days: getAllDays(), entityLog: loadLog(), people: loadPeople(), semanticSearch: (q) => semanticMemoryScores(q) }),
       }, options.onRetryProgress);
 
       if (claudeResult?.toolCalls?.length) {

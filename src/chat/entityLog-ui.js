@@ -23,7 +23,18 @@ import {
   renameEntity,
   agoLabel,
   suggestFromMemories,
+  memorySourceKind,
+  snoozeLogEntry,
+  listOpenEntries,
+  calibrationStats,
+  calibrationEvidence,
+  buildGlobalTimeline,
+  directionLabel,
+  reviewStatus,
+  addDaysStr,
+  convertThingToPerson,
 } from "./entityLog.js";
+import { loadPeople, closenessOf } from "./peopleDirectory.js";
 import { formatShortDate } from "./lifeFacts.js";
 import { todayLocalStr } from "./lifeDates.js";
 
@@ -35,7 +46,18 @@ export const logUiState = {
   closingId: null,     // entrada abierta que se está cerrando
   editingId: null,     // entrada que se está editando
   renameKey: null,     // cosa (no persona) a la que se le cambia el nombre
+  prefill: null,       // { key, what, date, sourceMemoryId } para abrir "anotar" ya lleno desde una memoria
+  gotoPeople: false,   // pedido para que Ahora cambie a la sub-vista Personas (lo lee neurochat-ui)
+  tlKind: "",          // Cronología: filtro por tipo
+  tlQuery: "",         // Cronología: búsqueda
+  tlLimit: 40,         // Cronología: cuántas se muestran
 };
+
+const DIRECTION_KINDS = ["favor", "promesa"];
+const OPEN_KINDS = Object.keys(LOG_KINDS).filter((k) => LOG_KINDS[k].open);
+
+const SOURCE_BADGE = { diario: "📓 Diario", dia: "📅 Día", memoria: "🧠 Memoria" };
+const isoDate = (d) => (/^\d{4}-\d{2}-\d{2}/.test(String(d || "")) ? String(d).slice(0, 10) : "");
 
 function esc(str) {
   return String(str ?? "")
@@ -58,6 +80,128 @@ function typeOptions(selected = "proyecto") {
     .filter(([k]) => k !== "person")
     .map(([k, m]) => `<option value="${k}" ${k === selected ? "selected" : ""}>${m.icon} ${esc(m.label)}</option>`)
     .join("");
+}
+
+/** Nombre de quien es la línea (para "Lucas → a ti"). */
+function lineName(entityKey) {
+  if (entityKey?.startsWith("person:")) return loadPeople().find((p) => entityKeyOf("person", p.id) === entityKey && !p.deleted)?.name || "";
+  return loadLog().find((e) => e.entityKey === entityKey && !e.deleted)?.entityName || "";
+}
+
+const personName = (key, people) => people.find((p) => !p.deleted && entityKeyOf("person", p.id) === key)?.name || "";
+
+/**
+ * "¿Quién más estuvo?": chips que se prenden o apagan sin volver a pintar (máx 4).
+ * Sugiere a los vinculados con la persona de la línea y a los más cercanos.
+ */
+function renderWithPicker(ownKey, selected = []) {
+  const people = loadPeople().filter((p) => !p.deleted);
+  if (people.length < (ownKey.startsWith("person:") ? 2 : 1)) return "";
+  const keyOf = (p) => entityKeyOf("person", p.id);
+  const own = ownKey.startsWith("person:") ? people.find((p) => keyOf(p) === ownKey) : null;
+  const linked = new Set((own?.links || []).map((l) => `person:${l.personId}`));
+  const candidates = people.filter((p) => keyOf(p) !== ownKey && !selected.includes(keyOf(p)));
+  const sugg = [...candidates]
+    .sort((a, b) => linked.has(keyOf(b)) - linked.has(keyOf(a)) || closenessOf(b) - closenessOf(a) || a.name.localeCompare(b.name))
+    .slice(0, 3);
+  const rest = candidates.filter((p) => !sugg.includes(p)).sort((a, b) => a.name.localeCompare(b.name));
+  const chip = (key, name, on) => `<button type="button" class="ncTlChip ${on ? "ncTlChip--on" : ""}" data-log="with-toggle" data-with-key="${esc(key)}">${esc(name)}${on ? " ✕" : ""}</button>`;
+  return `
+    <div class="ncLogWith" data-log-with>
+      <div class="ncLogWithHead">¿Quién más estuvo? <span>máx 4</span></div>
+      <div class="ncTlChips">
+        ${selected.map((k) => chip(k, personName(k, people) || "?", true)).join("")}
+        ${sugg.map((p) => chip(keyOf(p), p.name, false)).join("")}
+        ${rest.length ? `<select class="ncSettingsInput ncLogWithSel" data-log-with-add><option value="">＋ otra…</option>${rest.map((p) => `<option value="${esc(keyOf(p))}">${esc(p.name)}</option>`).join("")}</select>` : ""}
+      </div>
+    </div>`;
+}
+
+/** Claves elegidas en "¿Quién más estuvo?" (o null si el formulario no lo tiene). */
+function readWithKeys(card) {
+  const box = card?.querySelector("[data-log-with]");
+  if (!box) return null;
+  return [...box.querySelectorAll('[data-log="with-toggle"].ncTlChip--on')].map((b) => b.dataset.withKey).slice(0, 4);
+}
+
+function setWithChip(btn, on) {
+  btn.classList.toggle("ncTlChip--on", on);
+  const name = btn.textContent.replace(/\s*✕$/, "");
+  btn.textContent = on ? `${name} ✕` : name;
+}
+
+/** Elegir a alguien en "＋ otra…": se suma como chip prendido. */
+export function handleWithSelect(target) {
+  if (!target?.matches?.("[data-log-with-add]") || !target.value) return false;
+  const box = target.closest("[data-log-with]");
+  const opt = target.selectedOptions?.[0];
+  if (!box || !opt) return false;
+  if (box.querySelectorAll('[data-log="with-toggle"].ncTlChip--on').length >= 4) { target.value = ""; return true; }
+  target.insertAdjacentHTML("beforebegin", `<button type="button" class="ncTlChip ncTlChip--on" data-log="with-toggle" data-with-key="${esc(target.value)}">${esc(opt.textContent)} ✕</button>`);
+  opt.remove();
+  target.value = "";
+  if (target.options.length <= 1) target.remove();
+  return true;
+}
+
+/**
+ * Campos que dependen del tipo: ¿de quién hacia quién? (favor, promesa) y "revisar el…"
+ * (promesa, vigilar). Se muestran u ocultan al cambiar el tipo, sin volver a pintar.
+ */
+function kindExtraFields(kind, { direction = "", reviewAt = "", name = "" } = {}) {
+  const who = name || "Esa persona";
+  const dirs = [
+    ["to_me", `${who} → a ti`],
+    ["from_me", `Tú → a ${name || "ella"}`],
+    ["mutual", "Mutuo"],
+  ];
+  return `
+    <div class="ncLogExtra" data-log-when="dir" ${DIRECTION_KINDS.includes(kind) ? "" : "hidden"}>
+      <div class="ncLogFieldLabel">¿De quién hacia quién? <span class="ncLogOpt">(opcional)</span></div>
+      <input type="hidden" data-log-field="direction" value="${esc(direction)}" />
+      <div class="ncLogSeg">${dirs.map(([v, l]) => `<button type="button" class="ncLogSegBtn ${direction === v ? "ncLogSegBtn--on" : ""}" data-log="dir-pick" data-value="${v}">${esc(l)}</button>`).join("")}</div>
+    </div>
+    <div class="ncLogExtra" data-log-when="review" ${OPEN_KINDS.includes(kind) ? "" : "hidden"}>
+      <div class="ncLogFieldLabel">Revisar el… <span class="ncLogOpt">(opcional; puede ser una fecha futura)</span></div>
+      <div class="ncNowRow">
+        <input class="ncSettingsInput" type="date" data-log-field="reviewAt" value="${esc(reviewAt)}" min="2000-01-01" />
+        <button type="button" class="ncGhostBtn" data-log="review-pick" data-days="7">+7d</button>
+        <button type="button" class="ncGhostBtn" data-log="review-pick" data-days="30">+30d</button>
+      </div>
+    </div>`;
+}
+
+/** Al cambiar el tipo en un formulario, mostrar u ocultar los campos que dependen de él. */
+export function handleLogChange(target) {
+  if (!target?.matches?.('select[data-log-field="kind"]')) return false;
+  const card = target.closest("[data-log-card]");
+  if (!card) return false;
+  const k = target.value;
+  card.querySelector('[data-log-when="dir"]')?.toggleAttribute("hidden", !DIRECTION_KINDS.includes(k));
+  card.querySelector('[data-log-when="review"]')?.toggleAttribute("hidden", !OPEN_KINDS.includes(k));
+  return true;
+}
+
+/** Lee los campos de un formulario de bitácora. */
+function cardFields(card) {
+  const f = (n) => card?.querySelector(`[data-log-field="${n}"]`)?.value ?? "";
+  const kind = f("kind");
+  return {
+    f,
+    kind,
+    direction: DIRECTION_KINDS.includes(kind) ? f("direction") : "",
+    reviewAt: OPEN_KINDS.includes(kind) ? f("reviewAt") : "",
+  };
+}
+
+/** Barrita con la calibración de una persona o cosa (solo con datos suficientes). */
+export function renderCalibrationChips(stats) {
+  const ev = calibrationEvidence(stats);
+  const chips = [];
+  if (ev.vigilar) chips.push(`👀 alertas: <b class="ncC--g">${stats.vigilar.paso} ${stats.vigilar.paso === 1 ? "pasó" : "pasaron"}</b> · <b>${stats.vigilar.noPaso} no</b>`);
+  if (ev.promesa) chips.push(`🗣 promesas: <b class="ncC--g">${stats.promesa.cumplida} ${stats.promesa.cumplida === 1 ? "cumplida" : "cumplidas"}</b> · <b class="ncC--r">${stats.promesa.incumplida} no</b>`);
+  if (ev.favor) chips.push(`🤝 favores: <b class="ncC--b">${stats.favor.toMe} a ti</b> · <b class="ncC--v">${stats.favor.fromMe} ${stats.favor.fromMe === 1 ? "tuyo" : "tuyos"}</b>`);
+  return chips.length ? `<div class="ncLogCalib">${chips.map((c) => `<span class="ncLogCalibChip">${c}</span>`).join("")}</div>` : "";
 }
 
 /** Resumen corto para la fila de la persona: "📜 5 · 👀 1". */
@@ -83,8 +227,10 @@ function renderEditForm(e) {
           <select class="ncSettingsInput" data-log-field="kind">${kindOptions(e.kind)}</select>
           <input class="ncSettingsInput" type="date" data-log-field="date" value="${esc(e.date)}" max="${todayLocalStr()}" />
         </div>
+        ${kindExtraFields(e.kind, { direction: e.direction || "", reviewAt: e.reviewAt || "", name: lineName(e.entityKey) })}
         <textarea class="ncSettingsInput" data-log-field="what" rows="4" maxlength="280" placeholder="Qué pasó (el hecho)">${esc(e.what)}</textarea>
         <textarea class="ncSettingsInput" data-log-field="meaning" rows="3" maxlength="280" placeholder="Qué piensas o temes de eso (opcional)">${esc(e.meaning || "")}</textarea>
+        ${renderWithPicker(e.entityKey, e.withKeys || [])}
         <div class="ncNowRow">
           <button class="ncActionBtn ncActionBtnPrimary" data-log="edit-save" data-id="${esc(e.id)}">Guardar</button>
           <button class="ncActionBtn" data-log="edit-cancel">Cancelar</button>
@@ -93,36 +239,72 @@ function renderEditForm(e) {
     </li>`;
 }
 
-function renderEntry(e, today) {
+/** En una promesa, "pasó" se lee "cumplió". */
+function outcomeLabels(kind) {
+  return kind === "promesa" ? { yes: "Cumplió", no: "No cumplió" } : { yes: "Pasó", no: "No pasó" };
+}
+
+function directionTag(e) {
+  const d = directionLabel(e);
+  return d ? ` <span class="ncLogTag ncLogTag--dir">${esc(d)}</span>` : "";
+}
+
+function reviewTag(e, today) {
+  const rs = reviewStatus(e, today);
+  if (!rs) return "";
+  const label = rs.state === "soon" ? `revisar el ${formatShortDate(e.reviewAt)}` : rs.label;
+  return `<div class="ncLogTagRow"><span class="ncLogTag ncLogTag--${rs.state}">⏰ ${esc(label)}</span></div>`;
+}
+
+function renderCloser(e) {
+  const L = outcomeLabels(e.kind);
+  return `
+    <div class="ncLogCloser">
+      <input class="ncSettingsInput" data-log-field="outcomeNote" maxlength="200" placeholder="¿Cómo terminó? (opcional)" />
+      <div class="ncNowRow">
+        <button class="ncGhostBtn ncGhostBtn--ok" data-log="close" data-id="${esc(e.id)}" data-outcome="paso">✓ ${L.yes}</button>
+        <button class="ncGhostBtn" data-log="close" data-id="${esc(e.id)}" data-outcome="no_paso">✗ ${L.no}</button>
+        <button class="ncGhostBtn" data-log="close-cancel">Cancelar</button>
+      </div>
+    </div>`;
+}
+
+/** "👥 con: Ana" o "↪ en la línea de Lucas" cuando la entrada se comparte. */
+function withLine(e, viewKey) {
+  const people = loadPeople();
+  const nameOf = (k) => personName(k, people) || (k === e.entityKey ? e.entityName : "");
+  const others = (e.withKeys || []).filter((k) => k !== viewKey).map(nameOf).filter(Boolean);
+  const fromOther = viewKey && e.entityKey !== viewKey ? nameOf(e.entityKey) || e.entityName : "";
+  if (!others.length && !fromOther) return "";
+  return `<div class="ncLogWithTag">${fromOther ? `↪ de la línea de <b>${esc(fromOther)}</b>` : ""}${fromOther && others.length ? " · " : ""}${others.length ? `👥 con: ${esc(others.join(", "))}` : ""}</div>`;
+}
+
+function renderEntry(e, today, viewKey = "") {
   if (logUiState.editingId === e.id) return renderEditForm(e);
   const meta = kindMeta(e.kind);
   const open = isOpenEntry(e);
   const closed = e.status === "closed";
   const closing = logUiState.closingId === e.id;
+  const L = outcomeLabels(e.kind);
   const outcome = closed
-    ? `<div class="ncLogOutcome ncLogOutcome--${(e.outcome === "no_paso") === (e.kind === "vigilar") ? "good" : "bad"}">${e.outcome === "no_paso" ? "✗ No pasó" : "✓ Pasó"} · ${formatShortDate(e.closedAt)}${e.outcomeNote ? ` — ${esc(e.outcomeNote)}` : ""}</div>`
+    ? `<div class="ncLogOutcome ncLogOutcome--${(e.outcome === "no_paso") === (e.kind === "vigilar") ? "good" : "bad"}">${e.outcome === "no_paso" ? `✗ ${L.no}` : `✓ ${L.yes}`} · ${formatShortDate(e.closedAt)}${e.outcomeNote ? ` — ${esc(e.outcomeNote)}` : ""}</div>`
     : "";
-  const closer = closing ? `
-    <div class="ncLogCloser">
-      <input class="ncSettingsInput" data-log-field="outcomeNote" maxlength="200" placeholder="¿Cómo terminó? (opcional)" />
-      <div class="ncNowRow">
-        <button class="ncGhostBtn ncGhostBtn--ok" data-log="close" data-id="${esc(e.id)}" data-outcome="paso">✓ Pasó</button>
-        <button class="ncGhostBtn" data-log="close" data-id="${esc(e.id)}" data-outcome="no_paso">✗ No pasó</button>
-        <button class="ncGhostBtn" data-log="close-cancel">Cancelar</button>
-      </div>
-    </div>` : "";
+  const closer = closing ? renderCloser(e) : "";
   return `
     <li class="ncLogItem ${open ? "ncLogItem--open" : ""} ${closed ? "ncLogItem--closed" : ""}" style="--kind:${meta.color}">
       <span class="ncLogDot">${meta.icon}</span>
       <div class="ncLogBody">
-        <div class="ncLogMeta"><b>${esc(meta.label)}</b> · ${e.dateApprox ? "~" : ""}${formatShortDate(e.date)} · ${esc(agoLabel(e.date, today))}${e.source === "carl" ? ` · <span class="ncPersonSrc">lo anotó Carl</span>` : ""}</div>
+        <div class="ncLogMeta"><b>${esc(meta.label)}</b> · ${e.dateApprox ? "~" : ""}${formatShortDate(e.date)} · ${esc(agoLabel(e.date, today))}${directionTag(e)}${e.source === "carl" ? ` · <span class="ncPersonSrc">lo anotó Carl</span>` : ""}</div>
+        ${reviewTag(e, today)}
         <div class="ncLogWhat">${esc(e.what)}</div>
         ${e.meaning ? `<div class="ncLogMeaning">💭 ${esc(e.meaning)}</div>` : ""}
+        ${withLine(e, viewKey)}
         ${outcome}
         ${closer}
         ${(open && !closing) || closed ? `
         <div class="ncLogActions">
-          ${open && !closing ? `<button class="ncGhostBtn ncGhostBtn--ok" data-log="close-start" data-id="${esc(e.id)}">Cerrar: ¿pasó o no?</button>` : ""}
+          ${open && !closing ? `<button class="ncGhostBtn ncGhostBtn--ok" data-log="close-start" data-id="${esc(e.id)}">${e.kind === "promesa" ? "Cerrar: ¿cumplió o no?" : "Cerrar: ¿pasó o no?"}</button>
+          <button class="ncGhostBtn" data-log="snooze" data-id="${esc(e.id)}" data-days="7" title="Revisar en 7 días">+7d</button>` : ""}
           ${closed ? `<button class="ncGhostBtn" data-log="reopen" data-id="${esc(e.id)}">Reabrir</button>` : ""}
         </div>` : ""}
       </div>
@@ -134,6 +316,9 @@ function renderEntry(e, today) {
 }
 
 function renderComposer(entityKey, { isNewThing = false } = {}) {
+  const pre = logUiState.prefill?.key === entityKey ? logUiState.prefill : null;
+  const today = todayLocalStr();
+  const date = pre?.date && pre.date <= today ? pre.date : today;
   return `
     <div class="ncNowComposer ncLogComposer" data-log-card="${esc(entityKey)}">
       ${isNewThing ? `
@@ -143,10 +328,13 @@ function renderComposer(entityKey, { isNewThing = false } = {}) {
       </div>` : ""}
       <div class="ncNowRow">
         <select class="ncSettingsInput" data-log-field="kind">${kindOptions()}</select>
-        <input class="ncSettingsInput" type="date" data-log-field="date" value="${todayLocalStr()}" max="${todayLocalStr()}" />
+        <input class="ncSettingsInput" type="date" data-log-field="date" value="${date}" max="${today}" />
       </div>
-      <textarea class="ncSettingsInput" data-log-field="what" rows="2" maxlength="280" placeholder="Qué pasó (el hecho)"></textarea>
+      ${kindExtraFields("hecho", { name: isNewThing ? "" : lineName(entityKey) })}
+      ${pre ? `<div class="ncNowHint">Desde una memoria: elige el tipo y, si quieres, qué piensas de eso.</div>` : ""}
+      <textarea class="ncSettingsInput" data-log-field="what" rows="${pre ? 4 : 2}" maxlength="280" placeholder="Qué pasó (el hecho)">${esc(pre?.what || "")}</textarea>
       <textarea class="ncSettingsInput" data-log-field="meaning" rows="2" maxlength="280" placeholder="Qué piensas o temes de eso (opcional) — ej: podría usarlo en mi contra"></textarea>
+      ${renderWithPicker(isNewThing ? "" : entityKey)}
       <div class="ncNowRow">
         <button class="ncActionBtn ncActionBtnPrimary" data-log="add" data-key="${esc(entityKey)}">Anotar</button>
         <button class="ncActionBtn" data-log="composer-toggle" data-key="${esc(entityKey)}">Cancelar</button>
@@ -159,15 +347,20 @@ function renderSuggestions(entityKey, memories, list) {
   if (!sug.length) return `<div class="ncNowEmpty">No encontré memorias que la nombren y no estén ya en la línea.</div>`;
   return `
     <div class="ncLogSuggest">
-      <div class="ncNowHint">Memorias donde aparece. Toca ＋ para sumarlas a la línea.</div>
-      ${sug.map((m) => `
+      <div class="ncNowHint">Memorias, Diario y días donde aparece. ＋ la suma como hecho; ✏️ te deja elegir el tipo antes.</div>
+      ${sug.map((m) => {
+        const src = memorySourceKind(m);
+        const preview = src === "memoria" ? (m.title || String(m.text || "")) : String(m.text || m.title || "");
+        return `
         <div class="ncLogSuggestRow">
           <div class="ncLogBody">
-            <div class="ncLogMeta">${esc(m.date || "sin fecha")}</div>
-            <div class="ncLogWhat">${esc(m.title || String(m.text || "").slice(0, 120))}</div>
+            <div class="ncLogMeta"><span class="ncLogSrc ncLogSrc--${src}">${SOURCE_BADGE[src]}</span> ${esc(m.date || "sin fecha")}</div>
+            <div class="ncLogWhat">${esc(preview.slice(0, 140))}${preview.length > 140 ? "…" : ""}</div>
           </div>
-          <button class="ncGhostBtn ncGhostBtn--ok" data-log="add-memory" data-key="${esc(entityKey)}" data-memory="${esc(m.id)}">＋</button>
-        </div>`).join("")}
+          <button class="ncGhostBtn" data-log="edit-memory" data-key="${esc(entityKey)}" data-memory="${esc(m.id)}" title="Elegir tipo y anotar" aria-label="Elegir tipo y anotar">✏️</button>
+          <button class="ncGhostBtn ncGhostBtn--ok" data-log="add-memory" data-key="${esc(entityKey)}" data-memory="${esc(m.id)}" title="Sumar como hecho" aria-label="Sumar como hecho">＋</button>
+        </div>`;
+      }).join("")}
     </div>`;
 }
 
@@ -188,10 +381,12 @@ export function renderEntityTimeline(entityKey, opts = {}) {
   const renaming = isThing && logUiState.renameKey === entityKey;
   return `
     <div class="ncLogPanel">
+      ${renderCalibrationChips(calibrationStats(list, { entityKey }))}
       <div class="ncNowRow">
         <button class="ncGhostBtn" data-log="composer-toggle" data-key="${esc(entityKey)}">＋ Anotar</button>
         <button class="ncGhostBtn" data-log="suggest-toggle" data-key="${esc(entityKey)}">🔎 Buscar en memorias</button>
-        ${isThing ? `<button class="ncGhostBtn" data-log="rename-toggle" data-key="${esc(entityKey)}">✏️ Nombre</button>` : ""}
+        ${isThing ? `<button class="ncGhostBtn" data-log="rename-toggle" data-key="${esc(entityKey)}">✏️ Nombre</button>
+        <button class="ncGhostBtn" data-log="to-person" data-key="${esc(entityKey)}" title="Mover esta línea al directorio de personas">👤 Pasar a Persona</button>` : ""}
       </div>
       ${renaming ? `
       <div class="ncNowComposer ncLogComposer" data-log-card="rename">
@@ -209,9 +404,9 @@ export function renderEntityTimeline(entityKey, opts = {}) {
       ${open.length ? `
         <div class="ncLogPinned">
           <div class="ncLogPinnedHead">Abierto · Carl lo recuerda cada vez que la nombras</div>
-          <ul class="ncLogList">${open.map((e) => renderEntry(e, today)).join("")}</ul>
+          <ul class="ncLogList">${open.map((e) => renderEntry(e, today, entityKey)).join("")}</ul>
         </div>` : ""}
-      ${rest.length ? `<ul class="ncLogList">${rest.map((e) => renderEntry(e, today)).join("")}</ul>` : ""}
+      ${rest.length ? `<ul class="ncLogList">${rest.map((e) => renderEntry(e, today, entityKey)).join("")}</ul>` : ""}
       ${!entries.length && !composerOpen ? `<div class="ncNowEmpty">${esc(opts.emptyHint || "Todavía no hay nada en su línea. Cuéntale a Carl lo que pasa o anótalo aquí.")}</div>` : ""}
     </div>`;
 }
@@ -264,12 +459,14 @@ export function handleLogClick(btn, deps = {}) {
       return true;
     case "composer-toggle":
       logUiState.composerKey = logUiState.composerKey === key ? null : key;
+      logUiState.prefill = null;
       return true;
     case "suggest-toggle":
       logUiState.suggestKey = logUiState.suggestKey === key ? null : key;
       return true;
     case "add": {
       const card = btn.closest("[data-log-card]");
+      const extra = cardFields(card);
       const f = (n) => card?.querySelector(`[data-log-field="${n}"]`)?.value?.trim() || "";
       const what = f("what");
       if (what.length < 3) return false;
@@ -284,9 +481,11 @@ export function handleLogClick(btn, deps = {}) {
         if (!sample) return false;
         entity = { type: sample.entityType, name: sample.entityName };
       }
-      const e = addLogEntry({ entity, what, meaning: f("meaning"), kind: f("kind"), date: f("date"), source: "user" });
+      const pre = logUiState.prefill?.key === key ? logUiState.prefill : null;
+      const e = addLogEntry({ entity, what, meaning: f("meaning"), kind: f("kind"), date: f("date"), direction: extra.direction, reviewAt: extra.reviewAt, withKeys: readWithKeys(card) || [], ...(pre?.sourceMemoryId ? { source: "memoria", sourceMemoryId: pre.sourceMemoryId } : { source: "user" }) });
       if (!e) return false;
       logUiState.composerKey = null;
+      logUiState.prefill = null;
       logUiState.openKey = e.entityKey;
       return true;
     }
@@ -297,9 +496,67 @@ export function handleLogClick(btn, deps = {}) {
         ? { personId: key.slice("person:".length) }
         : (() => { const s = loadLog().find((e) => e.entityKey === key); return s ? { type: s.entityType, name: s.entityName } : null; })();
       if (!entity) return false;
-      const what = String(m.title || m.text || "").trim().slice(0, 280);
-      return !!addLogEntry({ entity, what, date: /^\d{4}-\d{2}-\d{2}/.test(m.date || "") ? String(m.date).slice(0, 10) : null, kind: "hecho", source: "memoria", sourceMemoryId: m.id });
+      return !!addLogEntry({ entity, what: memoryWhat(m), date: isoDate(m.date) || null, kind: "hecho", source: "memoria", sourceMemoryId: m.id });
     }
+    case "edit-memory": {
+      const m = (deps.memories?.() || []).find((x) => String(x.id) === btn.dataset.memory);
+      if (!m) return false;
+      logUiState.prefill = { key, what: memoryWhat(m), date: isoDate(m.date), sourceMemoryId: String(m.id) };
+      logUiState.composerKey = key;
+      logUiState.suggestKey = null;
+      return true;
+    }
+    case "dir-pick": {
+      // Elegir (o quitar) la dirección sin volver a pintar, para no perder lo escrito
+      const box = btn.closest('[data-log-when="dir"]');
+      const input = box?.querySelector('[data-log-field="direction"]');
+      if (!input) return false;
+      const on = input.value === btn.dataset.value;
+      input.value = on ? "" : btn.dataset.value;
+      box.querySelectorAll('[data-log="dir-pick"]').forEach((b) => b.classList.toggle("ncLogSegBtn--on", !on && b === btn));
+      return false;
+    }
+    case "with-toggle": {
+      const box = btn.closest("[data-log-with]");
+      const on = !btn.classList.contains("ncTlChip--on");
+      if (on && box && box.querySelectorAll('[data-log="with-toggle"].ncTlChip--on').length >= 4) return false;
+      setWithChip(btn, on);
+      return false;
+    }
+    case "to-person": {
+      const name = lineName(key);
+      if (typeof confirm === "function" && !confirm(`¿Pasar «${name}» a Personas? Su línea de tiempo se mueve con ella.`)) return false;
+      const p = convertThingToPerson(key);
+      if (!p) return false;
+      logUiState.openKey = entityKeyOf("person", p.id);
+      logUiState.renameKey = null;
+      logUiState.composerKey = null;
+      return true;
+    }
+    case "review-pick": {
+      const input = btn.closest('[data-log-when="review"]')?.querySelector('[data-log-field="reviewAt"]');
+      if (input) input.value = addDaysStr(todayLocalStr(), Number(btn.dataset.days) || 7);
+      return false;
+    }
+    case "snooze":
+      return !!snoozeLogEntry(id, Number(btn.dataset.days) || 7);
+    case "quick-close":
+      closeLogEntry(id, { outcome: btn.dataset.outcome });
+      if (logUiState.closingId === id) logUiState.closingId = null;
+      return true;
+    case "goto":
+      logUiState.openKey = key;
+      logUiState.composerKey = null;
+      logUiState.suggestKey = null;
+      logUiState.gotoPeople = true;
+      return true;
+    case "tl-kind":
+      logUiState.tlKind = btn.dataset.kind || "";
+      logUiState.tlLimit = 40;
+      return true;
+    case "tl-more":
+      logUiState.tlLimit += 40;
+      return true;
     case "rename-toggle":
       logUiState.renameKey = logUiState.renameKey === key ? null : key;
       return true;
@@ -323,7 +580,9 @@ export function handleLogClick(btn, deps = {}) {
       const card = btn.closest("[data-log-card]");
       const f = (n) => card?.querySelector(`[data-log-field="${n}"]`)?.value ?? "";
       if (f("what").trim().length < 3) return false;
-      updateLogEntry(id, { what: f("what"), meaning: f("meaning"), kind: f("kind"), date: f("date") });
+      const extra = cardFields(card);
+      const withKeys = readWithKeys(card);
+      updateLogEntry(id, { what: f("what"), meaning: f("meaning"), kind: f("kind"), date: f("date"), direction: extra.direction, reviewAt: extra.reviewAt, ...(withKeys ? { withKeys } : {}) });
       logUiState.editingId = null;
       return true;
     }
@@ -351,7 +610,285 @@ export function handleLogClick(btn, deps = {}) {
   }
 }
 
+/** El texto que se suma a la línea desde una memoria: en el Diario manda el texto; en las memorias, el título. */
+function memoryWhat(m) {
+  const src = memorySourceKind(m);
+  const t = src === "memoria" ? (m.title || m.text) : (m.text || m.title);
+  return String(t || "").trim().replace(/\s+/g, " ").slice(0, 280);
+}
+
 export const personLogKey = (personId) => entityKeyOf("person", personId);
+
+// ---------------------------------------------------------------- Ahora › 👀 Radar
+
+/** Cuántas entradas abiertas hay y cuántas ya vencieron (para la pestaña y el aviso de Hoy). */
+export function radarCounts(list = loadLog(), today = todayLocalStr()) {
+  const open = list.filter(isOpenEntry);
+  return { open: open.length, due: open.filter((e) => e.reviewAt && e.reviewAt <= today).length };
+}
+
+function entityChip(e) {
+  const meta = ENTITY_TYPES[e.entityType] || ENTITY_TYPES.cosa;
+  return `<button class="ncLogEnt" data-log="goto" data-key="${esc(e.entityKey)}" title="Abrir su línea">${meta.icon} ${esc(e.entityName)}</button>`;
+}
+
+/** Nombre vivo de las personas (aunque la bitácora tenga uno viejo). */
+function withLiveNames(entries) {
+  const live = new Map(loadPeople().filter((p) => !p.deleted).map((p) => [entityKeyOf("person", p.id), p.name]));
+  return entries.map((e) => ({ ...e, entityName: (e.entityType === "person" && live.get(e.entityKey)) || e.entityName }));
+}
+
+function renderCalibrationCard(stats) {
+  const ev = calibrationEvidence(stats);
+  if (!ev.vigilar && !ev.promesa && !ev.favor) return "";
+  const bar = (parts) => {
+    const total = parts.reduce((a, [n]) => a + n, 0) || 1;
+    return `<div class="ncCalBar">${parts.map(([n, c]) => `<i style="width:${(n / total) * 100}%;background:${c}"></i>`).join("")}</div>`;
+  };
+  const rows = [];
+  if (ev.vigilar) rows.push(`<div class="ncCalRow"><div class="ncCalLbl"><span>👀 Alertas</span><span><b class="ncC--g">${stats.vigilar.paso} ${stats.vigilar.paso === 1 ? "pasó" : "pasaron"}</b> · <b>${stats.vigilar.noPaso} no ${stats.vigilar.noPaso === 1 ? "pasó" : "pasaron"}</b></span></div>${bar([[stats.vigilar.paso, "#fb7185"], [stats.vigilar.noPaso, "#475569"]])}</div>`);
+  if (ev.promesa) rows.push(`<div class="ncCalRow"><div class="ncCalLbl"><span>🗣 Promesas</span><span><b class="ncC--g">${stats.promesa.cumplida} ${stats.promesa.cumplida === 1 ? "cumplida" : "cumplidas"}</b> · <b class="ncC--r">${stats.promesa.incumplida} no</b></span></div>${bar([[stats.promesa.cumplida, "#34d399"], [stats.promesa.incumplida, "#fb7185"]])}</div>`);
+  if (ev.favor) rows.push(`<div class="ncCalRow"><div class="ncCalLbl"><span>🤝 Favores</span><span><b class="ncC--b">${stats.favor.toMe} hacia ti</b> · <b class="ncC--v">${stats.favor.fromMe} ${stats.favor.fromMe === 1 ? "tuyo" : "tuyos"}</b></span></div>${bar([[stats.favor.toMe, "#60a5fa"], [stats.favor.fromMe, "#a78bfa"]])}</div>`);
+  const note = ev.vigilar && stats.vigilar.noPaso > stats.vigilar.paso
+    ? "La mayoría de tus alertas no se cumplieron. Es un dato, no un juicio."
+    : "Es un dato de lo que ya cerraste, no un juicio sobre nadie.";
+  return `<div class="ncCalCard"><h4>Calibración · lo que ya cerraste</h4>${rows.join("")}<div class="ncCalNote">${note}</div></div>`;
+}
+
+function renderRadarItem(e, today) {
+  const meta = LOG_KINDS[e.kind];
+  const L = outcomeLabels(e.kind);
+  const rs = reviewStatus(e, today);
+  const when = rs ? (rs.state === "soon" ? `revisar el ${formatShortDate(e.reviewAt)}` : rs.label) : `abierta hace ${agoLabel(e.date, today).replace(/^hace /, "")}`;
+  const closing = logUiState.closingId === e.id;
+  return `
+    <div class="ncRadarItem" style="--kind:${meta.color}">
+      <div class="ncLogMeta">${entityChip(e)} · <b>${esc(meta.label)}</b>${directionTag(e)} · ${esc(when)}</div>
+      <div class="ncLogWhat">${esc(e.what)}</div>
+      ${e.meaning ? `<div class="ncLogMeaning">💭 ${esc(e.meaning)}</div>` : ""}
+      ${closing ? renderCloser(e) : `
+      <div class="ncLogActions">
+        <button class="ncGhostBtn ncGhostBtn--ok" data-log="quick-close" data-id="${esc(e.id)}" data-outcome="paso">✓ ${L.yes}</button>
+        <button class="ncGhostBtn ncGhostBtn--no" data-log="quick-close" data-id="${esc(e.id)}" data-outcome="no_paso">✗ ${L.no}</button>
+        <button class="ncGhostBtn" data-log="close-start" data-id="${esc(e.id)}" title="Cerrar con una nota">📝</button>
+        <button class="ncGhostBtn" data-log="snooze" data-id="${esc(e.id)}" data-days="7">+7d</button>
+        <button class="ncGhostBtn" data-log="snooze" data-id="${esc(e.id)}" data-days="30">+30d</button>
+      </div>`}
+    </div>`;
+}
+
+/** Sub-vista Radar: calibración global y todo lo abierto (vencido, próximo, sin fecha). */
+export function renderRadarView(opts = {}) {
+  const list = opts.list || loadLog();
+  const today = todayLocalStr();
+  const open = withLiveNames(listOpenEntries(list, today));
+  const due = open.filter((e) => e.reviewAt && e.reviewAt <= today);
+  const soon = open.filter((e) => e.reviewAt && e.reviewAt > today);
+  const none = open.filter((e) => !e.reviewAt);
+  const group = (title, cls, items) => (items.length ? `
+    <div class="ncRadarGroup ${cls}">${title} · ${items.length}</div>
+    ${items.map((e) => renderRadarItem(e, today)).join("")}` : "");
+  return `
+    <section class="ncNowSection">
+      ${renderCalibrationCard(calibrationStats(list))}
+      ${open.length ? `
+        <div class="ncNowHint">Promesas y cosas a vigilar que siguen abiertas. Toca el nombre para ver su línea.</div>
+        ${group("Vencidas", "ncRadarGroup--due", due)}
+        ${group("Próximas", "ncRadarGroup--soon", soon)}
+        ${group("Sin fecha", "ncRadarGroup--none", none)}`
+        : `<div class="ncNowEmpty">Nada abierto. Cuando anotes una 🗣 promesa o algo 👀 a vigilar, aparece aquí hasta que lo cierres.</div>`}
+    </section>`;
+}
+
+// ---------------------------------------------------------------- Ahora › 📜 Cronología
+
+const MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+
+/** Solo la lista de la Cronología (la búsqueda la vuelve a pintar sin tocar el buscador). */
+export function renderGlobalTimelineList(opts = {}) {
+  const list = opts.list || loadLog();
+  const today = todayLocalStr();
+  const all = buildGlobalTimeline({ list, kind: logUiState.tlKind, query: logUiState.tlQuery, limit: 100000 });
+  const shown = all.slice(0, logUiState.tlLimit);
+  if (!shown.length) return `<div class="ncNowEmpty">${logUiState.tlQuery || logUiState.tlKind ? "Nada coincide." : "Todavía no hay nada anotado en ninguna línea."}</div>`;
+  let lastMonth = "";
+  let html = "";
+  let openUl = false;
+  for (const e of shown) {
+    const m = e.date.slice(0, 7);
+    if (m !== lastMonth) {
+      if (openUl) html += "</ul>";
+      html += `<div class="ncTlMonth">${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}</div><ul class="ncLogList">`;
+      openUl = true;
+      lastMonth = m;
+    }
+    const meta = LOG_KINDS[e.kind] || LOG_KINDS.hecho;
+    const L = outcomeLabels(e.kind);
+    html += `
+      <li class="ncLogItem ${e.status === "closed" ? "ncLogItem--closed" : ""}" style="--kind:${meta.color}">
+        <span class="ncLogDot">${meta.icon}</span>
+        <div class="ncLogBody">
+          <div class="ncLogMeta">${entityChip(e)} · <b>${esc(meta.label)}</b> · ${e.dateApprox ? "~" : ""}${formatShortDate(e.date)}${directionTag(e)}</div>
+          <div class="ncLogWhat">${esc(e.what)}</div>
+          ${e.meaning ? `<div class="ncLogMeaning">💭 ${esc(e.meaning)}</div>` : ""}
+          ${e.status === "closed" ? `<div class="ncLogOutcome ncLogOutcome--${(e.outcome === "no_paso") === (e.kind === "vigilar") ? "good" : "bad"}">${e.outcome === "no_paso" ? `✗ ${L.no}` : `✓ ${L.yes}`} · ${formatShortDate(e.closedAt)}${e.outcomeNote ? ` — ${esc(e.outcomeNote)}` : ""}</div>` : ""}
+          ${isOpenEntry(e) ? reviewTag(e, today) : ""}
+        </div>
+      </li>`;
+  }
+  if (openUl) html += "</ul>";
+  const rest = all.length - shown.length;
+  if (rest > 0) html += `<button class="ncTlMore" data-log="tl-more">Ver más (${Math.min(40, rest)} de ${rest})</button>`;
+  return html;
+}
+
+/** Sub-vista Cronología: buscador, filtros por tipo y todo en un hilo. */
+export function renderGlobalTimelineView(opts = {}) {
+  const chips = [["", "Todos"], ...Object.entries(LOG_KINDS).map(([k, m]) => [k, `${m.icon} ${m.label}`])];
+  return `
+    <section class="ncNowSection">
+      <input type="search" class="ncSettingsInput ncTlSearch" id="ncTlSearch" placeholder="🔎 Buscar en todas las líneas…" value="${esc(logUiState.tlQuery)}" />
+      <div class="ncTlChips">${chips.map(([k, l]) => `<button class="ncTlChip ${logUiState.tlKind === k ? "ncTlChip--on" : ""}" data-log="tl-kind" data-kind="${k}">${esc(l)}</button>`).join("")}</div>
+      <div class="ncTlList">${renderGlobalTimelineList(opts)}</div>
+    </section>`;
+}
+
+// ---------------------------------------------------------------- atajo "📜 Sumar a línea de…"
+
+/** Aviso corto abajo de la pantalla. */
+export function showLogToast(text) {
+  if (typeof document === "undefined") return;
+  const t = document.createElement("div");
+  t.className = "ncLogToast";
+  t.textContent = text;
+  document.body.appendChild(t);
+  setTimeout(() => t.classList.add("ncLogToast--out"), 2200);
+  setTimeout(() => t.remove(), 2700);
+}
+
+function ensureQuickLogCss() {
+  if (typeof document === "undefined" || document.getElementById("ncQuickLogCss")) return;
+  const st = document.createElement("style");
+  st.id = "ncQuickLogCss";
+  st.textContent = QUICK_LOG_CSS;
+  document.head.appendChild(st);
+}
+
+/** Opciones del selector de línea: personas, otras líneas y "nueva". */
+function quickTargetOptions(selected = "") {
+  const people = loadPeople().filter((p) => !p.deleted).sort((a, b) => a.name.localeCompare(b.name));
+  const things = listOtherEntities();
+  const opt = (v, label) => `<option value="${esc(v)}" ${v === selected ? "selected" : ""}>${esc(label)}</option>`;
+  return `
+    <option value="" ${selected ? "" : "selected"} disabled>Elige de quién o de qué…</option>
+    ${people.length ? `<optgroup label="👥 Personas">${people.map((p) => opt(entityKeyOf("person", p.id), `${p.name}${p.relation ? ` — ${p.relation}` : ""}`)).join("")}</optgroup>` : ""}
+    ${things.length ? `<optgroup label="📜 Otras líneas">${things.map((g) => opt(g.entityKey, `${(ENTITY_TYPES[g.entityType] || ENTITY_TYPES.cosa).icon} ${g.entityName}`)).join("")}</optgroup>` : ""}
+    <optgroup label="Nueva">${opt("new:person", "＋ Persona nueva")}${opt("new:thing", "＋ Proyecto, empresa, lugar…")}</optgroup>`;
+}
+
+/**
+ * Modal liviano para sumar un texto (del Diario, una memoria o el chat) a la línea de alguien.
+ * @param {{ text?: string, date?: string, source?: string, sourceMemoryId?: string, preselectedKey?: string, onSaved?: (entry) => void }} opts
+ * @returns {HTMLElement|null}
+ */
+export function openQuickLogModal(opts = {}) {
+  if (typeof document === "undefined") return null;
+  ensureQuickLogCss();
+  document.querySelector(".ncQuickLog")?.remove();
+  const today = todayLocalStr();
+  const date = isoDate(opts.date) && isoDate(opts.date) <= today ? isoDate(opts.date) : today;
+  const what = String(opts.text || "").trim().replace(/\s+/g, " ").slice(0, 280);
+  const wrap = document.createElement("div");
+  wrap.className = "ncQuickLog";
+  wrap.innerHTML = `
+    <div class="ncQuickLogCard" role="dialog" aria-modal="true" aria-label="Sumar a una línea de tiempo">
+      <div class="ncQuickLogHead">
+        <b>📜 Sumar a la línea de…</b>
+        <button class="ncLogDel" data-ql="close" aria-label="Cerrar">✕</button>
+      </div>
+      <select class="ncSettingsInput" data-ql-field="target">${quickTargetOptions(opts.preselectedKey || "")}</select>
+      <div class="ncNowRow ncQuickLogNew" hidden>
+        <select class="ncSettingsInput" data-ql-field="type" hidden>${typeOptions()}</select>
+        <input class="ncSettingsInput" data-ql-field="name" maxlength="60" placeholder="Nombre" />
+      </div>
+      <div class="ncNowRow">
+        <select class="ncSettingsInput" data-ql-field="kind">${kindOptions()}</select>
+        <input class="ncSettingsInput" type="date" data-ql-field="date" value="${date}" max="${today}" />
+      </div>
+      <textarea class="ncSettingsInput" data-ql-field="what" rows="4" maxlength="280" placeholder="Qué pasó (el hecho)">${esc(what)}</textarea>
+      <textarea class="ncSettingsInput" data-ql-field="meaning" rows="2" maxlength="280" placeholder="Qué piensas o temes de eso (opcional)"></textarea>
+      <div class="ncQuickLogErr" hidden></div>
+      <div class="ncNowRow">
+        <button class="ncActionBtn ncActionBtnPrimary" data-ql="save">Anotar</button>
+        <button class="ncActionBtn" data-ql="close">Cancelar</button>
+      </div>
+    </div>`;
+  document.body.appendChild(wrap);
+  const $ = (n) => wrap.querySelector(`[data-ql-field="${n}"]`);
+  const newRow = wrap.querySelector(".ncQuickLogNew");
+  const syncNew = () => {
+    const v = $("target").value;
+    newRow.hidden = !v.startsWith("new:");
+    $("type").hidden = v !== "new:thing";
+    $("name").placeholder = v === "new:thing" ? "Nombre (ej: Trabajo en Rímac)" : "Nombre de la persona";
+  };
+  syncNew();
+  $("target").addEventListener("change", syncNew);
+  const close = () => wrap.remove();
+  const err = (msg) => { const el = wrap.querySelector(".ncQuickLogErr"); el.textContent = msg; el.hidden = false; };
+  wrap.addEventListener("click", (e) => {
+    if (e.target === wrap) return close();
+    const b = e.target.closest("[data-ql]");
+    if (!b) return;
+    if (b.dataset.ql === "close") return close();
+    if (b.dataset.ql !== "save") return;
+    const target = $("target").value;
+    const w = $("what").value.trim();
+    if (!target) return err("Elige de quién o de qué es.");
+    if (w.length < 3) return err("Escribe qué pasó (al menos 3 letras).");
+    let entity;
+    if (target.startsWith("new:")) {
+      const name = $("name").value.trim();
+      if (name.length < 2) return err("Escribe el nombre.");
+      entity = target === "new:person" ? { type: "person", name } : { type: $("type").value || "cosa", name };
+    } else if (target.startsWith("person:")) {
+      entity = { personId: target.slice("person:".length) };
+    } else {
+      const sample = loadLog().find((x) => x.entityKey === target && !x.deleted);
+      if (!sample) return err("Esa línea ya no existe.");
+      entity = { type: sample.entityType, name: sample.entityName };
+    }
+    const entry = addLogEntry({
+      entity,
+      what: w,
+      meaning: $("meaning").value,
+      kind: $("kind").value,
+      date: $("date").value,
+      source: opts.sourceMemoryId ? "memoria" : (opts.source || "user"),
+      ...(opts.sourceMemoryId ? { sourceMemoryId: opts.sourceMemoryId } : {}),
+    });
+    if (!entry) return err("No se pudo anotar.");
+    close();
+    showLogToast(`📜 Anotado en la línea de ${entry.entityName}`);
+    try { opts.onSaved?.(entry); } catch (_e) {}
+  });
+  wrap.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+  setTimeout(() => (opts.preselectedKey ? $("kind") : $("target"))?.focus(), 0);
+  return wrap;
+}
+
+const QUICK_LOG_CSS = `
+  .ncQuickLog { position: fixed; inset: 0; z-index: 9999; background: rgba(5,7,14,.62); display: flex; align-items: flex-end; justify-content: center; padding: 12px; }
+  @media (min-width: 640px) { .ncQuickLog { align-items: center; } }
+  .ncQuickLogCard { width: 100%; max-width: 460px; max-height: 92vh; overflow: auto; background: #0f1422; border: 1px solid rgba(124,92,255,.35); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 20px 50px rgba(0,0,0,.5); color: #e5e7eb; }
+  .ncQuickLogHead { display: flex; align-items: center; justify-content: space-between; font-size: 15px; }
+  .ncQuickLogCard textarea { resize: vertical; min-height: 44px; }
+  .ncQuickLogCard .ncNowRow { display: flex; gap: 8px; flex-wrap: wrap; }
+  .ncQuickLogCard .ncNowRow > * { flex: 1; min-width: 0; }
+  .ncQuickLogErr { color: #fb7185; font-size: 12px; }
+  .ncLogToast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 10000; background: #1e1b2e; border: 1px solid rgba(124,92,255,.5); color: #e5e7eb; padding: 10px 16px; border-radius: 999px; font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.4); transition: opacity .4s; }
+  .ncLogToast--out { opacity: 0; }
+`;
 
 export const ENTITY_LOG_CSS = `
   .ncPersonTop { display: flex; align-items: center; gap: 10px; width: 100%; }
@@ -386,4 +923,47 @@ export const ENTITY_LOG_CSS = `
   .ncLogSuggest { display: flex; flex-direction: column; gap: 6px; }
   .ncLogSuggestRow { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 10px; background: rgba(255,255,255,.03); }
   .ncSavedUndo { margin-left: 6px; }
+  .ncLogFieldLabel { font-size: 11px; font-weight: 700; opacity: .7; margin-bottom: 4px; }
+  .ncLogOpt { font-weight: 400; opacity: .7; }
+  .ncLogExtra[hidden] { display: none; }
+  .ncLogWith { display: flex; flex-direction: column; gap: 6px; }
+  .ncLogWithHead { font-size: 12px; font-weight: 700; opacity: .8; }
+  .ncLogWithHead span { font-weight: 400; opacity: .6; margin-left: 4px; }
+  .ncLogWithSel { width: auto; flex: 0 1 auto; padding: 4px 8px; font-size: 12px; border-radius: 999px; }
+  .ncLogWithTag { font-size: 12px; opacity: .8; margin-top: 4px; }
+  .ncLogSeg { display: flex; border-radius: 10px; overflow: hidden; border: 1px solid rgba(255,255,255,.14); }
+  .ncLogSegBtn { flex: 1; min-width: 0; background: rgba(255,255,255,.03); border: none; border-right: 1px solid rgba(255,255,255,.14); color: inherit; font: inherit; font-size: 12px; padding: 8px 4px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ncLogSegBtn:last-child { border-right: none; }
+  .ncLogSegBtn--on { background: rgba(124,92,255,.35); color: #fff; font-weight: 700; }
+  .ncLogTag { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; margin-left: 4px; vertical-align: 1px; }
+  .ncLogTagRow { margin-top: 4px; } .ncLogTagRow .ncLogTag { margin-left: 0; }
+  .ncLogTag--dir { background: rgba(96,165,250,.14); color: #93c5fd; }
+  .ncLogTag--due { background: rgba(251,113,133,.15); color: #fda4af; }
+  .ncLogTag--today { background: rgba(251,191,36,.16); color: #fcd34d; }
+  .ncLogTag--soon { background: rgba(255,255,255,.07); color: #cbd5e1; }
+  .ncLogCalib { display: flex; flex-wrap: wrap; gap: 6px; }
+  .ncLogCalibChip { font-size: 11px; padding: 4px 9px; border-radius: 999px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); }
+  .ncC--g { color: #34d399; } .ncC--r { color: #fb7185; } .ncC--b { color: #60a5fa; } .ncC--v { color: #c4b5fd; }
+  .ncGhostBtn--no { color: #fb7185; }
+  .ncLogEnt { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(124,92,255,.18); color: #c4b5fd; border: none; cursor: pointer; }
+  .ncCalCard { border-radius: 14px; padding: 12px; background: linear-gradient(160deg, rgba(124,92,255,.16), rgba(124,92,255,.04)); border: 1px solid rgba(124,92,255,.35); display: flex; flex-direction: column; gap: 10px; }
+  .ncCalCard h4 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .6px; color: #c4b5fd; }
+  .ncCalRow { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+  .ncCalLbl { display: flex; justify-content: space-between; gap: 8px; }
+  .ncCalBar { display: flex; height: 8px; border-radius: 6px; overflow: hidden; background: rgba(255,255,255,.06); }
+  .ncCalBar i { display: block; height: 100%; }
+  .ncCalNote { font-size: 11px; opacity: .65; }
+  .ncRadarGroup { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .6px; margin-top: 4px; }
+  .ncRadarGroup--due { color: #fb7185; } .ncRadarGroup--soon { color: #fbbf24; } .ncRadarGroup--none { opacity: .5; }
+  .ncRadarItem { padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08); border-left: 3px solid var(--kind); }
+  .ncRadarItem .ncLogActions { flex-wrap: wrap; }
+  .ncTlChips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .ncTlChip { font: inherit; font-size: 12px; padding: 5px 10px; border-radius: 999px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); color: inherit; cursor: pointer; }
+  .ncTlChip--on { background: rgba(124,92,255,.25); border-color: rgba(124,92,255,.6); color: #ddd6fe; }
+  .ncTlMonth { font-size: 11px; font-weight: 800; letter-spacing: .6px; text-transform: uppercase; opacity: .5; margin: 8px 0 6px; }
+  .ncTlMore { width: 100%; font: inherit; font-size: 13px; padding: 9px; border-radius: 11px; border: 1px dashed rgba(255,255,255,.18); background: none; color: inherit; cursor: pointer; }
+  .ncLogSrc { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; margin-right: 4px; background: rgba(255,255,255,.07); opacity: 1; }
+  .ncLogSrc--diario { color: #fde68a; background: rgba(253,230,138,.1); }
+  .ncLogSrc--dia { color: #93c5fd; background: rgba(147,197,253,.1); }
+  .ncLogSrc--memoria { color: #c4b5fd; background: rgba(196,181,253,.1); }
 `;
