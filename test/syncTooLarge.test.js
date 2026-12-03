@@ -33,4 +33,8 @@ test("la cola parte el lote o aparta el elemento gigante en vez de atascarse", (
   assert.ok(flush.includes("batchCapByTable[targetTable] = Math.max(1, Math.floor(slice.length / 2))"));
   assert.ok(flush.includes("oversized.push("));
   assert.ok(flush.includes("Sigue guardado en el teléfono"));
+  // Con avisos (apartado o tabla fallida) igual se programa el siguiente ciclo y el reintento
+  const warn = flush.slice(flush.indexOf("if (failedTables.length || oversized.length)"));
+  assert.ok(warn.indexOf("scheduleSync({ immediate: true, urgent })") < warn.indexOf("return saveSyncStatusObj"));
+  assert.ok(warn.indexOf("paced(Object.entries(loadOfflineQueue().items || {}))") < warn.indexOf("return saveSyncStatusObj"));
 });

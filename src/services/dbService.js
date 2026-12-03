@@ -1332,6 +1332,10 @@ export async function flushOfflineQueue({ isManual = false, forceAll = false, ur
       if (failedTables.length) parts.push(`No se pudo subir ${failedTables.map((t) => `${TABLE_LABELS[t] || t} (${tableErrors[t]})`).join(" · ")}`);
       if (oversized.length) parts.push(`No se subió por ser demasiado grande (Vercel acepta hasta 4,5 MB): ${oversized.join(" · ")}. Sigue guardado en el teléfono`);
       const message = parts.join(" — ");
+      // Aunque haya avisos, lo demás sigue: se programa el siguiente ciclo si quedan lotes, y el
+      // reintento de las tablas en pausa cuando termine su espera
+      if (entries.length > 0) setTimeout(() => scheduleSync({ immediate: true, urgent }), 500);
+      paced(Object.entries(loadOfflineQueue().items || {}));
       updateSyncBannerUI({ error: message });
       return saveSyncStatusObj({ ok: false, at: Date.now(), kind: "push", counts, pending: pendingNow, failedTables: tableErrors, synced: totalSyncedSoFar, message });
     }
