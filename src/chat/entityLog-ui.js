@@ -23,7 +23,9 @@ import {
   renameEntity,
   agoLabel,
   suggestFromMemories,
+  memorySourceKind,
 } from "./entityLog.js";
+import { loadPeople } from "./peopleDirectory.js";
 import { formatShortDate } from "./lifeFacts.js";
 import { todayLocalStr } from "./lifeDates.js";
 
@@ -35,7 +37,11 @@ export const logUiState = {
   closingId: null,     // entrada abierta que se está cerrando
   editingId: null,     // entrada que se está editando
   renameKey: null,     // cosa (no persona) a la que se le cambia el nombre
+  prefill: null,       // { key, what, date, sourceMemoryId } para abrir "anotar" ya lleno desde una memoria
 };
+
+const SOURCE_BADGE = { diario: "📓 Diario", dia: "📅 Día", memoria: "🧠 Memoria" };
+const isoDate = (d) => (/^\d{4}-\d{2}-\d{2}/.test(String(d || "")) ? String(d).slice(0, 10) : "");
 
 function esc(str) {
   return String(str ?? "")
@@ -134,6 +140,9 @@ function renderEntry(e, today) {
 }
 
 function renderComposer(entityKey, { isNewThing = false } = {}) {
+  const pre = logUiState.prefill?.key === entityKey ? logUiState.prefill : null;
+  const today = todayLocalStr();
+  const date = pre?.date && pre.date <= today ? pre.date : today;
   return `
     <div class="ncNowComposer ncLogComposer" data-log-card="${esc(entityKey)}">
       ${isNewThing ? `
@@ -143,9 +152,10 @@ function renderComposer(entityKey, { isNewThing = false } = {}) {
       </div>` : ""}
       <div class="ncNowRow">
         <select class="ncSettingsInput" data-log-field="kind">${kindOptions()}</select>
-        <input class="ncSettingsInput" type="date" data-log-field="date" value="${todayLocalStr()}" max="${todayLocalStr()}" />
+        <input class="ncSettingsInput" type="date" data-log-field="date" value="${date}" max="${today}" />
       </div>
-      <textarea class="ncSettingsInput" data-log-field="what" rows="2" maxlength="280" placeholder="Qué pasó (el hecho)"></textarea>
+      ${pre ? `<div class="ncNowHint">Desde una memoria: elige el tipo y, si quieres, qué piensas de eso.</div>` : ""}
+      <textarea class="ncSettingsInput" data-log-field="what" rows="${pre ? 4 : 2}" maxlength="280" placeholder="Qué pasó (el hecho)">${esc(pre?.what || "")}</textarea>
       <textarea class="ncSettingsInput" data-log-field="meaning" rows="2" maxlength="280" placeholder="Qué piensas o temes de eso (opcional) — ej: podría usarlo en mi contra"></textarea>
       <div class="ncNowRow">
         <button class="ncActionBtn ncActionBtnPrimary" data-log="add" data-key="${esc(entityKey)}">Anotar</button>
@@ -159,15 +169,20 @@ function renderSuggestions(entityKey, memories, list) {
   if (!sug.length) return `<div class="ncNowEmpty">No encontré memorias que la nombren y no estén ya en la línea.</div>`;
   return `
     <div class="ncLogSuggest">
-      <div class="ncNowHint">Memorias donde aparece. Toca ＋ para sumarlas a la línea.</div>
-      ${sug.map((m) => `
+      <div class="ncNowHint">Memorias, Diario y días donde aparece. ＋ la suma como hecho; ✏️ te deja elegir el tipo antes.</div>
+      ${sug.map((m) => {
+        const src = memorySourceKind(m);
+        const preview = src === "memoria" ? (m.title || String(m.text || "")) : String(m.text || m.title || "");
+        return `
         <div class="ncLogSuggestRow">
           <div class="ncLogBody">
-            <div class="ncLogMeta">${esc(m.date || "sin fecha")}</div>
-            <div class="ncLogWhat">${esc(m.title || String(m.text || "").slice(0, 120))}</div>
+            <div class="ncLogMeta"><span class="ncLogSrc ncLogSrc--${src}">${SOURCE_BADGE[src]}</span> ${esc(m.date || "sin fecha")}</div>
+            <div class="ncLogWhat">${esc(preview.slice(0, 140))}${preview.length > 140 ? "…" : ""}</div>
           </div>
-          <button class="ncGhostBtn ncGhostBtn--ok" data-log="add-memory" data-key="${esc(entityKey)}" data-memory="${esc(m.id)}">＋</button>
-        </div>`).join("")}
+          <button class="ncGhostBtn" data-log="edit-memory" data-key="${esc(entityKey)}" data-memory="${esc(m.id)}" title="Elegir tipo y anotar" aria-label="Elegir tipo y anotar">✏️</button>
+          <button class="ncGhostBtn ncGhostBtn--ok" data-log="add-memory" data-key="${esc(entityKey)}" data-memory="${esc(m.id)}" title="Sumar como hecho" aria-label="Sumar como hecho">＋</button>
+        </div>`;
+      }).join("")}
     </div>`;
 }
 
@@ -264,6 +279,7 @@ export function handleLogClick(btn, deps = {}) {
       return true;
     case "composer-toggle":
       logUiState.composerKey = logUiState.composerKey === key ? null : key;
+      logUiState.prefill = null;
       return true;
     case "suggest-toggle":
       logUiState.suggestKey = logUiState.suggestKey === key ? null : key;
@@ -284,9 +300,11 @@ export function handleLogClick(btn, deps = {}) {
         if (!sample) return false;
         entity = { type: sample.entityType, name: sample.entityName };
       }
-      const e = addLogEntry({ entity, what, meaning: f("meaning"), kind: f("kind"), date: f("date"), source: "user" });
+      const pre = logUiState.prefill?.key === key ? logUiState.prefill : null;
+      const e = addLogEntry({ entity, what, meaning: f("meaning"), kind: f("kind"), date: f("date"), ...(pre?.sourceMemoryId ? { source: "memoria", sourceMemoryId: pre.sourceMemoryId } : { source: "user" }) });
       if (!e) return false;
       logUiState.composerKey = null;
+      logUiState.prefill = null;
       logUiState.openKey = e.entityKey;
       return true;
     }
@@ -297,8 +315,15 @@ export function handleLogClick(btn, deps = {}) {
         ? { personId: key.slice("person:".length) }
         : (() => { const s = loadLog().find((e) => e.entityKey === key); return s ? { type: s.entityType, name: s.entityName } : null; })();
       if (!entity) return false;
-      const what = String(m.title || m.text || "").trim().slice(0, 280);
-      return !!addLogEntry({ entity, what, date: /^\d{4}-\d{2}-\d{2}/.test(m.date || "") ? String(m.date).slice(0, 10) : null, kind: "hecho", source: "memoria", sourceMemoryId: m.id });
+      return !!addLogEntry({ entity, what: memoryWhat(m), date: isoDate(m.date) || null, kind: "hecho", source: "memoria", sourceMemoryId: m.id });
+    }
+    case "edit-memory": {
+      const m = (deps.memories?.() || []).find((x) => String(x.id) === btn.dataset.memory);
+      if (!m) return false;
+      logUiState.prefill = { key, what: memoryWhat(m), date: isoDate(m.date), sourceMemoryId: String(m.id) };
+      logUiState.composerKey = key;
+      logUiState.suggestKey = null;
+      return true;
     }
     case "rename-toggle":
       logUiState.renameKey = logUiState.renameKey === key ? null : key;
@@ -351,7 +376,151 @@ export function handleLogClick(btn, deps = {}) {
   }
 }
 
+/** El texto que se suma a la línea desde una memoria: en el Diario manda el texto; en las memorias, el título. */
+function memoryWhat(m) {
+  const src = memorySourceKind(m);
+  const t = src === "memoria" ? (m.title || m.text) : (m.text || m.title);
+  return String(t || "").trim().replace(/\s+/g, " ").slice(0, 280);
+}
+
 export const personLogKey = (personId) => entityKeyOf("person", personId);
+
+// ---------------------------------------------------------------- atajo "📜 Sumar a línea de…"
+
+/** Aviso corto abajo de la pantalla. */
+export function showLogToast(text) {
+  if (typeof document === "undefined") return;
+  const t = document.createElement("div");
+  t.className = "ncLogToast";
+  t.textContent = text;
+  document.body.appendChild(t);
+  setTimeout(() => t.classList.add("ncLogToast--out"), 2200);
+  setTimeout(() => t.remove(), 2700);
+}
+
+function ensureQuickLogCss() {
+  if (typeof document === "undefined" || document.getElementById("ncQuickLogCss")) return;
+  const st = document.createElement("style");
+  st.id = "ncQuickLogCss";
+  st.textContent = QUICK_LOG_CSS;
+  document.head.appendChild(st);
+}
+
+/** Opciones del selector de línea: personas, otras líneas y "nueva". */
+function quickTargetOptions(selected = "") {
+  const people = loadPeople().filter((p) => !p.deleted).sort((a, b) => a.name.localeCompare(b.name));
+  const things = listOtherEntities();
+  const opt = (v, label) => `<option value="${esc(v)}" ${v === selected ? "selected" : ""}>${esc(label)}</option>`;
+  return `
+    <option value="" ${selected ? "" : "selected"} disabled>Elige de quién o de qué…</option>
+    ${people.length ? `<optgroup label="👥 Personas">${people.map((p) => opt(entityKeyOf("person", p.id), `${p.name}${p.relation ? ` — ${p.relation}` : ""}`)).join("")}</optgroup>` : ""}
+    ${things.length ? `<optgroup label="📜 Otras líneas">${things.map((g) => opt(g.entityKey, `${(ENTITY_TYPES[g.entityType] || ENTITY_TYPES.cosa).icon} ${g.entityName}`)).join("")}</optgroup>` : ""}
+    <optgroup label="Nueva">${opt("new:person", "＋ Persona nueva")}${opt("new:thing", "＋ Proyecto, empresa, lugar…")}</optgroup>`;
+}
+
+/**
+ * Modal liviano para sumar un texto (del Diario, una memoria o el chat) a la línea de alguien.
+ * @param {{ text?: string, date?: string, source?: string, sourceMemoryId?: string, preselectedKey?: string, onSaved?: (entry) => void }} opts
+ * @returns {HTMLElement|null}
+ */
+export function openQuickLogModal(opts = {}) {
+  if (typeof document === "undefined") return null;
+  ensureQuickLogCss();
+  document.querySelector(".ncQuickLog")?.remove();
+  const today = todayLocalStr();
+  const date = isoDate(opts.date) && isoDate(opts.date) <= today ? isoDate(opts.date) : today;
+  const what = String(opts.text || "").trim().replace(/\s+/g, " ").slice(0, 280);
+  const wrap = document.createElement("div");
+  wrap.className = "ncQuickLog";
+  wrap.innerHTML = `
+    <div class="ncQuickLogCard" role="dialog" aria-modal="true" aria-label="Sumar a una línea de tiempo">
+      <div class="ncQuickLogHead">
+        <b>📜 Sumar a la línea de…</b>
+        <button class="ncLogDel" data-ql="close" aria-label="Cerrar">✕</button>
+      </div>
+      <select class="ncSettingsInput" data-ql-field="target">${quickTargetOptions(opts.preselectedKey || "")}</select>
+      <div class="ncNowRow ncQuickLogNew" hidden>
+        <select class="ncSettingsInput" data-ql-field="type" hidden>${typeOptions()}</select>
+        <input class="ncSettingsInput" data-ql-field="name" maxlength="60" placeholder="Nombre" />
+      </div>
+      <div class="ncNowRow">
+        <select class="ncSettingsInput" data-ql-field="kind">${kindOptions()}</select>
+        <input class="ncSettingsInput" type="date" data-ql-field="date" value="${date}" max="${today}" />
+      </div>
+      <textarea class="ncSettingsInput" data-ql-field="what" rows="4" maxlength="280" placeholder="Qué pasó (el hecho)">${esc(what)}</textarea>
+      <textarea class="ncSettingsInput" data-ql-field="meaning" rows="2" maxlength="280" placeholder="Qué piensas o temes de eso (opcional)"></textarea>
+      <div class="ncQuickLogErr" hidden></div>
+      <div class="ncNowRow">
+        <button class="ncActionBtn ncActionBtnPrimary" data-ql="save">Anotar</button>
+        <button class="ncActionBtn" data-ql="close">Cancelar</button>
+      </div>
+    </div>`;
+  document.body.appendChild(wrap);
+  const $ = (n) => wrap.querySelector(`[data-ql-field="${n}"]`);
+  const newRow = wrap.querySelector(".ncQuickLogNew");
+  const syncNew = () => {
+    const v = $("target").value;
+    newRow.hidden = !v.startsWith("new:");
+    $("type").hidden = v !== "new:thing";
+    $("name").placeholder = v === "new:thing" ? "Nombre (ej: Trabajo en Rímac)" : "Nombre de la persona";
+  };
+  syncNew();
+  $("target").addEventListener("change", syncNew);
+  const close = () => wrap.remove();
+  const err = (msg) => { const el = wrap.querySelector(".ncQuickLogErr"); el.textContent = msg; el.hidden = false; };
+  wrap.addEventListener("click", (e) => {
+    if (e.target === wrap) return close();
+    const b = e.target.closest("[data-ql]");
+    if (!b) return;
+    if (b.dataset.ql === "close") return close();
+    if (b.dataset.ql !== "save") return;
+    const target = $("target").value;
+    const w = $("what").value.trim();
+    if (!target) return err("Elige de quién o de qué es.");
+    if (w.length < 3) return err("Escribe qué pasó (al menos 3 letras).");
+    let entity;
+    if (target.startsWith("new:")) {
+      const name = $("name").value.trim();
+      if (name.length < 2) return err("Escribe el nombre.");
+      entity = target === "new:person" ? { type: "person", name } : { type: $("type").value || "cosa", name };
+    } else if (target.startsWith("person:")) {
+      entity = { personId: target.slice("person:".length) };
+    } else {
+      const sample = loadLog().find((x) => x.entityKey === target && !x.deleted);
+      if (!sample) return err("Esa línea ya no existe.");
+      entity = { type: sample.entityType, name: sample.entityName };
+    }
+    const entry = addLogEntry({
+      entity,
+      what: w,
+      meaning: $("meaning").value,
+      kind: $("kind").value,
+      date: $("date").value,
+      source: opts.sourceMemoryId ? "memoria" : (opts.source || "user"),
+      ...(opts.sourceMemoryId ? { sourceMemoryId: opts.sourceMemoryId } : {}),
+    });
+    if (!entry) return err("No se pudo anotar.");
+    close();
+    showLogToast(`📜 Anotado en la línea de ${entry.entityName}`);
+    try { opts.onSaved?.(entry); } catch (_e) {}
+  });
+  wrap.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+  setTimeout(() => (opts.preselectedKey ? $("kind") : $("target"))?.focus(), 0);
+  return wrap;
+}
+
+const QUICK_LOG_CSS = `
+  .ncQuickLog { position: fixed; inset: 0; z-index: 9999; background: rgba(5,7,14,.62); display: flex; align-items: flex-end; justify-content: center; padding: 12px; }
+  @media (min-width: 640px) { .ncQuickLog { align-items: center; } }
+  .ncQuickLogCard { width: 100%; max-width: 460px; max-height: 92vh; overflow: auto; background: #0f1422; border: 1px solid rgba(124,92,255,.35); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 20px 50px rgba(0,0,0,.5); color: #e5e7eb; }
+  .ncQuickLogHead { display: flex; align-items: center; justify-content: space-between; font-size: 15px; }
+  .ncQuickLogCard textarea { resize: vertical; min-height: 44px; }
+  .ncQuickLogCard .ncNowRow { display: flex; gap: 8px; flex-wrap: wrap; }
+  .ncQuickLogCard .ncNowRow > * { flex: 1; min-width: 0; }
+  .ncQuickLogErr { color: #fb7185; font-size: 12px; }
+  .ncLogToast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 10000; background: #1e1b2e; border: 1px solid rgba(124,92,255,.5); color: #e5e7eb; padding: 10px 16px; border-radius: 999px; font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.4); transition: opacity .4s; }
+  .ncLogToast--out { opacity: 0; }
+`;
 
 export const ENTITY_LOG_CSS = `
   .ncPersonTop { display: flex; align-items: center; gap: 10px; width: 100%; }
@@ -386,4 +555,8 @@ export const ENTITY_LOG_CSS = `
   .ncLogSuggest { display: flex; flex-direction: column; gap: 6px; }
   .ncLogSuggestRow { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 10px; background: rgba(255,255,255,.03); }
   .ncSavedUndo { margin-left: 6px; }
+  .ncLogSrc { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; margin-right: 4px; background: rgba(255,255,255,.07); opacity: 1; }
+  .ncLogSrc--diario { color: #fde68a; background: rgba(253,230,138,.1); }
+  .ncLogSrc--dia { color: #93c5fd; background: rgba(147,197,253,.1); }
+  .ncLogSrc--memoria { color: #c4b5fd; background: rgba(196,181,253,.1); }
 `;

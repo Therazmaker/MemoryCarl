@@ -11,8 +11,8 @@
  */
 
 import { todayLocalStr } from "./lifeDates.js";
-import { upsertPerson } from "./peopleDirectory.js";
-import { addCorrection } from "./corrections.js";
+import { upsertPerson, loadPeople, findPerson } from "./peopleDirectory.js";
+import { addCorrection, loadCorrections } from "./corrections.js";
 import { applyEntityLogActions, ENTITY_LOG_ACTIONS_PROMPT } from "./entityLog.js";
 
 export const GROUNDING_RULES = `
@@ -144,11 +144,16 @@ export function applyMemoryActions(actions = []) {
   for (const a of Array.isArray(actions) ? actions : []) {
     try {
       if (a?.type === "upsertPerson" && a.person?.name) {
+        // ¿Ya estaba? (por nombre o apodo) — así "Deshacer" nunca borra a alguien que ya existía
+        const people = loadPeople();
+        const aliases = Array.isArray(a.person.aliases) ? a.person.aliases : String(a.person.aliases || "").split(",");
+        const existed = [a.person.name, ...aliases].some((n) => n && findPerson(n, people));
         const p = upsertPerson({ ...a.person, source: "carl" });
-        if (p) done.push({ kind: "person", text: `${p.name}${p.relation ? ` (${p.relation})` : ""}` });
+        if (p) done.push({ kind: "person", id: p.id, entityKey: `person:${p.id}`, created: !existed, text: `${p.name}${p.relation ? ` (${p.relation})` : ""}` });
       } else if (a?.type === "correction" && (a.wrong || a.right)) {
+        const before = new Set(loadCorrections().map((c) => c.id));
         const c = addCorrection({ wrong: a.wrong, right: a.right, source: "chat" });
-        if (c) done.push({ kind: "correction", text: c.right || c.wrong });
+        if (c) done.push({ kind: "correction", id: c.id, created: !before.has(c.id), text: c.right || c.wrong });
       }
     } catch (err) {
       console.warn("[grounding] No se pudo aplicar:", a?.type, err);

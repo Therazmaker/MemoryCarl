@@ -401,10 +401,10 @@ export function applyEntityLogActions(actions = [], opts = {}) {
     try {
       if (a?.type === "logEvent" && a.entity?.name && a.event?.what) {
         const e = addLogEntry({ entity: a.entity, ...a.event, date: a.event.date || null, source: "carl" }, opts);
-        if (e) done.push({ kind: "log", id: e.id, text: `${e.entityName}: ${e.what}`, icon: LOG_KINDS[e.kind].icon });
+        if (e) done.push({ kind: "log", id: e.id, entityKey: e.entityKey, text: `${e.entityName}: ${e.what}`, icon: LOG_KINDS[e.kind].icon });
       } else if (a?.type === "closeLogEntry" && a.id) {
         const e = closeLogEntry(a.id, { outcome: a.outcome, note: a.note }, opts);
-        if (e) done.push({ kind: "logClosed", id: e.id, text: `${e.entityName}: ${e.what} → ${e.outcome === "no_paso" ? "no pasó" : "sí pasó"}` });
+        if (e) done.push({ kind: "logClosed", id: e.id, entityKey: e.entityKey, text: `${e.entityName}: ${e.what} → ${e.outcome === "no_paso" ? "no pasó" : "sí pasó"}` });
       }
     } catch (err) {
       console.warn("[entityLog] No se pudo aplicar:", a?.type, err);
@@ -421,11 +421,19 @@ export function undoEntityLogSaves(saved = []) {
   }
 }
 
+/** De dónde viene una memoria sugerida: "diario", "dia" o "memoria". */
+export function memorySourceKind(m) {
+  if (m?.source === "diario" || String(m?.id || "").startsWith("jr_")) return "diario";
+  if (m?.source === "dia" || String(m?.id || "").startsWith("dia_")) return "dia";
+  return "memoria";
+}
+
 /**
- * Memorias que nombran a una persona o cosa y todavía no están en su línea,
- * para sumarlas con un toque.
+ * Memorias (y entradas del Diario o resúmenes de días) que nombran a una persona o cosa y
+ * todavía no están en su línea, para sumarlas con un toque.
+ * opts.sources: limitar a ["memoria", "diario", "dia"] (por defecto, todo lo que llegue).
  */
-export function suggestFromMemories(entityKey, memories = [], { people = loadPeople(), list = loadLog(), limit = 8 } = {}) {
+export function suggestFromMemories(entityKey, memories = [], { people = loadPeople(), list = loadLog(), limit = 8, sources = null } = {}) {
   let names = [];
   if (entityKey.startsWith("person:")) {
     const p = people.find((x) => entityKeyOf("person", x.id) === entityKey);
@@ -439,6 +447,7 @@ export function suggestFromMemories(entityKey, memories = [], { people = loadPeo
   const used = new Set(list.filter((e) => e.entityKey === entityKey && e.sourceMemoryId).map((e) => e.sourceMemoryId));
   return (memories || [])
     .filter((m) => m?.id && !used.has(String(m.id)) && !m.deleted)
+    .filter((m) => !Array.isArray(sources) || sources.includes(memorySourceKind(m)))
     .filter((m) => {
       const t = ` ${normName(`${m.title || ""} ${m.text || ""}`).replace(/[^a-z0-9ñ]+/g, " ")} `;
       return names.some((n) => t.includes(` ${n} `));

@@ -239,3 +239,40 @@ test("renombrar a una persona actualiza su bitácora y el encabezado del prompt"
   assert.ok(log.personEntries(p.id).every((e) => e.entityName === "Fergus"));
   assert.equal(log.syncPersonNameInLog(p.id, "Fergus"), 0, "si no cambia nada, no guarda");
 });
+
+test("sugerencias: también del Diario y días, con origen, y sin repetir lo ya sumado", () => {
+  localStorage.clear();
+  const p = upsertPerson({ name: "Lucas", source: "user" });
+  const key = `person:${p.id}`;
+  const sources = [
+    { id: "m1", date: "2026-10-01", title: "Cumple de Lucas", text: "Fuimos al cumple de Lucas" },
+    { id: "jr_abc", date: "2026-11-02", title: "Diario 2026-11-02", text: "Lucas me pidió plata otra vez", source: "diario" },
+    { id: "dia_2026-11-03", date: "2026-11-03", title: "Resumen del día", text: "Habló con Lucas", source: "dia" },
+    { id: "jr_zzz", date: "2026-11-04", text: "Nada que ver", source: "diario" },
+  ];
+  const sug = log.suggestFromMemories(key, sources);
+  assert.deepEqual(sug.map((m) => m.id), ["dia_2026-11-03", "jr_abc", "m1"]);
+  assert.deepEqual(sug.map(log.memorySourceKind), ["dia", "diario", "memoria"]);
+  assert.deepEqual(log.suggestFromMemories(key, sources, { sources: ["diario"] }).map((m) => m.id), ["jr_abc"]);
+  log.addLogEntry({ entity: { personId: p.id }, what: "Me pidió plata otra vez", date: "2026-11-02", kind: "favor", source: "memoria", sourceMemoryId: "jr_abc" }, { today: TODAY });
+  assert.deepEqual(log.suggestFromMemories(key, sources).map((m) => m.id), ["dia_2026-11-03", "m1"]);
+});
+
+test("lo que Carl guarda trae id, clave y si la persona es nueva", () => {
+  localStorage.clear();
+  upsertPerson({ name: "Fergis", relation: "compañero", source: "user" });
+  const saved = applyMemoryActions([
+    { type: "upsertPerson", person: { name: "Fergis", relation: "jefe" } },
+    { type: "upsertPerson", person: { name: "Ana", relation: "prima" } },
+    { type: "correction", wrong: "Ana es mi hermana", right: "Ana es mi prima" },
+    { type: "logEvent", entity: { type: "person", name: "Ana" }, event: { what: "Me prestó su auto", kind: "favor" } },
+  ]);
+  const [fergis, ana, corr, entry] = saved;
+  assert.equal(fergis.created, false);
+  assert.equal(ana.created, true);
+  assert.equal(ana.entityKey, `person:${ana.id}`);
+  assert.ok(corr.id.startsWith("corr_"));
+  assert.equal(corr.created, true);
+  assert.equal(entry.kind, "log");
+  assert.equal(entry.entityKey, ana.entityKey);
+});

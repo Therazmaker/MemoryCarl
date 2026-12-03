@@ -54,7 +54,8 @@ test("personas: la IA suma apodos pero no pisa lo que escribió el usuario", () 
   assert.deepEqual(t.aliases, ["Tommy"]);
   // Una persona nueva sí la guarda
   const saved = applyMemoryActions([{ type: "upsertPerson", person: { name: "Mariana", relation: "amiga del trabajo" } }]);
-  assert.deepEqual(saved, [{ kind: "person", text: "Mariana (amiga del trabajo)" }]);
+  const mariana = loadPeople().find((p) => p.name === "Mariana");
+  assert.deepEqual(saved, [{ kind: "person", id: mariana.id, entityKey: `person:${mariana.id}`, created: saved[0].created, text: "Mariana (amiga del trabajo)" }]);
   // Quitar a alguien no lo devuelve al sembrar desde neuronas
   deletePerson(t.id);
   seedPeopleFromNeurons([{ id: "n1", type: "person", core: { concept: "Tomás: hermano", summary: "Hermano." } }]);

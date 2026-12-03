@@ -19,6 +19,8 @@ import { recordAstroActivation } from "./astroLinks.js";
 import { cloudChatToLocal } from "../services/cloudRestore.js";
 import { noteStep } from "./solveMode.js";
 import { undoEntityLogSaves } from "./entityLog.js";
+import { deletePerson } from "./peopleDirectory.js";
+import { deleteCorrection } from "./corrections.js";
 
 const HISTORY_KEY = "memorycarl_neurochat_history";
 const DB_NAME = "memorycarl_chat";
@@ -492,18 +494,38 @@ export function undoMessageLifeChanges(messageId) {
   return true;
 }
 
-/** Deshace una entrada de la línea de tiempo que Carl anotó (o cerró) en un mensaje. */
-export function undoMessageLogSave(messageId, logId) {
+/**
+ * Deshace algo que Carl guardó en un mensaje: una entrada de la línea de tiempo (o su cierre),
+ * una persona que anotó por primera vez, o una corrección.
+ * Nunca borra a una persona (ni una corrección) que ya existía antes de ese mensaje.
+ * @param {string} messageId
+ * @param {"log"|"logClosed"|"person"|"correction"} kind
+ * @param {string} itemId
+ */
+export function undoMessageMemorySave(messageId, kind, itemId) {
   const msg = getHistory().find((m) => m.role === "assistant" && m.messageId === messageId);
-  const saved = msg?.memorySaved?.find((s) => (s.kind === "log" || s.kind === "logClosed") && s.id === logId && !s.undone);
+  const sameKind = (s) => (kind === "log" || kind === "logClosed" ? s.kind === "log" || s.kind === "logClosed" : s.kind === kind);
+  const saved = msg?.memorySaved?.find((s) => sameKind(s) && s.id === itemId && !s.undone);
   if (!saved) return false;
-  undoEntityLogSaves([saved]);
+  if (saved.kind === "log" || saved.kind === "logClosed") undoEntityLogSaves([saved]);
+  else if (saved.kind === "person") {
+    if (saved.created !== true) return false;
+    deletePerson(saved.id);
+  } else if (saved.kind === "correction") {
+    if (saved.created === false) return false;
+    deleteCorrection(saved.id);
+  } else return false;
   saved.undone = true;
   saveHistory(getHistory());
   void saveMessageToIdb(msg);
   markChanged("chat", [chatKey(msg)]);
   triggerNeuroChatPush();
   return true;
+}
+
+/** Deshace una entrada de la línea de tiempo que Carl anotó (o cerró) en un mensaje. */
+export function undoMessageLogSave(messageId, logId) {
+  return undoMessageMemorySave(messageId, "log", logId);
 }
 
 /** Anota en un mensaje de Carl que su plan ya se guardó en Magic ToDo. */

@@ -11,7 +11,7 @@
 import { markSolvePlanSaved } from "./neurochat.js";
 import { INTENSITIES, STEPS, loadSolve, startSolve, stopSolve, setIntensity, declineOffer, planToTask } from "./solveMode.js";
 import { createTask as mtCreateTask, createStep as mtCreateStep } from "../todo/magicTodoEngine.js";
-import { sendMessage, forcePremiumGenerationForMessage, undoMessageLifeChanges, undoMessageLogSave, getFullChatHistory, getChatHistory, clearChatHistory, getNeurons, submitNeuronFeedback, submitNeuronRemoval, saveMemoryFromMessage, getMemories, getMemoryContextByNeuron } from "./neurochat.js";
+import { sendMessage, forcePremiumGenerationForMessage, undoMessageLifeChanges, undoMessageMemorySave, getFullChatHistory, getChatHistory, clearChatHistory, getNeurons, submitNeuronFeedback, submitNeuronRemoval, saveMemoryFromMessage, getMemories, getMemoryContextByNeuron } from "./neurochat.js";
 import { processDislikeExplanation } from "../neuro/feedback.js";
 import { NeuroProbeUI } from "./neuroprobe-ui.js";
 import { NEUROPROBE_ENABLED } from "./neuroprobe.js";
@@ -75,7 +75,8 @@ import { pendingCount } from "../services/syncOutbox.js";
 import { todayLocalStr } from "./lifeDates.js";
 import { loadPeople, upsertPerson, deletePerson } from "./peopleDirectory.js";
 import { loadLog, syncPersonNameInLog } from "./entityLog.js";
-import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, logUiState, personLogKey, ENTITY_LOG_CSS } from "./entityLog-ui.js";
+import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, logUiState, personLogKey, ENTITY_LOG_CSS, openQuickLogModal } from "./entityLog-ui.js";
+import { dayDocsAsMemories } from "./carlTools.js";
 import { loadCorrections, addCorrection, deleteCorrection, updateCorrection } from "./corrections.js";
 import { startDayOneImport } from "./dayoneImport-ui.js";
 import { getSemanticStatus, ensureSemanticIndex, getMemorySemanticStatus, ensureMemorySemanticIndex, searchableDocs } from "../neuro/semanticQuery.js";
@@ -345,14 +346,22 @@ function renderMessage(msg, isLastAssistant = false) {
     </div>` : "";
   const savedNote = !isUser && msg.memorySaved?.length
     ? `<div class="ncSavedNote">${msg.memorySaved.map((m) => {
-        if (m.kind === "person") return `👥 Anoté a ${esc(m.text)}`;
-        if (m.kind === "log" || m.kind === "logClosed") {
-          const label = m.kind === "log" ? `${m.icon || "📌"} Anoté en la línea de ${esc(m.text)}` : `✓ Cerré: ${esc(m.text)}`;
-          return m.undone
-            ? `<s>${label}</s> (deshecho)`
-            : `${label} <button class="ncLinkBtn ncSavedUndo" data-undo-log="${esc(msg.messageId || "")}" data-log-id="${esc(m.id)}">Deshacer</button>`;
+        const mid = esc(msg.messageId || "");
+        const undoBtn = `<button class="ncLinkBtn ncSavedUndo" data-undo-mem="${mid}" data-mem-kind="${esc(m.kind)}" data-mem-id="${esc(m.id || "")}">Deshacer</button>`;
+        const lineBtn = (key, text = "Ver línea") => (key ? `<button class="ncLinkBtn ncSavedUndo" data-goto-line="${esc(key)}">${text}</button>` : "");
+        let label;
+        let actions = "";
+        if (m.kind === "person") {
+          label = m.created ? `👥 Anoté a ${esc(m.text)}` : `👥 Actualicé a ${esc(m.text)}`;
+          actions = `${lineBtn(m.entityKey, "Ver en Ahora")}${m.created && m.id ? undoBtn : ""}`;
+        } else if (m.kind === "log" || m.kind === "logClosed") {
+          label = m.kind === "log" ? `${m.icon || "📌"} Anoté en la línea de ${esc(m.text)}` : `✓ Cerré: ${esc(m.text)}`;
+          actions = `${lineBtn(m.entityKey)}${m.kind === "log" && m.entityKey ? `<button class="ncLinkBtn ncSavedUndo" data-goto-line="${esc(m.entityKey)}" data-edit-log="${esc(m.id)}">Editar</button>` : ""}${undoBtn}`;
+        } else {
+          label = `✍️ Corrección guardada: ${esc(m.text)}`;
+          actions = m.id && m.created !== false ? undoBtn : "";
         }
-        return `✍️ Corrección guardada: ${esc(m.text)}`;
+        return m.undone ? `<s>${label}</s> (deshecho)` : `${label} ${actions}`;
       }).join("<br>")}</div>`
     : "";
 
@@ -368,7 +377,7 @@ function renderMessage(msg, isLastAssistant = false) {
       ${!isUser ? renderSolveCard(msg, isLastAssistant) : ""}
       ${savedNote}
       <div class="ncMsgMeta">
-        ${time}${msg.coverage != null ? ` · cobertura ${Math.round(msg.coverage * 100)}%` : ""}
+        ${isUser && msg.content ? `<button class="ncLinkBtn ncMsgToLine" data-quick-log-msg="${esc(msg.messageId || "")}" data-ts="${esc(msg.ts || "")}" title="Sumar este mensaje a la línea de tiempo de alguien">📜 A línea</button> · ` : ""}${time}${msg.coverage != null ? ` · cobertura ${Math.round(msg.coverage * 100)}%` : ""}
         ${msg.generated > 0 ? ` <span style="color: #4ade80; font-weight: bold;">· 🧠 +${msg.generated} neurona${msg.generated > 1 ? "s" : ""} nueva${msg.generated > 1 ? "s" : ""}</span>` : ""}
       </div>
       ${responseFeedback}
@@ -1484,7 +1493,12 @@ function renderNowNotice() {
 
 // ---- Personas (directorio fijo) y correcciones ----
 // Memorias para sugerir entradas de la línea de tiempo (solo si se está buscando)
-const logOpenMemories = () => (logUiState.suggestKey ? getMemories() : []);
+// Para "🔎 Buscar en memorias": memorias + Diario + resúmenes de día (sin el chat crudo)
+const allLogSources = () => [
+  ...getMemories(),
+  ...dayDocsAsMemories(getAllDays()).filter((d) => d.source === "diario" || d.source === "dia"),
+];
+const logOpenSources = () => (logUiState.suggestKey ? allLogSources() : []);
 
 function renderPersonRow(p, _i, _arr, logList = loadLog()) {
   if (nowState.personEditId === p.id) {
@@ -1514,7 +1528,7 @@ function renderPersonRow(p, _i, _arr, logList = loadLog()) {
         ${renderLogButton(logKey, logList)}
         <button class="ncGhostBtn" data-now="person-edit" data-id="${esc(p.id)}">Editar</button>
       </div>
-      ${logOpen ? renderEntityTimeline(logKey, { list: logList, memories: logOpenMemories() }) : ""}
+      ${logOpen ? renderEntityTimeline(logKey, { list: logList, memories: logOpenSources() }) : ""}
     </div>`;
 }
 
@@ -1670,7 +1684,7 @@ export function renderNowTab() {
       </section>
 
       ${renderPeopleSection()}
-      ${renderOtherTimelinesSection({ memories: logOpenMemories() })}
+      ${renderOtherTimelinesSection({ memories: logOpenSources() })}
       ${renderCorrectionsSection()}
 
       ${timelineAreas.length ? `
@@ -1690,7 +1704,7 @@ function wireNowTabEvents(root) {
   wrap.addEventListener("click", (e) => {
     const logBtn = e.target.closest("[data-log]");
     if (logBtn) {
-      if (handleLogClick(logBtn, { memories: () => getMemories() })) fullRerender();
+      if (handleLogClick(logBtn, { memories: allLogSources })) fullRerender();
       return;
     }
     const btn = e.target.closest("[data-now]");
@@ -2009,6 +2023,7 @@ function renderMemoryDetail(memory) {
         <button class="ncActionBtn" data-autofix-memory="${esc(memory.id)}">Auto-fix memory</button>
         <button class="ncActionBtn ncActionBtnPrimary" data-update-memory="${esc(memory.id)}">Guardar cambios</button>
         <button class="ncActionBtn" data-delete-memory="${esc(memory.id)}">Eliminar</button>
+        <button class="ncActionBtn" data-quick-log-memory="${esc(memory.id)}">📜 Sumar a línea</button>
       </div>
     </div>
   `;
@@ -2239,6 +2254,21 @@ function wireSolveMessageEvents(root) {
   }));
 }
 
+/** Lleva a la pestaña Ahora con la línea de esa persona o cosa abierta (y, si se pide, una entrada en edición). */
+function openLineInNow(entityKey, editLogId = null) {
+  if (!entityKey) return;
+  uiState.activeTab = "now";
+  logUiState.openKey = entityKey;
+  logUiState.editingId = editLogId || null;
+  logUiState.composerKey = null;
+  logUiState.suggestKey = null;
+  fullRerender();
+  setTimeout(() => {
+    const target = document.querySelector(`[data-log="toggle"][data-key="${CSS?.escape ? CSS.escape(entityKey) : entityKey}"]`);
+    target?.closest(".ncPerson")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, 50);
+}
+
 function wireMessageEvents(root) {
   wireSolveMessageEvents(root);
   root.querySelectorAll("[data-goto-now]").forEach((btn) => {
@@ -2247,10 +2277,22 @@ function wireMessageEvents(root) {
       fullRerender();
     });
   });
-  root.querySelectorAll("[data-undo-log]").forEach((btn) => {
+  root.querySelectorAll("[data-undo-mem]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      undoMessageLogSave(btn.getAttribute("data-undo-log"), btn.getAttribute("data-log-id"));
+      undoMessageMemorySave(btn.getAttribute("data-undo-mem"), btn.getAttribute("data-mem-kind"), btn.getAttribute("data-mem-id"));
       rerenderMessages(root);
+    });
+  });
+  root.querySelectorAll("[data-goto-line]").forEach((btn) => {
+    btn.addEventListener("click", () => openLineInNow(btn.getAttribute("data-goto-line"), btn.getAttribute("data-edit-log")));
+  });
+  root.querySelectorAll("[data-quick-log-msg]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-quick-log-msg");
+      const msg = id ? getChatHistory().find((m) => m.messageId === id && m.role === "user") : null;
+      const text = msg?.content || btn.closest(".ncMsg")?.querySelector(".ncMsgBubble")?.textContent || "";
+      const ts = Number(btn.getAttribute("data-ts")) || msg?.ts || Date.now();
+      openQuickLogModal({ text, date: todayLocalStr(new Date(ts)), source: "user" });
     });
   });
   root.querySelectorAll("[data-undo-life]").forEach((btn) => {
@@ -2783,6 +2825,14 @@ function wireNeuroChatInner(root) {
         btn.disabled = false;
         fullRerender();
       }
+    });
+  });
+  root.querySelectorAll("[data-quick-log-memory]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = getMemories().find((x) => x.id === btn.getAttribute("data-quick-log-memory"));
+      if (!m) return;
+      const text = m.title && m.text && !String(m.text).startsWith(m.title) ? `${m.title}: ${m.text}` : (m.text || m.title || "");
+      openQuickLogModal({ text, date: m.date, source: "memoria", sourceMemoryId: m.id });
     });
   });
   root.querySelectorAll("[data-delete-memory]").forEach((btn) => {
@@ -3745,6 +3795,8 @@ function ncCss() {
   .ncLinkBtn { background: none; border: none; color: #a78bfa; padding: 0; font: inherit; text-decoration: underline; cursor: pointer; }
 ${ENTITY_LOG_CSS}
   .ncSavedNote { font-size: 11px; opacity: .8; margin-top: 6px; padding: 6px 10px; border-radius: 8px; background: rgba(167,139,250,.12); color: #c4b5fd; }
+  .ncMsgToLine { font-size: 11px; opacity: .55; padding: 0; }
+  .ncMsgToLine:hover { opacity: .95; }
   .ncRfBtn--wrong { margin-left: auto; }
   .ncDue { font-weight: 700; }
   .ncDue--soon { color: #fbbf24; }

@@ -10,6 +10,8 @@ import { addJournalEntry, updateJournalEntry, deleteJournalEntry, getJournalEntr
 import { JOURNAL_MOODS, QUICK_TAGS, moodById } from "../day/journal.js";
 import { todayLocalStr } from "./lifeDates.js";
 import { recordAstroActivation, replaceAstroActivation } from "./astroLinks.js";
+import { findMentions } from "./peopleDirectory.js";
+import { openQuickLogModal } from "./entityLog-ui.js";
 
 const DRAFT_KEY = "memorycarl_journal_draft";
 const WEEKDAYS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
@@ -24,6 +26,7 @@ export const journalUiState = {
   mood: null,         // ánimo elegido en el editor nuevo
   tags: [],           // etiquetas elegidas en el editor nuevo
   limitDays: 14,      // días mostrados (se amplía con "Ver más")
+  mentionBanner: null, // { entryId, date, text, people: [{ id, name }] } tras guardar una entrada que nombra a alguien
 };
 
 function esc(str) {
@@ -81,6 +84,21 @@ function renderComposer() {
         <span class="jrHint">Solo para ti. Carl no responde, pero lo tiene en cuenta.</span>
         <button type="button" class="jrSave" data-jr="save">Guardar</button>
       </div>
+    </div>
+    ${renderMentionBanner()}`;
+}
+
+/** Después de guardar: "Nombraste a Lucas · ¿Sumar a su línea?" (no invasivo, se descarta con ✕). */
+function renderMentionBanner() {
+  const b = journalUiState.mentionBanner;
+  if (!b?.people?.length) return "";
+  return `
+    <div class="jrMention">
+      <span class="jrMentionText">Nombraste a ${b.people.map((p) => `<b>${esc(p.name)}</b>`).join(", ")} · ¿Sumar a su línea?</span>
+      <span class="jrMentionChips">
+        ${b.people.map((p) => `<button type="button" class="jrTag" data-jr="mention-log" data-id="${esc(p.id)}">📜 ${esc(p.name)}</button>`).join("")}
+        <button type="button" class="jrIconBtn" data-jr="mention-dismiss" aria-label="Descartar">✕</button>
+      </span>
     </div>`;
 }
 
@@ -155,7 +173,10 @@ function renderEntry(e) {
           ? `<div class="jrEntryTags">${e.tags.filter((t) => !e.text.toLowerCase().includes(`#${t}`)).map((t) => `<span class="jrHash">#${esc(t)}</span>`).join(" ")}</div>`
           : ""}
       </div>
-      <button type="button" class="jrIconBtn jrEntryEdit" data-jr="edit" data-id="${esc(e.id)}" aria-label="Editar">✎</button>
+      <span class="jrEntryBtns">
+        <button type="button" class="jrIconBtn jrEntryEdit" data-jr="to-line" data-id="${esc(e.id)}" aria-label="Sumar a una línea de tiempo" title="Sumar a la línea de alguien">📜</button>
+        <button type="button" class="jrIconBtn jrEntryEdit" data-jr="edit" data-id="${esc(e.id)}" aria-label="Editar">✎</button>
+      </span>
     </div>`;
 }
 
@@ -226,6 +247,13 @@ export function wireJournal(root, rerender) {
     // Suma a las activaciones de la carta natal (cálculo local, sin tokens)
     try { recordAstroActivation({ text: entry.text, messageId: entry.id, ts: entry.ts }); } catch (_e) {}
     writeDraft("");
+    // ¿Nombró a alguien del directorio? Ofrecer sumarlo a su línea (hasta 3)
+    try {
+      const known = findMentions(entry.text).known.slice(0, 3);
+      s.mentionBanner = known.length
+        ? { entryId: entry.id, date: entry.date || todayLocalStr(new Date(entry.ts)), text: entry.text, people: known.map((p) => ({ id: p.id, name: p.name })) }
+        : null;
+    } catch (_e) { s.mentionBanner = null; }
     s.mood = null;
     s.tags = [];
     s.filterDate = null;
@@ -288,6 +316,33 @@ export function wireJournal(root, rerender) {
         break;
       case "edit":
         s.editId = id;
+        break;
+      case "to-line": {
+        const entry = getJournalEntries().find((x) => x.id === id);
+        if (!entry) return;
+        openQuickLogModal({ text: entry.text, date: entry.date || todayLocalStr(new Date(entry.ts)), source: "diario", sourceMemoryId: entry.id });
+        return;
+      }
+      case "mention-log": {
+        const b = s.mentionBanner;
+        if (!b) return;
+        openQuickLogModal({
+          text: b.text,
+          date: b.date,
+          source: "diario",
+          sourceMemoryId: b.entryId,
+          preselectedKey: `person:${id}`,
+          onSaved: () => {
+            if (!s.mentionBanner) return;
+            s.mentionBanner.people = s.mentionBanner.people.filter((p) => p.id !== id);
+            if (!s.mentionBanner.people.length) s.mentionBanner = null;
+            rerender();
+          },
+        });
+        return;
+      }
+      case "mention-dismiss":
+        s.mentionBanner = null;
         break;
       case "edit-cancel":
         s.editId = null;
@@ -371,6 +426,10 @@ function journalCss() {
   .jrList { display: flex; flex-direction: column; gap: 16px; }
   .jrDayHead { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .6px; color: #fcd34d; opacity: .85; margin-bottom: 6px; }
   .jrDayMoods { letter-spacing: 2px; font-size: 13px; }
+  .jrEntryBtns { display: flex; gap: 4px; }
+  .jrMention { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 12px; background: rgba(124,92,255,.1); border: 1px solid rgba(124,92,255,.3); font-size: 13px; color: #ddd6fe; }
+  .jrMentionChips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .jrMention .jrIconBtn { width: 26px; height: 26px; font-size: 12px; }
   .jrEntry { display: grid; grid-template-columns: 44px 24px 1fr auto; gap: 6px; align-items: start; padding: 10px 6px 10px 0; border-bottom: 1px solid rgba(255,255,255,.06); }
   .jrEntryTime { font-size: 12px; opacity: .55; padding-top: 2px; font-variant-numeric: tabular-nums; }
   .jrEntryMood { font-size: 16px; }
