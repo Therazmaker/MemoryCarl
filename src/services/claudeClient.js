@@ -18,7 +18,7 @@ import { CARL_TOOLS, CARL_TOOLS_PROMPT, CARL_TOOL_LIMITS, runCarlToolAsync } fro
 import { buildRecentDaysPromptBlock, buildRecentJournalBlock, buildRecentFinanceBlock } from "../chat/recentContext.js";
 import { GROUNDING_RULES, buildHistoryMessages } from "../chat/grounding.js";
 import { buildPeopleBlockParts } from "../chat/peopleDirectory.js";
-import { buildEntityLogBlock } from "../chat/entityLog.js";
+import { buildEntityLogBlock, buildOpenRadarBlock } from "../chat/entityLog.js";
 import { buildCorrectionsBlock } from "../chat/corrections.js";
 import { buildUserStatusBlock } from "../chat/userStatusBlock.js";
 import { buildIndexPromptBlock, buildReceptionPromptBlock } from "../chat/receptionist.js";
@@ -202,7 +202,10 @@ function buildClaudePayload({ userInput, context = [], history = [], insights = 
   }
 
   // Línea de tiempo de quien nombra (o de quien se viene hablando, o señaló el recepcionista)
-  systemContent += buildEntityLogBlock(userInput, { history, reception });
+  const logKeys = [];
+  systemContent += buildEntityLogBlock(userInput, { history, reception, usedKeys: logKeys });
+  // Lo abierto que ya toca revisar (sin repetir lo de arriba)
+  systemContent += buildOpenRadarBlock({ excludeKeys: logKeys });
 
   // CAPA 3: DÍAS RECIENTES
   const recentDaysBlock = buildRecentDaysPromptBlock();

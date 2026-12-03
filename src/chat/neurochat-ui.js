@@ -75,7 +75,7 @@ import { pendingCount } from "../services/syncOutbox.js";
 import { todayLocalStr } from "./lifeDates.js";
 import { loadPeople, upsertPerson, deletePerson } from "./peopleDirectory.js";
 import { loadLog, syncPersonNameInLog } from "./entityLog.js";
-import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, logUiState, personLogKey, ENTITY_LOG_CSS, openQuickLogModal } from "./entityLog-ui.js";
+import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, handleLogChange, logUiState, personLogKey, ENTITY_LOG_CSS, openQuickLogModal, renderRadarView, renderGlobalTimelineView, renderGlobalTimelineList, radarCounts } from "./entityLog-ui.js";
 import { dayDocsAsMemories } from "./carlTools.js";
 import { loadCorrections, addCorrection, deleteCorrection, updateCorrection } from "./corrections.js";
 import { startDayOneImport } from "./dayoneImport-ui.js";
@@ -1285,7 +1285,32 @@ const nowState = {
   addThreadOpen: false,
   notice: null,      // cambios hechos automáticamente al abrir la pestaña
   reconciled: false, // la reconciliación hilos ↔ etapas ya corrió en esta sesión
+  subTab: "today",   // "today" | "people" | "radar" | "timeline" (se recuerda solo en esta sesión)
 };
+
+const NOW_SUBTABS = [
+  ["today", "🧭", "Hoy"],
+  ["people", "👥", "Personas"],
+  ["radar", "👀", "Radar"],
+  ["timeline", "📜", "Cronología"],
+];
+
+/** Solo para tests: elegir la sub-vista de Ahora sin hacer clic. */
+export function setNowSubTabForTest(k) {
+  if (NOW_SUBTABS.some(([key]) => key === k)) nowState.subTab = k;
+}
+
+/** Barra de sub-vistas de Ahora (4 partes iguales; cabe en un teléfono). */
+function renderNowSubTabs({ peopleCount = 0, radar = { open: 0, due: 0 } } = {}) {
+  return `
+    <div class="ncNowPills" role="tablist">
+      ${NOW_SUBTABS.map(([k, icon, label]) => {
+        const extra = k === "people" && peopleCount ? `<span class="ncNowPillCnt">${peopleCount}</span>`
+          : k === "radar" && radar.open ? `<span class="ncNowPillBadge ${radar.due ? "ncNowPillBadge--hot" : ""}" title="${radar.due ? `${radar.due} vencida${radar.due === 1 ? "" : "s"}` : ""}">${radar.open}</span>` : "";
+        return `<button class="ncNowPill ${nowState.subTab === k ? "ncNowPill--on" : ""}" role="tab" aria-selected="${nowState.subTab === k}" data-now="subtab" data-id="${k}"><span class="ncNowPillIcon">${icon}</span>${label}${extra}</button>`;
+      }).join("")}
+    </div>`;
+}
 
 function areaMeta(category) {
   return AREA_META[category] || AREA_META.otro;
@@ -1651,14 +1676,49 @@ export function renderNowTab() {
     }))
     .filter((a) => a.facts.length + a.threads.length > 0);
 
-  return `
-    <div class="ncNowWrap">
+  const logList = loadLog();
+  const radar = radarCounts(logList);
+  const peopleCount = loadPeople().filter((p) => !p.deleted).length;
+  const sub = NOW_SUBTABS.some(([k]) => k === nowState.subTab) ? nowState.subTab : "today";
+  const header = `
       <div class="ncNowHeader">
         <div class="ncNowTitle">Ahora</div>
         <div class="ncNowSub">Tu situación actual y cómo ha ido cambiando. Carl la tiene presente en cada conversación.</div>
       </div>
+      ${renderNowSubTabs({ peopleCount, radar })}`;
+
+  if (sub === "people") {
+    return `
+    <div class="ncNowWrap">
+      ${header}
+      ${renderPeopleSection()}
+      ${renderOtherTimelinesSection({ memories: logOpenSources() })}
+    </div>`;
+  }
+  if (sub === "radar") {
+    return `
+    <div class="ncNowWrap">
+      ${header}
+      ${renderRadarView({ list: logList })}
+    </div>`;
+  }
+  if (sub === "timeline") {
+    return `
+    <div class="ncNowWrap">
+      ${header}
+      ${renderGlobalTimelineView({ list: logList })}
+    </div>`;
+  }
+
+  return `
+    <div class="ncNowWrap">
+      ${header}
 
       ${renderNowNotice()}
+      ${radar.due ? `
+      <button class="ncNowRadarShortcut" data-now="subtab" data-id="radar">
+        <span>👀 <b>${radar.due} pendiente${radar.due === 1 ? "" : "s"}</b> por revisar</span><span class="ncNowRadarGo">Ver Radar →</span>
+      </button>` : ""}
       ${pendingHtml}
 
       <section class="ncNowSection">
@@ -1683,8 +1743,6 @@ export function renderNowTab() {
           : `<div class="ncNowEmpty">Nada pendiente. Cuando menciones algo en curso (una búsqueda, una entrevista, una espera) aparecerá aquí.</div>`}
       </section>
 
-      ${renderPeopleSection()}
-      ${renderOtherTimelinesSection({ memories: logOpenSources() })}
       ${renderCorrectionsSection()}
 
       ${timelineAreas.length ? `
@@ -1699,12 +1757,35 @@ export function renderNowTab() {
 function wireNowTabEvents(root) {
   const wrap = root.querySelector(".ncNowWrap");
   if (!wrap) return;
+  // Cambiar el tipo en un formulario de bitácora muestra u oculta dirección y "revisar el…"
+  wrap.addEventListener("change", (e) => { handleLogChange(e.target); });
+  // Cronología: buscar re-pinta solo la lista (no se pierde el foco del buscador)
+  let tlTimer = null;
+  wrap.querySelector("#ncTlSearch")?.addEventListener("input", (e) => {
+    clearTimeout(tlTimer);
+    const val = e.target.value;
+    tlTimer = setTimeout(() => {
+      logUiState.tlQuery = val;
+      logUiState.tlLimit = 40;
+      const box = wrap.querySelector(".ncTlList");
+      if (box) box.innerHTML = renderGlobalTimelineList();
+    }, 200);
+  });
   const field = (card, name) => card?.querySelector(`[data-now-field="${name}"]`)?.value?.trim() || "";
 
   wrap.addEventListener("click", (e) => {
     const logBtn = e.target.closest("[data-log]");
     if (logBtn) {
-      if (handleLogClick(logBtn, { memories: allLogSources })) fullRerender();
+      const changed = handleLogClick(logBtn, { memories: allLogSources });
+      if (logUiState.gotoPeople) {
+        // Tocar el nombre en Radar o Cronología lleva a su línea en Personas
+        logUiState.gotoPeople = false;
+        nowState.subTab = "people";
+        fullRerender();
+        scrollToLine(logUiState.openKey);
+        return;
+      }
+      if (changed) fullRerender();
       return;
     }
     const btn = e.target.closest("[data-now]");
@@ -1713,6 +1794,10 @@ function wireNowTabEvents(root) {
     const card = btn.closest(".ncStage");
 
     switch (btn.dataset.now) {
+      case "subtab":
+        if (!NOW_SUBTABS.some(([k]) => k === id)) return;
+        nowState.subTab = id;
+        break;
       case "add-stage-toggle":
         nowState.addStageOpen = !nowState.addStageOpen;
         break;
@@ -2258,13 +2343,21 @@ function wireSolveMessageEvents(root) {
 function openLineInNow(entityKey, editLogId = null) {
   if (!entityKey) return;
   uiState.activeTab = "now";
+  nowState.subTab = "people";
   logUiState.openKey = entityKey;
   logUiState.editingId = editLogId || null;
   logUiState.composerKey = null;
   logUiState.suggestKey = null;
   fullRerender();
+  scrollToLine(entityKey);
+}
+
+/** Lleva la vista hasta la persona o cosa con esa línea. */
+function scrollToLine(entityKey) {
+  if (!entityKey || typeof document === "undefined") return;
   setTimeout(() => {
-    const target = document.querySelector(`[data-log="toggle"][data-key="${CSS?.escape ? CSS.escape(entityKey) : entityKey}"]`);
+    const sel = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(entityKey) : entityKey;
+    const target = document.querySelector(`[data-log="toggle"][data-key="${sel}"]`);
     target?.closest(".ncPerson")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, 50);
 }
@@ -3794,6 +3887,19 @@ function ncCss() {
   .ncStage--editing textarea, .ncPerson--editing textarea { resize: vertical; font: inherit; }
   .ncLinkBtn { background: none; border: none; color: #a78bfa; padding: 0; font: inherit; text-decoration: underline; cursor: pointer; }
 ${ENTITY_LOG_CSS}
+  .ncNowPills { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 3px; border-radius: 14px; background: rgba(11,15,25,.92); border: 1px solid rgba(255,255,255,.08); backdrop-filter: blur(6px); }
+  .ncNowPill { position: relative; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 2px 5px; border: none; border-radius: 11px; background: none; color: #cbd5e1; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; min-width: 0; white-space: nowrap; }
+  .ncNowPill:hover { background: rgba(255,255,255,.05); }
+  .ncNowPill--on, .ncNowPill--on:hover { background: #7c5cff; color: #fff; }
+  .ncNowPillIcon { font-size: 15px; line-height: 1.1; }
+  .ncNowPillCnt, .ncNowPillBadge { position: absolute; top: 2px; right: 6px; font-size: 10px; padding: 0 6px; border-radius: 9px; }
+  .ncNowPillCnt { background: rgba(255,255,255,.14); }
+  .ncNowPill--on .ncNowPillCnt { background: rgba(255,255,255,.25); }
+  .ncNowPillBadge { font-weight: 800; background: #fbbf24; color: #1f1300; }
+  .ncNowPillBadge--hot { box-shadow: 0 0 0 2px #fb7185; }
+  .ncNowRadarShortcut { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 10px 12px; border-radius: 13px; background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.35); color: inherit; font: inherit; font-size: 13px; cursor: pointer; text-align: left; }
+  .ncNowRadarShortcut b { color: #fbbf24; }
+  .ncNowRadarGo { color: #fbbf24; font-weight: 700; font-size: 12.5px; white-space: nowrap; }
   .ncSavedNote { font-size: 11px; opacity: .8; margin-top: 6px; padding: 6px 10px; border-radius: 8px; background: rgba(167,139,250,.12); color: #c4b5fd; }
   .ncMsgToLine { font-size: 11px; opacity: .55; padding: 0; }
   .ncMsgToLine:hover { opacity: .95; }

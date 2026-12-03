@@ -43,6 +43,37 @@ const isDate = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
 const clip = (s, n) => String(s || "").trim().replace(/\s+/g, " ").slice(0, n);
 const newId = () => `log_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
+/** Quién le hizo (o prometió) a quién. Solo para favores y promesas. */
+export const LOG_DIRECTIONS = {
+  to_me:   { favor: "te hizo",    promesa: "te prometió",  short: "hacia ti" },
+  from_me: { favor: "le hiciste", promesa: "le prometiste", short: "tuyo" },
+  mutual:  { favor: "mutuo",      promesa: "mutuo",         short: "mutuo" },
+};
+const DIRECTION_KINDS = new Set(["favor", "promesa"]);
+
+/** "hacia_mi", "de él", "mutuo"… → to_me | from_me | mutual (o null si no se entiende). */
+export function normalizeDirection(v) {
+  const k = normName(v).replace(/[\s-]+/g, "_");
+  if (!k) return null;
+  if (LOG_DIRECTIONS[k]) return k;
+  if (/^(hacia_mi|a_mi|para_mi|de_el|de_ella|me_hizo|me_prometio|el|ella)$/.test(k)) return "to_me";
+  if (/^(hacia_el|hacia_ella|a_el|a_ella|mia|mio|yo|de_mi|le_hice|le_prometi)$/.test(k)) return "from_me";
+  if (/^(mutuo|mutua|ambos|los_dos|reciproco)$/.test(k)) return "mutual";
+  return null;
+}
+
+/** Suma días a una fecha local YYYY-MM-DD. */
+export function addDaysStr(date, days) {
+  const d = new Date(`${date}T12:00:00`);
+  d.setDate(d.getDate() + Number(days || 0));
+  return todayLocalStr(d);
+}
+
+/** Días entre dos fechas YYYY-MM-DD (b - a). */
+export function daysBetween(a, b) {
+  return Math.round((new Date(`${b}T12:00:00`) - new Date(`${a}T12:00:00`)) / 86400000);
+}
+
 export function normalizeKind(kind) {
   const k = normName(kind).replace(/^a /, "");
   if (LOG_KINDS[k]) return k;
@@ -145,6 +176,9 @@ export function addLogEntry(input = {}, opts = {}) {
     ...(clip(input.meaning, 280) ? { meaning: clip(input.meaning, 280) } : {}),
     kind,
     ...(LOG_KINDS[kind].open ? { status: "open" } : {}),
+    // Fecha para revisar lo abierto: SÍ puede ser futura (a diferencia de "date")
+    ...(LOG_KINDS[kind].open && isDate(input.reviewAt) ? { reviewAt: input.reviewAt } : {}),
+    ...(DIRECTION_KINDS.has(kind) && normalizeDirection(input.direction) ? { direction: normalizeDirection(input.direction) } : {}),
     source: input.source || "user",
     ...(input.sourceMemoryId ? { sourceMemoryId: String(input.sourceMemoryId) } : {}),
     createdAt: new Date().toISOString(),
@@ -161,7 +195,7 @@ export function closeLogEntry(id, { outcome = "", note = "" } = {}, opts = {}) {
   if (!e) return null;
   const o = normName(outcome);
   e.status = "closed";
-  e.outcome = /^no\b|no.?paso|no se cumplio|no ocurrio|falso|equivoq/.test(o) ? "no_paso" : "paso";
+  e.outcome = /^no\b|no.?paso|no se cumplio|no cumplio|incumpl|no ocurrio|falso|equivoq/.test(o) ? "no_paso" : "paso";
   if (clip(note, 200)) e.outcomeNote = clip(note, 200);
   e.closedAt = opts.today || todayLocalStr();
   if (!opts.list) saveLog(list);
@@ -195,7 +229,17 @@ export function updateLogEntry(id, patch = {}) {
   if (patch.kind) {
     e.kind = normalizeKind(patch.kind);
     if (LOG_KINDS[e.kind].open && !e.status) e.status = "open";
-    if (!LOG_KINDS[e.kind].open) { delete e.status; delete e.outcome; delete e.outcomeNote; delete e.closedAt; }
+    if (!LOG_KINDS[e.kind].open) { delete e.status; delete e.outcome; delete e.outcomeNote; delete e.closedAt; delete e.reviewAt; }
+    if (!DIRECTION_KINDS.has(e.kind)) delete e.direction;
+  }
+  if ("reviewAt" in patch) {
+    if (LOG_KINDS[e.kind]?.open && isDate(patch.reviewAt)) e.reviewAt = patch.reviewAt;
+    else delete e.reviewAt;
+  }
+  if ("direction" in patch) {
+    const d = normalizeDirection(patch.direction);
+    if (d && DIRECTION_KINDS.has(e.kind)) e.direction = d;
+    else delete e.direction;
   }
   e.source = "user";
   saveLog(list);
@@ -339,12 +383,28 @@ export function findLoggedMentions(text = "", opts = {}) {
   return [...new Set(ordered)].filter((k) => withEntries.has(k));
 }
 
+/** Etiqueta de dirección para una entrada: "te hizo", "le prometiste"… (o ""). */
+export function directionLabel(e) {
+  return e?.direction && DIRECTION_KINDS.has(e.kind) ? LOG_DIRECTIONS[e.direction]?.[e.kind] || "" : "";
+}
+
+/** Estado de la fecha de revisión de algo abierto: { state: "due"|"today"|"soon", label } o null. */
+export function reviewStatus(e, today = todayLocalStr()) {
+  if (!isOpenEntry(e) || !isDate(e.reviewAt)) return null;
+  const d = daysBetween(today, e.reviewAt);
+  if (d < 0) return { state: "due", label: `venció hace ${-d} día${d === -1 ? "" : "s"}` };
+  if (d === 0) return { state: "today", label: "vence hoy" };
+  return { state: "soon", label: d === 1 ? "revisar mañana" : `revisar el ${e.reviewAt}` };
+}
+
 function entryLine(e, today) {
   const meta = LOG_KINDS[e.kind] || LOG_KINDS.hecho;
   const when = `${e.dateApprox ? "~" : ""}${e.date} (${agoLabel(e.date, today)})`;
-  let line = `- ${meta.icon} ${when} · ${meta.label}: ${e.what}`;
+  const dir = directionLabel(e);
+  let line = `- ${meta.icon} ${when} · ${meta.label}${dir ? ` [${dir}]` : ""}: ${e.what}`;
   if (e.meaning) line += ` — Lo que pensaron (interpretación, NO hecho): ${e.meaning}`;
-  if (isOpenEntry(e)) line += ` [ABIERTO · id ${e.id}]`;
+  const rs = reviewStatus(e, today);
+  if (isOpenEntry(e)) line += ` [ABIERTO · id ${e.id}${rs ? ` · ${rs.state === "soon" ? `para revisar el ${e.reviewAt}` : rs.label}` : ""}]`;
   else if (e.status === "closed") line += ` [cerrado ${e.closedAt}: ${e.outcome === "no_paso" ? "no pasó" : "sí pasó"}${e.outcomeNote ? ` — ${e.outcomeNote}` : ""}]`;
   return line;
 }
@@ -379,16 +439,144 @@ export function buildEntityLogBlock(userInput = "", opts = {}) {
     const person = head.entityType === "person" ? people.find((p) => !p.deleted && entityKeyOf("person", p.id) === k) : null;
     const name = person?.name || head.entityName;
     const hidden = entries.length - shown.length;
-    return `### ${icon} ${name}${hidden > 0 ? ` (${entries.length} entradas; se muestran ${shown.length})` : ""}\n${shown.map((e) => entryLine(e, today)).join("\n")}`;
+    const calib = buildCalibrationSummaryLine(calibrationStats(list, { entityKey: k }));
+    return `### ${icon} ${name}${hidden > 0 ? ` (${entries.length} entradas; se muestran ${shown.length})` : ""}\n${calib ? `${calib}\n` : ""}${shown.map((e) => entryLine(e, today)).join("\n")}`;
   });
+  if (Array.isArray(opts.usedKeys)) opts.usedKeys.push(...keys);
   return `\n\n## LÍNEA DE TIEMPO DE QUIEN NOMBRA (bitácora: lo que ha pasado, con fecha)
-Úsala para dar continuidad: si lo de ahora se conecta con algo de aquí, menciónalo con naturalidad y con su fecha ("en octubre me contaste que…"). Lo marcado como interpretación es lo que el usuario pensó o temió, no algo que pasó: no lo trates como hecho ni alimentes sospechas; ayúdale a ver si lo de ahora lo confirma o no. Si algo ABIERTO ya se cumplió o quedó claro que no, pregúntale y ciérralo con closeLogEntry.
+Úsala para dar continuidad: si lo de ahora se conecta con algo de aquí, menciónalo con naturalidad y con su fecha ("en octubre me contaste que…"). Lo marcado como interpretación es lo que el usuario pensó o temió, no algo que pasó: no lo trates como hecho ni alimentes sospechas; ayúdale a ver si lo de ahora lo confirma o no. Si algo ABIERTO ya se cumplió o quedó claro que no, pregúntale y ciérralo con closeLogEntry.${sections.some((x) => x.includes("\nCalibración histórica — ")) ? `
+La "Calibración histórica" es un dato objetivo de perspectiva, no un juicio: si la mayoría de sus sospechas (👀) no pasaron, ayúdale a no alimentar la ansiedad; si alguien incumple promesas seguido, ayúdale a verlo con claridad. Sin etiquetar ni juzgar a nadie.` : ""}
 ${sections.join("\n")}`;
+}
+
+// ---------------------------------------------------------------- radar, calibración y cronología
+
+/** Mueve la fecha de revisión de algo abierto a hoy + N días. */
+export function snoozeLogEntry(id, days = 7, opts = {}) {
+  const list = opts.list || loadLog();
+  const e = list.find((x) => x.id === id && !x.deleted);
+  if (!e || !isOpenEntry(e)) return null;
+  e.reviewAt = addDaysStr(opts.today || todayLocalStr(), days);
+  if (!opts.list) saveLog(list);
+  return e;
+}
+
+/**
+ * Todo lo abierto: primero lo vencido (lo más viejo arriba), luego lo que tiene fecha
+ * próxima (lo más cercano arriba) y al final lo que no tiene fecha (lo más viejo arriba).
+ */
+export function listOpenEntries(list = loadLog(), today = todayLocalStr()) {
+  const open = list.filter(isOpenEntry);
+  const rank = (e) => (isDate(e.reviewAt) ? (e.reviewAt <= today ? 0 : 1) : 2);
+  return open.sort((a, b) => rank(a) - rank(b)
+    || (rank(a) < 2 ? a.reviewAt.localeCompare(b.reviewAt) : a.date.localeCompare(b.date))
+    || String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
+}
+
+/** Cuántas sospechas pasaron, cuántas promesas se cumplieron y hacia dónde van los favores. */
+export function calibrationStats(list = loadLog(), { entityKey = null } = {}) {
+  const entries = list.filter((e) => e && !e.deleted && (!entityKey || e.entityKey === entityKey));
+  const st = {
+    vigilar: { open: 0, closed: 0, paso: 0, noPaso: 0 },
+    promesa: { open: 0, closed: 0, cumplida: 0, incumplida: 0, toMe: { open: 0, cumplida: 0, incumplida: 0 }, fromMe: { open: 0, cumplida: 0, incumplida: 0 } },
+    favor: { toMe: 0, fromMe: 0, mutual: 0, unspecified: 0 },
+    conflicto: { count: 0 },
+    hecho: { count: 0 },
+  };
+  for (const e of entries) {
+    const closed = e.status === "closed";
+    const ok = e.outcome !== "no_paso";
+    if (e.kind === "vigilar") {
+      if (!closed) st.vigilar.open++;
+      else { st.vigilar.closed++; if (ok) st.vigilar.paso++; else st.vigilar.noPaso++; }
+    } else if (e.kind === "promesa") {
+      // En una promesa, "pasó" = se cumplió
+      const sub = e.direction === "to_me" ? st.promesa.toMe : e.direction === "from_me" ? st.promesa.fromMe : null;
+      if (!closed) { st.promesa.open++; if (sub) sub.open++; }
+      else {
+        st.promesa.closed++;
+        if (ok) { st.promesa.cumplida++; if (sub) sub.cumplida++; }
+        else { st.promesa.incumplida++; if (sub) sub.incumplida++; }
+      }
+    } else if (e.kind === "favor") {
+      if (e.direction === "to_me") st.favor.toMe++;
+      else if (e.direction === "from_me") st.favor.fromMe++;
+      else if (e.direction === "mutual") st.favor.mutual++;
+      else st.favor.unspecified++;
+    } else if (e.kind === "conflicto") st.conflicto.count++;
+    else st.hecho.count++;
+  }
+  return st;
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/** ¿Hay datos suficientes para mostrar cada parte de la calibración? (al menos 2 cerradas o 2 favores con dirección) */
+export function calibrationEvidence(stats) {
+  return {
+    vigilar: (stats?.vigilar?.closed || 0) >= 2,
+    promesa: (stats?.promesa?.closed || 0) >= 2,
+    favor: ((stats?.favor?.toMe || 0) + (stats?.favor?.fromMe || 0)) >= 2,
+  };
+}
+
+/** Línea corta y objetiva para Carl, solo con lo que ya tiene evidencia suficiente ("" si nada). */
+export function buildCalibrationSummaryLine(stats) {
+  if (!stats) return "";
+  const ev = calibrationEvidence(stats);
+  const parts = [];
+  if (ev.vigilar) parts.push(`👀 alertas cerradas: ${plural(stats.vigilar.paso, "pasó", "pasaron")}, ${stats.vigilar.noPaso} no ${stats.vigilar.noPaso === 1 ? "pasó" : "pasaron"}`);
+  if (ev.promesa) parts.push(`🗣 promesas cerradas: ${plural(stats.promesa.cumplida, "cumplida", "cumplidas")}, ${stats.promesa.incumplida} no`);
+  if (ev.favor) parts.push(`🤝 favores: ${stats.favor.toMe} hacia ti, ${stats.favor.fromMe} tuyos`);
+  return parts.length ? `Calibración histórica — ${parts.join(" · ")}` : "";
+}
+
+/** Todo lo anotado en un solo hilo (lo más reciente primero), con filtros opcionales. */
+export function buildGlobalTimeline({ list = loadLog(), people = loadPeople(), kind = "", entityKey = "", query = "", limit = 80 } = {}) {
+  const live = new Map((people || []).filter((p) => !p.deleted).map((p) => [entityKeyOf("person", p.id), p.name]));
+  const q = normName(query).trim();
+  return list
+    .filter((e) => e && !e.deleted && e.date)
+    .map((e) => ({ ...e, entityName: (e.entityType === "person" && live.get(e.entityKey)) || e.entityName }))
+    .filter((e) => (!kind || e.kind === kind) && (!entityKey || e.entityKey === entityKey))
+    .filter((e) => !q || normName(`${e.what} ${e.meaning || ""} ${e.outcomeNote || ""} ${e.entityName}`).includes(q))
+    .sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
+    .slice(0, limit);
+}
+
+const RADAR_IN_PROMPT = 3;
+const RADAR_STALE_DAYS = 30;
+
+/**
+ * Lo abierto que ya toca revisar (vencido, o 30+ días abierto sin fecha), que no salió ya
+ * en la línea de tiempo de este mensaje. Para que Carl lo tenga presente, sin presionar.
+ */
+export function buildOpenRadarBlock(opts = {}) {
+  const list = (opts.list || loadLog()).filter((e) => !e.deleted);
+  const today = opts.today || todayLocalStr();
+  const exclude = new Set(opts.excludeKeys || []);
+  const people = opts.people || loadPeople();
+  const live = new Map(people.filter((p) => !p.deleted).map((p) => [entityKeyOf("person", p.id), p.name]));
+  const picked = listOpenEntries(list, today)
+    .filter((e) => !exclude.has(e.entityKey))
+    .filter((e) => (isDate(e.reviewAt) ? e.reviewAt <= today : daysBetween(e.date, today) >= RADAR_STALE_DAYS))
+    .slice(0, RADAR_IN_PROMPT);
+  if (!picked.length) return "";
+  const lines = picked.map((e) => {
+    const meta = LOG_KINDS[e.kind];
+    const dir = directionLabel(e);
+    const rs = reviewStatus(e, today);
+    const name = (e.entityType === "person" && live.get(e.entityKey)) || e.entityName;
+    return `- ${meta.icon} ${name} · ${meta.label}${dir ? ` [${dir}]` : ""}: ${e.what} (desde ${e.date}; ${rs ? rs.label : `abierto hace ${daysBetween(e.date, today)} días, sin fecha`}) [id ${e.id}]`;
+  });
+  return `\n\n## RADAR ABIERTO (promesas y cosas a vigilar por revisar)
+No presiones ni sermonees. Como máximo menciona UNA, y solo si surge de forma natural o al empezar una charla tranquila ("por cierto, ¿al final te devolvieron lo de octubre?"). Si el usuario te cuenta qué pasó, ciérrala con closeLogEntry.
+${lines.join("\n")}`;
 }
 
 /** Instrucciones de las acciones (van en el JSON de acciones, junto a upsertPerson). */
 export const ENTITY_LOG_ACTIONS_PROMPT = `
-- { "type": "logEvent", "entity": { "type": "person|proyecto|empresa|lugar|cosa", "name": "Nombre exacto" }, "event": { "date": "YYYY-MM-DD o null si no lo dijo", "what": "qué pasó, en una frase (el hecho)", "meaning": "lo que el USUARIO piensa o teme de eso, con sus palabras (opcional; no pongas tu propio juicio)", "kind": "hecho|favor|conflicto|promesa|vigilar" } } — cuando el usuario cuente algo que hizo o le pasó con una persona (o con un proyecto, empresa o lugar) que valga la pena recordar después: un favor, un conflicto, una promesa, algo a tener en cuenta. Usa "vigilar" cuando hablen de que eso podría tener consecuencias ("podría usarlo en mi contra"). No anotes charla trivial ni lo que ya está en su línea de tiempo. Dentro de "what" y "meaning" escribe los nombres exactamente como están en el directorio.
+- { "type": "logEvent", "entity": { "type": "person|proyecto|empresa|lugar|cosa", "name": "Nombre exacto" }, "event": { "date": "YYYY-MM-DD o null si no lo dijo", "what": "qué pasó, en una frase (el hecho)", "meaning": "lo que el USUARIO piensa o teme de eso, con sus palabras (opcional; no pongas tu propio juicio)", "kind": "hecho|favor|conflicto|promesa|vigilar", "direction": "to_me|from_me|mutual (opcional, solo favor o promesa: to_me = esa persona se lo hizo o prometió al usuario; from_me = el usuario a ella)", "reviewAt": "YYYY-MM-DD (opcional, solo promesa o vigilar: cuándo conviene revisar si se cumplió; puede ser futura, ej. la fecha que prometieron)" } } — cuando el usuario cuente algo que hizo o le pasó con una persona (o con un proyecto, empresa o lugar) que valga la pena recordar después: un favor, un conflicto, una promesa, algo a tener en cuenta. Usa "vigilar" cuando hablen de que eso podría tener consecuencias ("podría usarlo en mi contra"). No anotes charla trivial ni lo que ya está en su línea de tiempo. Dentro de "what" y "meaning" escribe los nombres exactamente como están en el directorio.
 - { "type": "closeLogEntry", "id": "log_…", "outcome": "paso|no_paso", "note": "cómo terminó (opcional)" } — cuando algo ABIERTO de la línea de tiempo ya se cumplió o quedó claro que no.`;
 
 /**
