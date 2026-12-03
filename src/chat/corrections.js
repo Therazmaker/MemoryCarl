@@ -63,6 +63,21 @@ export function addCorrection(input = {}) {
   return c;
 }
 
+/** Cambia el texto de una corrección. */
+export function updateCorrection(id, patch = {}) {
+  const list = loadCorrections();
+  const c = list.find((x) => x.id === id && !x.deleted);
+  if (!c) return null;
+  const wrong = patch.wrong != null ? String(patch.wrong).trim().slice(0, 240) : c.wrong;
+  const right = patch.right != null ? String(patch.right).trim().slice(0, 240) : c.right;
+  if (!wrong && !right) return null;
+  c.wrong = wrong;
+  c.right = right;
+  c.source = "user";
+  saveCorrections(list);
+  return c;
+}
+
 export function deleteCorrection(id) {
   const list = loadCorrections();
   const c = list.find((x) => x.id === id);

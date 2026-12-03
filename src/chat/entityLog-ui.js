@@ -20,6 +20,7 @@ import {
   reopenLogEntry,
   deleteLogEntry,
   updateLogEntry,
+  renameEntity,
   agoLabel,
   suggestFromMemories,
 } from "./entityLog.js";
@@ -33,6 +34,7 @@ export const logUiState = {
   suggestKey: null,    // entityKey que muestra memorias sugeridas
   closingId: null,     // entrada abierta que se está cerrando
   editingId: null,     // entrada que se está editando
+  renameKey: null,     // cosa (no persona) a la que se le cambia el nombre
 };
 
 function esc(str) {
@@ -182,12 +184,26 @@ export function renderEntityTimeline(entityKey, opts = {}) {
   const rest = entries.filter((e) => !isOpenEntry(e));
   const composerOpen = logUiState.composerKey === entityKey;
   const suggestOpen = logUiState.suggestKey === entityKey;
+  const isThing = !entityKey.startsWith("person:") && entries.length;
+  const renaming = isThing && logUiState.renameKey === entityKey;
   return `
     <div class="ncLogPanel">
       <div class="ncNowRow">
         <button class="ncGhostBtn" data-log="composer-toggle" data-key="${esc(entityKey)}">＋ Anotar</button>
         <button class="ncGhostBtn" data-log="suggest-toggle" data-key="${esc(entityKey)}">🔎 Buscar en memorias</button>
+        ${isThing ? `<button class="ncGhostBtn" data-log="rename-toggle" data-key="${esc(entityKey)}">✏️ Nombre</button>` : ""}
       </div>
+      ${renaming ? `
+      <div class="ncNowComposer ncLogComposer" data-log-card="rename">
+        <div class="ncNowRow">
+          <select class="ncSettingsInput" data-log-field="type">${typeOptions(entries[0].entityType)}</select>
+          <input class="ncSettingsInput" data-log-field="name" maxlength="60" value="${esc(entries[0].entityName)}" />
+        </div>
+        <div class="ncNowRow">
+          <button class="ncActionBtn ncActionBtnPrimary" data-log="rename-save" data-key="${esc(entityKey)}">Guardar</button>
+          <button class="ncActionBtn" data-log="rename-toggle" data-key="${esc(entityKey)}">Cancelar</button>
+        </div>
+      </div>` : ""}
       ${composerOpen ? renderComposer(entityKey) : ""}
       ${suggestOpen ? renderSuggestions(entityKey, opts.memories || [], list) : ""}
       ${open.length ? `
@@ -283,6 +299,18 @@ export function handleLogClick(btn, deps = {}) {
       if (!entity) return false;
       const what = String(m.title || m.text || "").trim().slice(0, 280);
       return !!addLogEntry({ entity, what, date: /^\d{4}-\d{2}-\d{2}/.test(m.date || "") ? String(m.date).slice(0, 10) : null, kind: "hecho", source: "memoria", sourceMemoryId: m.id });
+    }
+    case "rename-toggle":
+      logUiState.renameKey = logUiState.renameKey === key ? null : key;
+      return true;
+    case "rename-save": {
+      const card = btn.closest("[data-log-card]");
+      const f = (n) => card?.querySelector(`[data-log-field="${n}"]`)?.value?.trim() || "";
+      const newKey = renameEntity(key, { name: f("name"), type: f("type") });
+      if (!newKey) return false;
+      logUiState.renameKey = null;
+      logUiState.openKey = newKey;
+      return true;
     }
     case "edit-start":
       logUiState.editingId = id;

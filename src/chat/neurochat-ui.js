@@ -66,6 +66,8 @@ import {
   resolveThread,
   deleteThread,
   getOpenThreads,
+  updateThread,
+  reopenThread,
 } from "./openThreads.js";
 import { reconcileThreadsWithFacts, undoLifeChanges, describeLifeChange } from "./lifeChanges.js";
 import { schedulePush, pullNeurochat, getSyncStatus, getApiConfig as getSyncApiConfig, queueFullBackfill } from "../services/neurochatSync.js";
@@ -74,7 +76,7 @@ import { todayLocalStr } from "./lifeDates.js";
 import { loadPeople, upsertPerson, deletePerson } from "./peopleDirectory.js";
 import { loadLog } from "./entityLog.js";
 import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, logUiState, personLogKey, ENTITY_LOG_CSS } from "./entityLog-ui.js";
-import { loadCorrections, addCorrection, deleteCorrection } from "./corrections.js";
+import { loadCorrections, addCorrection, deleteCorrection, updateCorrection } from "./corrections.js";
 import { startDayOneImport } from "./dayoneImport-ui.js";
 import { getSemanticStatus, ensureSemanticIndex, getMemorySemanticStatus, ensureMemorySemanticIndex, searchableDocs } from "../neuro/semanticQuery.js";
 import { loadDocIndex } from "../memory/memorySemanticIndex.js";
@@ -1267,6 +1269,8 @@ function buildInputBarHtml() {
 // Estado local de la pestaña (qué tarjeta se edita, formularios abiertos, aviso)
 const nowState = {
   editId: null,
+  threadEditId: null,     // tema (en curso o resuelto) que se está editando
+  correctionEditId: null, // corrección que se está editando
   endingId: null,
   addStageOpen: false,
   addThreadOpen: false,
@@ -1314,11 +1318,16 @@ function renderStageCard(f) {
     return `
       <div class="ncStage ncStage--editing" style="--area:${meta.color}">
         ${head}
-        <input class="ncSettingsInput" data-now-field="text" value="${esc(f.text)}" maxlength="200" />
+        <textarea class="ncSettingsInput" data-now-field="text" rows="3" maxlength="200">${esc(f.text)}</textarea>
         <div class="ncNowRow">
           <select class="ncSettingsInput" data-now-field="category">${areaOptions(f.category)}</select>
-          <input type="date" class="ncSettingsInput" data-now-field="since" value="${esc(f.since)}" />
+          <input type="date" class="ncSettingsInput" data-now-field="since" value="${esc(f.since)}" title="Desde" />
         </div>
+        ${f.status === "ended" ? `
+        <div class="ncNowRow">
+          <input type="date" class="ncSettingsInput" data-now-field="until" value="${esc(f.until || "")}" title="Hasta" />
+          <input class="ncSettingsInput ncNowGrow" data-now-field="endNote" value="${esc(f.endNote || "")}" placeholder="Cómo terminó (opcional)" maxlength="200" />
+        </div>` : ""}
         <div class="ncNowRow">
           <button class="ncActionBtn ncActionBtnPrimary" data-now="edit-save" data-id="${esc(f.id)}">Guardar</button>
           <button class="ncActionBtn" data-now="edit-cancel">Cancelar</button>
@@ -1359,7 +1368,36 @@ function renderStageCard(f) {
     </div>`;
 }
 
+function renderThreadEditForm(t) {
+  const meta = areaMeta(t.category);
+  const resolved = t.status === "resolved";
+  return `
+    <div class="ncStage ncStage--editing" style="--area:${meta.color}">
+      <textarea class="ncSettingsInput" data-now-field="topic" rows="2" maxlength="200" placeholder="Tema">${esc(t.topic)}</textarea>
+      <div class="ncNowRow">
+        <select class="ncSettingsInput" data-now-field="category">${areaOptions(t.category)}</select>
+        <input type="date" class="ncSettingsInput" data-now-field="openedAt" value="${esc(t.openedAt || "")}" title="Desde cuándo" />
+      </div>
+      ${resolved ? `
+      <div class="ncNowRow">
+        <input type="date" class="ncSettingsInput" data-now-field="resolvedAt" value="${esc(t.resolvedAt || "")}" title="Cuándo se resolvió" />
+        <input class="ncSettingsInput ncNowGrow" data-now-field="resolution" value="${esc(t.resolution || "")}" placeholder="Cómo se resolvió (opcional)" maxlength="200" />
+      </div>` : `
+      <div class="ncNowRow">
+        <input type="date" class="ncSettingsInput" data-now-field="dueDate" value="${esc(t.dueDate || "")}" title="Fecha tope (opcional)" />
+        <input class="ncSettingsInput ncNowGrow" data-now-field="note" value="${esc(t.note || "")}" placeholder="Nota (opcional)" maxlength="200" />
+      </div>`}
+      <div class="ncNowRow">
+        <button class="ncActionBtn ncActionBtnPrimary" data-now="thread-save" data-id="${esc(t.id)}">Guardar</button>
+        <button class="ncActionBtn" data-now="thread-cancel">Cancelar</button>
+        ${resolved ? `<button class="ncActionBtn" data-now="thread-reopen" data-id="${esc(t.id)}">Sigue en curso</button>` : ""}
+        <button class="ncActionBtn ncActionBtnDanger ncNowPushRight" data-now="delete-thread" data-id="${esc(t.id)}">Borrar</button>
+      </div>
+    </div>`;
+}
+
 function renderThreadRow(t) {
+  if (nowState.threadEditId === t.id) return renderThreadEditForm(t);
   const meta = areaMeta(t.category);
   return `
     <div class="ncThread" style="--area:${meta.color}">
@@ -1369,6 +1407,7 @@ function renderThreadRow(t) {
         <div class="ncThreadMeta">abierto hace ${formatSpan(t.openedAt)}${t.dueDate ? ` · ${dueLabel(t.dueDate)}` : ""}${t.note ? ` · ${esc(t.note)}` : ""}</div>
       </div>
       <button class="ncGhostBtn ncGhostBtn--ok" data-now="resolve-thread" data-id="${esc(t.id)}" title="Marcar como resuelto">✓ Hecho</button>
+      <button class="ncGhostBtn ncGhostBtn--icon" data-now="thread-edit" data-id="${esc(t.id)}" title="Editar" aria-label="Editar tema">✏️</button>
       <button class="ncGhostBtn ncGhostBtn--icon" data-now="wrong-thread" data-id="${esc(t.id)}" title="Carl lo entendió mal" aria-label="No es así">🚫</button>
       <button class="ncGhostBtn ncGhostBtn--icon" data-now="delete-thread" data-id="${esc(t.id)}" title="Borrar" aria-label="Borrar tema">🗑</button>
     </div>`;
@@ -1384,17 +1423,23 @@ function renderAreaTimeline(category, facts, threads) {
 
   const rows = items.map((it) => {
     if (it.kind === "thread") {
+      if (nowState.threadEditId === it.t.id) return `<li class="ncTl ncTl--editing">${renderThreadEditForm(it.t)}</li>`;
       return `
         <li class="ncTl ncTl--thread">
           <span class="ncTlDot"></span>
           <div class="ncTlBody">
             <div class="ncTlTitle">✓ ${esc(it.t.topic)}</div>
             <div class="ncTlMeta">resuelto ${formatShortDate(it.t.resolvedAt)}${it.t.resolution ? ` · ${esc(it.t.resolution)}` : ""}</div>
+            <div class="ncTlActions">
+              <button class="ncGhostBtn" data-now="thread-edit" data-id="${esc(it.t.id)}">Editar</button>
+            </div>
           </div>
         </li>`;
     }
     const f = it.f;
     const active = f.status === "active";
+    // Las etapas activas se editan arriba, en "Tu momento"
+    if (nowState.editId === f.id && !active) return `<li class="ncTl ncTl--editing">${renderStageCard(f)}</li>`;
     const range = active
       ? `${formatShortDate(f.since)} → hoy · ${formatSpan(f.since)}`
       : `${formatShortDate(f.since)} → ${formatShortDate(f.until)} · ${formatSpan(f.since, f.until)}`;
@@ -1407,6 +1452,7 @@ function renderAreaTimeline(category, facts, threads) {
           ${f.endNote ? `<div class="ncTlNote">${esc(f.endNote)}</div>` : ""}
           ${active ? "" : `
           <div class="ncTlActions">
+            <button class="ncGhostBtn" data-now="edit" data-id="${esc(f.id)}">Editar</button>
             <button class="ncGhostBtn" data-now="reactivate" data-id="${esc(f.id)}">Sigue vigente</button>
             <button class="ncGhostBtn ncGhostBtn--danger" data-now="delete-fact" data-id="${esc(f.id)}">Borrar</button>
           </div>`}
@@ -1445,8 +1491,9 @@ function renderPersonRow(p, _i, _arr, logList = loadLog()) {
     return `
       <div class="ncPerson ncPerson--editing" data-person-card="${esc(p.id)}">
         <input class="ncSettingsInput" data-person-field="name" value="${esc(p.name)}" maxlength="60" placeholder="Nombre" />
-        <input class="ncSettingsInput" data-person-field="relation" value="${esc(p.relation || "")}" maxlength="120" placeholder="Quién es para ti (ej: mi hermano, mi pareja)" />
+        <textarea class="ncSettingsInput" data-person-field="relation" rows="3" maxlength="300" placeholder="Quién es para ti (ej: mi hermano, mi pareja)">${esc(p.relation || "")}</textarea>
         <input class="ncSettingsInput" data-person-field="aliases" value="${esc((p.aliases || []).join(", "))}" maxlength="200" placeholder="Apodos, separados por coma (opcional)" />
+        <textarea class="ncSettingsInput" data-person-field="note" rows="3" maxlength="400" placeholder="Nota para Carl (opcional): algo que siempre debe tener en cuenta de esta persona">${esc(p.note || "")}</textarea>
         <div class="ncNowRow">
           <button class="ncActionBtn ncActionBtnPrimary" data-now="person-save" data-id="${esc(p.id)}">Guardar</button>
           <button class="ncActionBtn" data-now="person-cancel">Cancelar</button>
@@ -1462,6 +1509,7 @@ function renderPersonRow(p, _i, _arr, logList = loadLog()) {
         <div class="ncPersonBody">
           <div class="ncPersonName">${esc(p.name)}${p.aliases?.length ? ` <span class="ncPersonAlias">(${esc(p.aliases.join(", "))})</span>` : ""}</div>
           <div class="ncPersonRel">${p.relation ? esc(p.relation) : `<em>sin decir quién es</em>`}${p.source === "user" ? "" : ` · <span class="ncPersonSrc">${p.source === "carl" ? "lo anotó Carl" : "de tus neuronas"}</span>`}</div>
+          ${p.note ? `<div class="ncPersonRel ncPersonNote">📝 ${esc(p.note)}</div>` : ""}
         </div>
         ${renderLogButton(logKey, logList)}
         <button class="ncGhostBtn" data-now="person-edit" data-id="${esc(p.id)}">Editar</button>
@@ -1475,7 +1523,7 @@ function renderPeopleSection() {
   const composer = nowState.personAddOpen ? `
     <div class="ncNowComposer" data-person-card="new">
       <input class="ncSettingsInput" data-person-field="name" maxlength="60" placeholder="Nombre (tal como le dices)" />
-      <input class="ncSettingsInput" data-person-field="relation" maxlength="120" placeholder="Quién es para ti (ej: mi hermano, amiga del trabajo)" />
+      <textarea class="ncSettingsInput" data-person-field="relation" rows="2" maxlength="300" placeholder="Quién es para ti (ej: mi hermano, amiga del trabajo)"></textarea>
       <input class="ncSettingsInput" data-person-field="aliases" maxlength="200" placeholder="Apodos, separados por coma (opcional)" />
       <div class="ncNowRow">
         <button class="ncActionBtn ncActionBtnPrimary" data-now="person-save" data-id="">Añadir</button>
@@ -1501,13 +1549,22 @@ function renderCorrectionsSection() {
     <section class="ncNowSection">
       <div class="ncNowSectionHead"><h3>✍️ Correcciones <span class="ncNowCount">${list.length}</span></h3></div>
       <div class="ncNowHint">Lo que le corregiste a Carl. Lo tiene presente siempre y manda sobre todo lo demás.</div>
-      <div class="ncThreadList">${list.map((c) => `
+      <div class="ncThreadList">${list.map((c) => nowState.correctionEditId === c.id ? `
+        <div class="ncStage ncStage--editing">
+          <textarea class="ncSettingsInput" data-now-field="wrong" rows="2" maxlength="240" placeholder="Lo que Carl dijo o creía mal">${esc(c.wrong || "")}</textarea>
+          <textarea class="ncSettingsInput" data-now-field="right" rows="2" maxlength="240" placeholder="Lo cierto">${esc(c.right || "")}</textarea>
+          <div class="ncNowRow">
+            <button class="ncActionBtn ncActionBtnPrimary" data-now="correction-save" data-id="${esc(c.id)}">Guardar</button>
+            <button class="ncActionBtn" data-now="correction-cancel">Cancelar</button>
+          </div>
+        </div>` : `
         <div class="ncThread">
           <span class="ncThreadIcon">✍️</span>
           <div class="ncThreadBody">
             ${c.wrong ? `<div class="ncThreadMeta">No es cierto: ${esc(c.wrong)}</div>` : ""}
             ${c.right ? `<div class="ncThreadTopic">${esc(c.right)}</div>` : ""}
           </div>
+          <button class="ncGhostBtn ncGhostBtn--icon" data-now="correction-edit" data-id="${esc(c.id)}" title="Editar" aria-label="Editar corrección">✏️</button>
           <button class="ncGhostBtn ncGhostBtn--icon" data-now="correction-delete" data-id="${esc(c.id)}" title="Quitar" aria-label="Quitar corrección">🗑</button>
         </div>`).join("")}
       </div>
@@ -1533,13 +1590,14 @@ export function renderNowTab() {
   const pendingHtml = pendingFacts.length ? `
     <section class="ncNowSection ncNowSection--pending">
       <div class="ncNowSectionHead"><h3>Carl cree que…</h3></div>
-      ${pendingFacts.map((f) => `
+      ${pendingFacts.map((f) => nowState.editId === f.id ? renderStageCard(f) : `
         <div class="ncStage" style="--area:${areaMeta(f.category).color}">
           <div class="ncStageHead"><span class="ncStageArea">${areaMeta(f.category).icon} ${esc(areaMeta(f.category).label)}</span></div>
           <div class="ncStageText">${esc(f.text)}</div>
           <div class="ncNowRow">
             <button class="ncActionBtn ncActionBtnPrimary" data-now="confirm-pending" data-id="${esc(f.id)}">Sí, es así</button>
             <button class="ncActionBtn" data-now="discard-pending" data-id="${esc(f.id)}">No</button>
+            <button class="ncActionBtn" data-now="edit" data-id="${esc(f.id)}">Editar</button>
           </div>
         </div>`).join("")}
     </section>` : "";
@@ -1663,8 +1721,48 @@ function wireNowTabEvents(root) {
       case "edit-save": {
         const text = field(card, "text");
         if (!text) return;
-        updateLifeFact(id, { text, category: field(card, "category"), since: field(card, "since") });
+        const patch = { text, category: field(card, "category"), since: field(card, "since") };
+        if (card?.querySelector('[data-now-field="until"]')) {
+          patch.until = field(card, "until");
+          patch.endNote = field(card, "endNote");
+        }
+        updateLifeFact(id, patch);
         nowState.editId = null;
+        break;
+      }
+      case "thread-edit":
+        nowState.threadEditId = id;
+        break;
+      case "thread-cancel":
+        nowState.threadEditId = null;
+        break;
+      case "thread-save": {
+        const tcard = btn.closest(".ncStage");
+        const has = (n) => !!tcard?.querySelector(`[data-now-field="${n}"]`);
+        const topic = field(tcard, "topic");
+        if (!topic) return;
+        const patch = { topic, category: field(tcard, "category"), openedAt: field(tcard, "openedAt") };
+        if (has("dueDate")) { patch.dueDate = field(tcard, "dueDate") || null; patch.note = field(tcard, "note"); }
+        if (has("resolution")) { patch.resolution = field(tcard, "resolution"); patch.resolvedAt = field(tcard, "resolvedAt"); }
+        updateThread(id, patch);
+        nowState.threadEditId = null;
+        break;
+      }
+      case "thread-reopen":
+        reopenThread(id);
+        nowState.threadEditId = null;
+        break;
+      case "correction-edit":
+        nowState.correctionEditId = id;
+        break;
+      case "correction-cancel":
+        nowState.correctionEditId = null;
+        break;
+      case "correction-save": {
+        const ccard = btn.closest(".ncStage");
+        if (!field(ccard, "wrong") && !field(ccard, "right")) return;
+        updateCorrection(id, { wrong: field(ccard, "wrong"), right: field(ccard, "right") });
+        nowState.correctionEditId = null;
         break;
       }
       case "edit-cancel":
@@ -1715,6 +1813,7 @@ function wireNowTabEvents(root) {
       case "delete-thread":
         if (!confirm("¿Borrar este tema?")) return;
         deleteThread(id);
+        nowState.threadEditId = null;
         break;
       case "wrong-fact": {
         const f = getLifeFacts({ status: "all" }).find((x) => x.id === id);
@@ -1750,7 +1849,7 @@ function wireNowTabEvents(root) {
         const pf = (name) => pcard?.querySelector(`[data-person-field="${name}"]`)?.value?.trim() || "";
         const name = pf("name");
         if (!name) return;
-        upsertPerson({ id: id || undefined, name, relation: pf("relation"), aliases: pf("aliases").split(",").map((a) => a.trim()).filter(Boolean), source: "user" });
+        upsertPerson({ id: id || undefined, name, relation: pf("relation"), aliases: pf("aliases").split(",").map((a) => a.trim()).filter(Boolean), ...(pcard?.querySelector('[data-person-field="note"]') ? { note: pf("note") } : {}), source: "user" });
         nowState.personEditId = null;
         nowState.personAddOpen = false;
         break;
@@ -3636,6 +3735,10 @@ function ncCss() {
   .ncPersonAlias { font-weight: 400; opacity: .6; font-size: 12px; }
   .ncPersonRel { font-size: 12px; opacity: .75; margin-top: 2px; word-break: break-word; }
   .ncPersonSrc { opacity: .7; font-style: italic; }
+  .ncPersonNote { opacity: .85; }
+  .ncTl--editing { display: block; }
+  .ncTl--editing::before { display: none; }
+  .ncStage--editing textarea, .ncPerson--editing textarea { resize: vertical; font: inherit; }
   .ncLinkBtn { background: none; border: none; color: #a78bfa; padding: 0; font: inherit; text-decoration: underline; cursor: pointer; }
 ${ENTITY_LOG_CSS}
   .ncSavedNote { font-size: 11px; opacity: .8; margin-top: 6px; padding: 6px 10px; border-radius: 8px; background: rgba(167,139,250,.12); color: #c4b5fd; }
