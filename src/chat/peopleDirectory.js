@@ -81,15 +81,19 @@ export function upsertPerson(input = {}, opts = {}) {
   const source = input.source || "user";
   const byId = input.id ? list.find((p) => p.id === input.id) : null;
   const existing = byId || list.find((p) => !p.deleted && (namesOf(p).includes(normName(name)) || cleanAliases(input.aliases, name).some((a) => namesOf(p).includes(normName(a)))));
-  const relation = String(input.relation || "").trim().slice(0, 120);
-  const note = String(input.note || "").trim().slice(0, 200);
+  const relation = String(input.relation || "").trim().slice(0, 300);
+  const note = String(input.note || "").trim().slice(0, 400);
 
   if (existing) {
     const before = JSON.stringify(existing);
     const userOwned = existing.source === "user" && source !== "user";
     if (byId && source === "user") existing.name = name;
-    if (relation && (!userOwned || !existing.relation)) existing.relation = relation;
-    if (note && (!userOwned || !existing.note)) existing.note = note;
+    // Lo que el usuario edita a mano manda, aunque lo deje vacío
+    const userEdit = byId && source === "user";
+    if (userEdit && "relation" in input) existing.relation = relation;
+    else if (relation && (!userOwned || !existing.relation)) existing.relation = relation;
+    if (userEdit && "note" in input) { if (note) existing.note = note; else delete existing.note; }
+    else if (note && (!userOwned || !existing.note)) existing.note = note;
     const extra = source === "user" && byId ? cleanAliases(input.aliases, existing.name) : cleanAliases([...(existing.aliases || []), ...cleanAliases(input.aliases, name), ...(normName(name) !== normName(existing.name) ? [name] : [])], existing.name);
     existing.aliases = extra;
     if (source === "user") existing.source = "user";

@@ -202,6 +202,30 @@ export function updateLogEntry(id, patch = {}) {
   return e;
 }
 
+/**
+ * Cambia el nombre (y el tipo) de una cosa con línea de tiempo. Si ya existe otra con ese
+ * nombre, las entradas se juntan en una sola línea.
+ * @returns {string|null} la clave nueva
+ */
+export function renameEntity(entityKey, { name, type } = {}) {
+  if (!entityKey || entityKey.startsWith("person:")) return null;
+  const clean = clip(name, 60);
+  if (clean.length < 2) return null;
+  const list = loadLog();
+  const mine = list.filter((e) => e.entityKey === entityKey);
+  if (!mine.length) return null;
+  const newType = type ? normalizeEntityType(type) : mine[0].entityType;
+  const newKey = entityKeyOf(newType === "person" ? "cosa" : newType, clean);
+  for (const e of mine) {
+    e.entityKey = newKey;
+    e.entityType = newType === "person" ? "cosa" : newType;
+    e.entityName = clean;
+  }
+  for (const e of list) if (e.entityKey === newKey) e.entityName = clean;
+  saveLog(list);
+  return newKey;
+}
+
 /** Borra una entrada (queda marcada para que la nube no la devuelva). */
 export function deleteLogEntry(id) {
   const list = loadLog();

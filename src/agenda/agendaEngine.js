@@ -121,6 +121,66 @@ export function makeTask(raw = {}, now = Date.now()) {
 
 export const isOpen = (t) => t && !t.deleted && t.status === "pending";
 
+/** Por qué no se hizo algo (para aprender). "otro" = solo lo que escriba. */
+export const SKIP_REASONS = [
+  { id: "energia", label: "🪫 Sin energía" },
+  { id: "tiempo", label: "⏰ No me dio el tiempo" },
+  { id: "evite", label: "😣 Lo estuve evitando" },
+  { id: "olvido", label: "🫥 Se me olvidó" },
+  { id: "importante", label: "🤷 Ya no era importante" },
+  { id: "otro", label: "✏️ Otra cosa" },
+];
+export const skipReasonLabel = (id) => SKIP_REASONS.find((r) => r.id === id)?.label || "";
+
+/**
+ * "No lo haré": la tarea sale del plan y queda guardado por qué (opcional).
+ * @param {object} d - datos de la agenda (se modifica)
+ * @param {object} t - tarea
+ * @param {{ reason?: string, note?: string }} why
+ */
+export function skipTask(d, t, { reason = "", note = "" } = {}, now = Date.now()) {
+  if (!t) return null;
+  const r = SKIP_REASONS.some((x) => x.id === reason) ? reason : "";
+  const n = String(note || "").trim().replace(/\s+/g, " ").slice(0, 300);
+  const from = t.plannedAt || null;
+  t.status = "skipped";
+  t.skippedAt = now;
+  t.skippedFrom = from;
+  if (r) t.skipReason = r; else delete t.skipReason;
+  if (n) t.skipNote = n; else delete t.skipNote;
+  t.plannedAt = null;
+  t.fixedAt = null;
+  t.accepted = false;
+  t.updatedAt = now;
+  if (Array.isArray(d?.feedback)) d.feedback.push({ id: `fb_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`, ts: now, kind: "skip", taskId: t.id, from, ...(r ? { reason: r } : {}), updatedAt: now });
+  return t;
+}
+
+/** Deshace "No lo haré": la tarea vuelve a estar pendiente. */
+export function unskipTask(t, now = Date.now()) {
+  if (!t || t.status !== "skipped") return null;
+  t.status = "pending";
+  for (const k of ["skippedAt", "skippedFrom", "skipReason", "skipNote"]) delete t[k];
+  t.updatedAt = now;
+  return t;
+}
+
+/**
+ * Lo que decidió no hacer en los últimos días: cuántas por motivo y las últimas.
+ * @returns {{ total: number, byReason: Array<{ id: string, label: string, n: number }>, recent: object[] }}
+ */
+export function skipStats(tasks = [], now = Date.now(), days = 30) {
+  const since = now - days * DAY_MS;
+  const list = tasks.filter((t) => t && !t.deleted && t.status === "skipped" && (t.skippedAt || 0) >= since)
+    .sort((a, b) => b.skippedAt - a.skippedAt);
+  const counts = {};
+  for (const t of list) { const k = t.skipReason || "sin"; counts[k] = (counts[k] || 0) + 1; }
+  const byReason = Object.entries(counts)
+    .map(([id, n]) => ({ id, label: id === "sin" ? "Sin motivo" : skipReasonLabel(id), n }))
+    .sort((a, b) => b.n - a.n);
+  return { total: list.length, byReason, recent: list.slice(0, 8) };
+}
+
 /** Cuánto se demora de verdad: la estimación por tu factor aprendido. */
 export const realMinutes = (t, factor = 1) => clamp(Math.round((t.minutes || 15) * (factor || 1) / 5) * 5 || 5, 5, 600);
 
@@ -671,7 +731,9 @@ export function postponePenalty(feedback = [], now = Date.now()) {
   for (const f of feedback) {
     if (!f || f.ts < since || !f.from) continue;
     const h = new Date(f.from).getHours();
-    const w = f.kind === "postpone" || f.kind === "missed" ? 1 : f.kind === "move" ? 0.5 : 0;
+    // "No lo haré" por energía o tiempo también dice que esa hora no le funciona
+    const skipHour = f.kind === "skip" && (f.reason === "energia" || f.reason === "tiempo");
+    const w = f.kind === "postpone" || f.kind === "missed" || skipHour ? 1 : f.kind === "move" ? 0.5 : 0;
     by[h] = (by[h] || 0) + w;
   }
   const out = {};
@@ -789,6 +851,9 @@ export function buildAgendaPrompt({ text, now = Date.now(), place = null, settin
   const open = tasks.filter(isOpen).slice(0, 40).map((t) => `- id=${t.id} · ${t.emoji} ${t.text} · ${t.scope === "work" ? "trabajo" : "personal"} · ${t.minutes} min · energía ${t.energy}/5 · ${t.needs}${t.due ? ` · vence ${t.due}` : ""}${t.plannedAt ? ` · planeada ${dayKey(t.plannedAt)} ${hm(minOfDay(t.plannedAt))}` : ""}`).join("\n");
   const known = [...facts.filter((f) => f && !f.deleted && f.status === "active").map((f) => `- ${f.text}`), ...auto.map((f) => `- ${f.text}`)].slice(0, 30).join("\n");
   const plan = segments.map((x) => `${hm(x.start)}–${hm(x.end)} ${PLACES[x.place]?.label || x.place}`).join(" · ");
+  const skipped = skipStats(tasks, now, 30).recent.slice(0, 6)
+    .map((t) => `- ${t.emoji || ""} ${t.text}${t.skippedFrom ? ` (era para ${dayKey(t.skippedFrom)} ${hm(minOfDay(t.skippedFrom))})` : ""}: ${[skipReasonLabel(t.skipReason).replace(/^\S+\s/, ""), t.skipNote].filter(Boolean).join(" — ") || "no dijo por qué"}`)
+    .join("\n");
   const recent = chat.slice(-6).map((m) => `${m.role === "user" ? "Usuario" : "Tú"}: ${String(m.text).slice(0, 300)}`).join("\n");
   const system = `Eres el asistente de agenda de MemoryCarl. A la persona le cuesta armar su propio plan ("el ABC"), pero si se lo das hecho, lo cumple. Tu trabajo: entender lo que te cuenta y devolverlo ordenado.
 
@@ -807,6 +872,7 @@ Reglas:
 - Si cuenta algo del trabajo que ya hizo y no era tarea, regístralo en log (para aprender de su trabajo).
 - learn: solo si notas algo NUEVO y útil sobre cómo es o cómo trabaja (máx 1), en una frase corta, en segunda persona ("Ana es tu jefa…"). No repitas lo que ya se sabe. No inventes.
 - Usa lo que ya sabes de la persona para estimar mejor.
+- Mira lo que decidió NO hacer y por qué: úsalo para proponer mejor (otra hora, pasos más chicos, menos energía). Si ves un patrón claro, puedes anotarlo en learn. Nunca le reproches lo que no hizo.
 ${factor !== 1 ? `- Ojo: suele demorarse ${factor}× lo que calcula; estima en minutos reales.` : ""}
 
 Responde SOLO JSON, sin texto alrededor:
@@ -820,6 +886,7 @@ ${known || "- (todavía nada)"}
 
 Tareas abiertas:
 ${open || "- (ninguna)"}
+${skipped ? `\nLo que decidió no hacer hace poco (y por qué):\n${skipped}\n` : ""}
 
 Conversación reciente:
 ${recent || "(nada)"}

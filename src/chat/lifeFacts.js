@@ -411,6 +411,7 @@ export function updateLifeFact(id, patch = {}, opts = {}) {
   if (!merged) return null;
   facts[idx] = { ...facts[idx], ...merged, lastConfirmed: getTodayStr() };
   if (!merged.sinceApprox) delete facts[idx].sinceApprox;
+  if ("endNote" in patch && !merged.endNote) delete facts[idx].endNote;
   recordChange(opts.changes, "fact_updated", before, facts[idx]);
   saveLifeFacts(facts);
   return facts[idx];

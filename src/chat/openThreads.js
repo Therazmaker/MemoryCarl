@@ -164,6 +164,47 @@ export function resolveThread(idOrMatch, opts = {}) {
 }
 
 /**
+ * Cambia lo que el usuario corrija de un tema (en curso o resuelto).
+ * @param {string} id
+ * @param {{ topic?: string, category?: string, dueDate?: string|null, note?: string, resolution?: string, openedAt?: string, resolvedAt?: string }} patch
+ * @returns {object|null}
+ */
+export function updateThread(id, patch = {}) {
+  const threads = loadOpenThreads();
+  const t = threads.find((x) => x.id === id);
+  if (!t) return null;
+  const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || "");
+  if (patch.topic != null) {
+    const topic = String(patch.topic).trim().replace(/\s+/g, " ").slice(0, 200);
+    if (topic) t.topic = topic;
+  }
+  if (patch.category) t.category = normalizeCategory(patch.category, t.topic);
+  if ("dueDate" in patch) t.dueDate = isDate(patch.dueDate) ? patch.dueDate : null;
+  if (patch.note != null) t.note = String(patch.note).trim().slice(0, 200);
+  if (patch.resolution != null) {
+    const r = String(patch.resolution).trim().slice(0, 200);
+    if (r) t.resolution = r; else delete t.resolution;
+  }
+  if (isDate(patch.openedAt)) t.openedAt = patch.openedAt;
+  if (isDate(patch.resolvedAt) && t.status === "resolved") t.resolvedAt = patch.resolvedAt;
+  saveOpenThreads(threads);
+  return t;
+}
+
+/** Vuelve a abrir un tema resuelto. */
+export function reopenThread(id) {
+  const threads = loadOpenThreads();
+  const t = threads.find((x) => x.id === id);
+  if (!t || t.status === "open") return null;
+  t.status = "open";
+  delete t.resolvedAt;
+  delete t.resolution;
+  t.lastMentioned = getTodayStr();
+  saveOpenThreads(threads);
+  return t;
+}
+
+/**
  * Borra un hilo por su ID.
  * @param {string} id
  * @returns {boolean}

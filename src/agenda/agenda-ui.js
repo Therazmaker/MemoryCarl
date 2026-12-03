@@ -14,7 +14,7 @@ import {
   PLACES, PLACE_IDS, NEEDS, DEFAULT_SETTINGS, makeTask, isOpen, realMinutes, daySegments, learnRhythm, energyCurve,
   energyAt, planTasks, fixedBlocks, nowTask, dayLoad, durationFactor, postponePenalty, learnEnergyBias, autoFacts,
   likeness, learnPlaceDrain, energyStats, placeAtTs, levelToEnergy, STAT_HOURS, buildAgendaPrompt, parseAgendaReply, localParse, similarFact, dayKey, dateAt, minOfDay, addDays, hm,
-  parseHM, fmtMin, uid, clamp, isWorkDay,
+  parseHM, fmtMin, uid, clamp, isWorkDay, SKIP_REASONS, skipReasonLabel, skipTask, unskipTask, skipStats,
 } from "./agendaEngine.js";
 import { loadAgenda, saveAgenda, addPlace, currentPlace } from "./agendaStore.js";
 import { callClaude } from "../shopping/shoppingAi.js";
@@ -39,6 +39,7 @@ const ui = {
   statsWeeks: 1,      // 1 = esta semana · 4 = 4 semanas
   forceAsk: false,
   chatAll: false,     // false = solo lo de hoy
+  skipping: null,     // id de la tarea en "No lo haré" (formulario abierto)
 };
 
 /** Mensajes visibles (los vaciados quedan como marca para que la nube no los devuelva). */
@@ -176,6 +177,19 @@ function weekStrip(d, C) {
   </div>`;
 }
 
+/** "No lo haré": por qué (opcional), para aprender. */
+function skipForm(t) {
+  return `<div class="agSkip" data-skip-card="${esc(t.id)}">
+    <div class="agK">🚫 No lo haré · ¿por qué? <span class="agMuted">(opcional)</span></div>
+    <div class="agSkipChips">${SKIP_REASONS.map((r) => `<button type="button" class="agChip" data-ag="skip-reason" data-r="${r.id}">${esc(r.label)}</button>`).join("")}</div>
+    <textarea class="agIn" rows="2" maxlength="300" data-skip-note placeholder="Escríbelo con tus palabras: qué pasó, qué te frenó…"></textarea>
+    <div class="agBtns">
+      <button class="agB" data-ag="skip-cancel">Cancelar</button>
+      <button class="agB p" data-ag="skip-save" data-id="${esc(t.id)}">Guardar</button>
+    </div>
+  </div>`;
+}
+
 function nowCard(d, C, place) {
   const t = nowTask(d.tasks, { now: C.now, place, factor: C.factor });
   if (!t) {
@@ -191,12 +205,14 @@ function nowCard(d, C, place) {
     <div class="agH">${esc(t.emoji)} ${esc(t.text)}</div>
     <div class="agTags">${taskTags(t, C)}</div>
     ${ui.abc ? stepsList(t) : ""}
+    ${ui.skipping === t.id ? skipForm(t) : `
     <div class="agBtns">
       <button class="agB" data-ag="abc">${ui.abc ? "Ocultar" : "Ver ABC"}</button>
       ${started ? "" : `<button class="agB" data-ag="start" data-id="${esc(t.id)}">▶ Empezar</button>`}
       <button class="agB" data-ag="later" data-id="${esc(t.id)}">Más tarde</button>
       <button class="agB p" data-ag="done" data-id="${esc(t.id)}">✓ Hecho</button>
     </div>
+    <div class="agBtns"><button class="agB agBNo" data-ag="skip-open" data-id="${esc(t.id)}">🚫 No lo haré</button></div>`}
   </div>`;
 }
 
@@ -354,19 +370,22 @@ function taskSheet(d, C) {
   const t = d.tasks.find((x) => x.id === ui.open);
   if (!t) return "";
   const isDone = t.status === "done";
+  const isSkipped = t.status === "skipped";
   const local = t.plannedAt ? (() => { const x = new Date(t.plannedAt); const p = (n) => String(n).padStart(2, "0"); return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}T${p(x.getHours())}:${p(x.getMinutes())}`; })() : "";
   return `<div class="agSheetBg" data-ag="close-sheet"></div>
   <div class="agSheet" role="dialog" aria-label="${esc(t.text)}">
     <div class="agSheetH"><span>${esc(t.emoji)} ${esc(t.text)}</span>${meter(t.energy)}</div>
     <div class="agTags">${taskTags(t, C)}</div>
-    ${!isDone ? `<div class="agSlot">${t.plannedAt ? `${PLACES[t.plannedPlace || ""]?.emoji || "🕑"} ${t.accepted || t.fixedAt ? "Agendada" : "Propuesta"}: <b>${esc(whenLabel(t.plannedAt, C.now))}</b>${t.plannedPlace ? ` · ${esc(PLACES[t.plannedPlace].verb)}` : ""}` : "🧺 Sin hora todavía"}</div>` : `<div class="agSlot">✅ Hecha ${esc(whenLabel(new Date(t.doneAt).toISOString(), C.now))}${t.actualMinutes ? ` · te tomó ${fmtMin(t.actualMinutes)}` : ""}</div>`}
+    ${isSkipped ? `<div class="agSlot">🚫 Decidiste no hacerla · ${esc(new Date(t.skippedAt).toLocaleDateString("es-PE", { weekday: "short", day: "numeric", month: "short" }))}${t.skipReason ? ` · ${esc(skipReasonLabel(t.skipReason))}` : ""}${t.skipNote ? `<div class="agSkipNote">“${esc(t.skipNote)}”</div>` : ""}</div>` : !isDone ? `<div class="agSlot">${t.plannedAt ? `${PLACES[t.plannedPlace || ""]?.emoji || "🕑"} ${t.accepted || t.fixedAt ? "Agendada" : "Propuesta"}: <b>${esc(whenLabel(t.plannedAt, C.now))}</b>${t.plannedPlace ? ` · ${esc(PLACES[t.plannedPlace].verb)}` : ""}` : "🧺 Sin hora todavía"}</div>` : `<div class="agSlot">✅ Hecha ${esc(whenLabel(new Date(t.doneAt).toISOString(), C.now))}${t.actualMinutes ? ` · te tomó ${fmtMin(t.actualMinutes)}` : ""}</div>`}
     ${stepsList(t)}
-    ${!isDone ? `
+    ${isSkipped ? `<div class="agBtns"><button class="agB p" data-ag="unskip" data-id="${esc(t.id)}">↺ Sí la voy a hacer</button></div>` : !isDone ? `
+    ${ui.skipping === t.id ? skipForm(t) : `
     <div class="agBtns">
       ${t.plannedAt && !t.accepted && !t.fixedAt ? `<button class="agB p" data-ag="accept" data-id="${esc(t.id)}">👍 Va</button>` : ""}
       <button class="agB" data-ag="other" data-id="${esc(t.id)}">Otra hora</button>
       <button class="agB p" data-ag="done" data-id="${esc(t.id)}">✓ Hecho</button>
     </div>
+    <div class="agBtns"><button class="agB agBNo" data-ag="skip-open" data-id="${esc(t.id)}">🚫 No lo haré</button></div>`}
     <div class="agRowF">
       <label>Hora exacta <input type="datetime-local" class="agIn" data-ag-at="${esc(t.id)}" value="${esc(local)}"/></label>
       <label>Min <input type="number" min="2" max="480" class="agIn agInS" data-ag-min="${esc(t.id)}" value="${esc(t.minutes)}"/></label>
@@ -435,9 +454,9 @@ function viewChat(d, C) {
       <div class="agCard${t.status === "done" ? " done" : ""}">
         <div class="agCardH"><span>${esc(t.emoji)} ${esc(t.text)}</span>${meter(t.energy)}</div>
         <div class="agTags">${taskTags(t, C)}</div>
-        ${t.status === "done" ? `<div class="agSlot">✅ Hecha</div>` : `<div class="agSlot">${t.plannedAt ? `${PLACES[t.plannedPlace || ""]?.emoji || "🕑"} ${t.accepted || t.fixedAt ? "Agendada" : "Propuesta"}: <b>${esc(whenLabel(t.plannedAt, C.now))}</b>${t.plannedPlace ? ` ${esc(PLACES[t.plannedPlace].verb)}` : ""}` : "🧺 Sin hueco por ahora"}</div>`}
+        ${t.status === "done" ? `<div class="agSlot">✅ Hecha</div>` : t.status === "skipped" ? `<div class="agSlot">🚫 No la haré${t.skipReason ? ` · ${esc(skipReasonLabel(t.skipReason))}` : ""}</div>` : `<div class="agSlot">${t.plannedAt ? `${PLACES[t.plannedPlace || ""]?.emoji || "🕑"} ${t.accepted || t.fixedAt ? "Agendada" : "Propuesta"}: <b>${esc(whenLabel(t.plannedAt, C.now))}</b>${t.plannedPlace ? ` ${esc(PLACES[t.plannedPlace].verb)}` : ""}` : "🧺 Sin hueco por ahora"}</div>`}
         ${t.steps?.length ? `<div class="agAbc">${t.steps.map((s, i) => `<div class="agStep"><span class="agStepL">${"ABCDEF"[i]}</span><span>${esc(s.t)}</span></div>`).join("")}</div>` : ""}
-        ${t.status !== "done" && !t.deleted ? `<div class="agBtns"><button class="agB" data-ag="open" data-id="${esc(t.id)}">Otra hora / editar</button>${t.plannedAt && !t.accepted && !t.fixedAt ? `<button class="agB p" data-ag="accept" data-id="${esc(t.id)}">👍 Va</button>` : ""}</div>` : ""}
+        ${t.status === "pending" && !t.deleted ? `<div class="agBtns"><button class="agB" data-ag="open" data-id="${esc(t.id)}">Otra hora / editar</button>${t.plannedAt && !t.accepted && !t.fixedAt ? `<button class="agB p" data-ag="accept" data-id="${esc(t.id)}">👍 Va</button>` : ""}</div>` : ""}
       </div>`).join("");
     return `<div class="agMsg ${m.role === "user" ? "me" : "ia"}">${esc(m.text)}</div>${cards}`;
   }).join("")}${ui.busy ? `<div class="agMsg ia agTyping">✨ pensando…</div>` : ""}</div>`;
@@ -495,6 +514,18 @@ function energySection(d, C) {
   </div>`;
 }
 
+/** 🚫 Lo que decidiste no hacer (30 días) y por qué. */
+function skipSection(d, C) {
+  const st = skipStats(d.tasks, C.now, 30);
+  if (!st.total) return "";
+  const top = st.byReason[0];
+  return `<div class="agPc"><div class="agPt"><span>🚫 Lo que decidiste no hacer</span><span class="agMuted">30 días</span></div>
+    <div class="agSkipChips">${st.byReason.map((r) => `<span class="agChip">${esc(r.label)} · ${r.n}</span>`).join("")}</div>
+    ${st.total >= 3 && top.id !== "sin" ? `<div class="agIns"><div>Lo que más se repite: <b>${esc(top.label)}</b> (${top.n} de ${st.total}). Lo tengo en cuenta al proponerte horas y pasos.</div></div>` : ""}
+    ${st.recent.map((t) => `<button class="agFact calc agSkipRow" data-ag="open" data-id="${esc(t.id)}"><span>${esc(t.emoji)} ${esc(t.text)}${t.skipNote ? `<small class="agSkipNote">“${esc(t.skipNote)}”</small>` : ""}</span><span class="agMuted">${t.skipReason ? esc(skipReasonLabel(t.skipReason).split(" ")[0]) + " · " : ""}${esc(new Date(t.skippedAt).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" }))}</span></button>`).join("")}
+  </div>`;
+}
+
 function viewMe(d, C) {
   const like = likeness(d.feedback, C.now);
   const auto = autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now: C.now });
@@ -510,6 +541,7 @@ function viewMe(d, C) {
       <div class="agMuted">${like != null ? "De las horas que te propongo, cuántas aceptas o cumples sin mover (últimos 30 días)." : "Cuando aceptes, muevas o termines algunas tareas, te digo cuánto me parezco a ti."}<br/>Esta semana cerraste <b>${doneWeek.length}</b> ${doneWeek.length === 1 ? "cosa" : "cosas"}.</div>
     </div>
     ${energySection(d, C)}
+    ${skipSection(d, C)}
     ${proposalCard(d)}
     ${areas.map(([a, title]) => {
       const mine = active.filter((f) => f.area === a);
@@ -817,6 +849,26 @@ export function wireAgenda(root, ctx) {
         ctx.toast?.("✅ ¡Hecho!");
         break;
       case "undo": withData((d, now) => { const t = d.tasks.find((x) => x.id === id); if (t) { t.status = "pending"; t.doneAt = null; t.plannedAt = null; t.accepted = false; t.updatedAt = now; } }); break;
+      case "skip-open": ui.skipping = id; ui.abc = false; rerender(); break;
+      case "skip-cancel": ui.skipping = null; rerender(); break;
+      case "skip-reason": {
+        const on = b.classList.contains("on");
+        b.parentElement?.querySelectorAll(".agChip").forEach((x) => x.classList.remove("on"));
+        if (!on) b.classList.add("on");
+        break;
+      }
+      case "skip-save": {
+        const card = b.closest("[data-skip-card]");
+        const reason = card?.querySelector(".agChip.on")?.dataset.r || "";
+        const note = card?.querySelector("[data-skip-note]")?.value || "";
+        withData((d, now) => { const t = d.tasks.find((x) => x.id === id); if (t) skipTask(d, t, { reason, note }, now); ui.skipping = null; ui.open = null; });
+        ctx.toast?.(reason || note.trim() ? "🚫 Listo, lo anoté para aprender" : "🚫 Listo, ya no está en tu día");
+        break;
+      }
+      case "unskip":
+        withData((d, now) => { const t = d.tasks.find((x) => x.id === id); if (t) unskipTask(t, now); });
+        ctx.toast?.("↺ Vuelve a tu día");
+        break;
       case "later":
         withData((d, now) => { const t = d.tasks.find((x) => x.id === id); if (t) postpone(d, t, now); ui.abc = false; });
         ctx.toast?.("↻ Te la muevo a un mejor momento");
@@ -834,8 +886,8 @@ export function wireAgenda(root, ctx) {
           t.plannedAt = null; t.fixedAt = null; t.accepted = false; t.updatedAt = now;
         });
         break;
-      case "open": ui.open = id; rerender(); break;
-      case "close-sheet": ui.open = null; rerender(); break;
+      case "open": ui.open = id; ui.skipping = null; rerender(); break;
+      case "close-sheet": ui.open = null; ui.skipping = null; rerender(); break;
       case "delete":
         if (!confirm("¿Borrar esta tarea?")) return;
         withData((d, now) => { const t = d.tasks.find((x) => x.id === id); if (t) { t.deleted = true; t.updatedAt = now; } ui.open = null; });
@@ -1022,6 +1074,12 @@ function styles() {
   .agChips::-webkit-scrollbar{display:none}
   .agChip{flex:none;font-size:12px;padding:6px 10px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);white-space:nowrap;color:inherit;cursor:pointer}
   .agChip.on{background:rgba(56,189,248,.22);border-color:#38bdf8;font-weight:800}
+  .agBNo{color:#fda4af;border-color:rgba(251,113,133,.3)}
+  .agSkip{display:flex;flex-direction:column;gap:8px;margin-top:10px;padding:10px;border-radius:14px;background:rgba(251,113,133,.07);border:1px solid rgba(251,113,133,.25)}
+  .agSkipChips{display:flex;flex-wrap:wrap;gap:6px}
+  .agSkip textarea{resize:vertical}
+  .agSkipNote{display:block;margin-top:4px;font-style:italic;opacity:.8;font-weight:500}
+  .agSkipRow{width:100%;text-align:left;cursor:pointer;color:inherit;font:inherit;background:none;border:0;border-top:1px solid rgba(255,255,255,.05)}
   .agInput{display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);border-radius:18px;padding:5px 5px 5px 14px}
   .agInput input{flex:1;min-width:0;background:transparent;border:0;color:inherit;font-size:15px;outline:none;font-family:inherit;padding:6px 0}
   .agSend{width:36px;height:36px;border-radius:50%;background:#7c5cff;border:0;color:#fff;font-size:15px;cursor:pointer;flex:none}
