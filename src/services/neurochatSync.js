@@ -64,6 +64,6 @@ export function schedulePush({ immediate = false } = {}) {
 
 export const scheduleAutoSync = schedulePush;
 
-export async function pullNeurochat(_opts = {}) {
-  return await pullFromSupabase({ isManual: false });
+export async function pullNeurochat({ full = false } = {}) {
+  return await pullFromSupabase({ isManual: false, full });
 }

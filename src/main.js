@@ -3718,7 +3718,7 @@ function view(){
         } catch (_e) {}
 
         if ((supabaseUrl && supabaseAnonKey) || apiKey) {
-          await pullFromSupabase({ isManual: false });
+          await pullFromSupabase({ isManual: false, full: true });
           await flushOfflineQueue({ isManual: true, forceAll: true });
         }
       });
@@ -27286,7 +27286,7 @@ window.financePullFromSupabase = async function(isManual = false) {
 window.financeCheckSupabase = async function() {
   try {
     toast("🔍 Consultando estado en Supabase...");
-    const res = await pullFromSupabase({ isManual: false });
+    const res = await pullFromSupabase({ isManual: false, full: true });
     if (!res?.ok) {
       alert("❌ No se pudo conectar con Supabase:\n\n" + (res?.message || "Revisa tu URL y Anon Key en Ajustes."));
       return;
