@@ -468,8 +468,13 @@ async function loadRestoreTables(since) {
     q("app_modules"),
   ]);
   const all = [neurons, memories, chat, days, accounts, ledger, debts, sleep, mood, modules];
+  const tableNames = ["neurons", "memories", "chat_history", "days", "finance_accounts", "finance_ledger", "finance_debts", "sleep_log", "mood_daily", "app_modules"];
   return {
     missingColumn: Boolean(since) && all.some((r) => isMissingSyncedAt(r.error)),
+    // Otras fallas (red, permisos…): se manda lo que sí se leyó, pero sin avanzar la marca del cliente
+    failedTables: all
+      .map((r, i) => (r.error && !(since && isMissingSyncedAt(r.error)) ? `${tableNames[i]}: ${r.error.message || r.error.code || "error"}` : null))
+      .filter(Boolean),
     data: {
       neurons: neurons.data || [],
       memories: memories.data || [],
@@ -504,10 +509,13 @@ app.get("/api/restore", requireAuth, async (req, res) => {
       result = await loadRestoreTables(null);
     }
 
+    if (result.failedTables.length) console.error("[Restore] Tablas con error:", result.failedTables.join(" · "));
     res.json({
       status: "ok",
       incremental: Boolean(since),
-      serverTime,
+      // Sin serverTime el cliente NO guarda marca: la próxima descarga repite desde el mismo punto
+      serverTime: result.failedTables.length ? null : serverTime,
+      failedTables: result.failedTables,
       data: result.data,
     });
   } catch (err) {

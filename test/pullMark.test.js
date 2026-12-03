@@ -65,6 +65,7 @@ test("el servidor filtra por synced_at, ya no repite appState y limita el chat",
   assert.ok(!restore.includes('from("app_state")'), "ya no se baja el blob viejo de app_state");
   assert.ok(restore.includes(".limit(RESTORE_CHAT_LIMIT)"));
   assert.ok(restore.includes("isMissingSyncedAt"), "sin la columna, responde con todo");
+  assert.ok(restore.includes("serverTime: result.failedTables.length ? null : serverTime"), "si una tabla falla, no se avanza la marca");
 });
 
 test("la marca se guarda solo después de mezclar, y lo manual pide todo", () => {
