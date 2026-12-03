@@ -326,7 +326,9 @@ test("todo lo abierto en orden: vencido, próximo y sin fecha", () => {
 test("calibración: números, umbral de evidencia y línea en el prompt", () => {
   localStorage.clear();
   const p = upsertPerson({ name: "Fergis", relation: "compañero", source: "user" });
-  const add = (kind, what, extra = {}) => log.addLogEntry({ entity: { name: "Fergis" }, date: "2026-11-01", what, kind, ...extra }, { today: TODAY });
+  // Fechas distintas (la más nueva, la última): así el orden no depende de empates de hora
+  let day = 1;
+  const add = (kind, what, extra = {}) => log.addLogEntry({ entity: { name: "Fergis" }, date: `2026-11-${String(day++).padStart(2, "0")}`, what, kind, ...extra }, { today: TODAY });
   const a = add("vigilar", "Le contó a Ana lo de mi renuncia");
   log.closeLogEntry(a.id, { outcome: "no_paso" }, { today: TODAY });
   // Con una sola cerrada todavía no hay calibración

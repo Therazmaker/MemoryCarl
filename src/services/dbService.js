@@ -26,7 +26,7 @@ import { getAllMemories } from "../memory/memoryStore.js";
 import { getAllDays, mergeDaysFromCloud } from "../day/dayStore.js";
 import { loadLifeFacts, LIFE_FACTS_KEY } from "../chat/lifeFacts.js";
 import { loadPeople, mergePeople, PEOPLE_KEY } from "../chat/peopleDirectory.js";
-import { loadLog, mergeLog, ENTITY_LOG_KEY } from "../chat/entityLog.js";
+import { loadLog, mergeLog, reconcileMergedPeopleInLog, ENTITY_LOG_KEY } from "../chat/entityLog.js";
 import { loadCorrections, mergeCorrections, CORRECTIONS_KEY } from "../chat/corrections.js";
 import { loadOpenThreads, OPEN_THREADS_KEY } from "../chat/openThreads.js";
 import { loadTombstones, saveTombstones, mergeTombstones } from "../neuro/neuronTombstones.js";
@@ -1865,6 +1865,14 @@ export async function pullFromSupabase({ isManual = false, full = isManual } = {
               changed = true;
             }
           }
+          // Si otro dispositivo fusionó personas, la bitácora local se corrige aquí
+          try {
+            const rec = reconcileMergedPeopleInLog(readLocalArray(ENTITY_LOG_KEY), readLocalArray(PEOPLE_KEY));
+            if (rec.changed) {
+              localStorage.setItem(ENTITY_LOG_KEY, JSON.stringify(rec.list));
+              changed = true;
+            }
+          } catch (_e) {}
           if (Array.isArray(p.corrections) && p.corrections.length) {
             const r = mergeCorrections(readLocalArray(CORRECTIONS_KEY), p.corrections);
             if (r.changed) {

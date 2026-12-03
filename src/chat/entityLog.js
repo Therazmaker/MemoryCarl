@@ -14,7 +14,7 @@
 
 import { todayLocalStr, stampUpdatedAt } from "./lifeDates.js";
 import { markAppStateChanged } from "../services/syncOutbox.js";
-import { loadPeople, findPerson, upsertPerson, normName, namesOf, findUniqueRoleMentions } from "./peopleDirectory.js";
+import { loadPeople, savePeople as savePeopleList, findPerson, upsertPerson, normName, namesOf, findUniqueRoleMentions } from "./peopleDirectory.js";
 import { personDebtLine } from "./personDebts.js";
 
 export const ENTITY_LOG_KEY = "memorycarl_entity_log_v1";
@@ -38,6 +38,23 @@ export const ENTITY_TYPES = {
 };
 
 const MAX_ENTRIES_IN_PROMPT = 6;
+const MAX_WITH = 4;
+
+/** Otras personas que estuvieron en una entrada (claves "person:…"), limpias y sin la propia. */
+export function cleanWithKeys(keys, ownKey = "") {
+  const out = [];
+  for (const k of Array.isArray(keys) ? keys : []) {
+    const key = String(k || "").trim();
+    if (!key.startsWith("person:") || key.length < 8 || key === ownKey || out.includes(key)) continue;
+    out.push(key);
+  }
+  return out.slice(0, MAX_WITH);
+}
+
+/** ¿La entrada pertenece a la línea de esta entidad (propia o porque estuvo ahí)? */
+export function entryTouches(e, entityKey) {
+  return !!e && (e.entityKey === entityKey || (Array.isArray(e.withKeys) && e.withKeys.includes(entityKey)));
+}
 const MAX_ENTITIES_IN_PROMPT = 5;
 
 const isDate = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
@@ -168,6 +185,13 @@ export function addLogEntry(input = {}, opts = {}) {
   // No repetir lo mismo dos veces el mismo día (Carl a veces vuelve a anotarlo)
   const dup = list.find((e) => !e.deleted && e.entityKey === ent.entityKey && e.date === date && normName(e.what) === normName(what));
   if (dup) return dup;
+  // ¿Quién más estuvo? Claves directas o nombres de personas que ya están en el directorio
+  const withPeople = opts.people || null;
+  const fromNames = (Array.isArray(input.with) ? input.with : [])
+    .map((n) => findPerson(String(n || ""), withPeople || loadPeople()))
+    .filter(Boolean)
+    .map((p) => entityKeyOf("person", p.id));
+  const withKeys = cleanWithKeys([...(input.withKeys || []), ...fromNames], ent.entityKey);
   const entry = {
     id: newId(),
     ...ent,
@@ -180,6 +204,7 @@ export function addLogEntry(input = {}, opts = {}) {
     // Fecha para revisar lo abierto: SÍ puede ser futura (a diferencia de "date")
     ...(LOG_KINDS[kind].open && isDate(input.reviewAt) ? { reviewAt: input.reviewAt } : {}),
     ...(DIRECTION_KINDS.has(kind) && normalizeDirection(input.direction) ? { direction: normalizeDirection(input.direction) } : {}),
+    ...(withKeys.length ? { withKeys } : {}),
     source: input.source || "user",
     ...(input.sourceMemoryId ? { sourceMemoryId: String(input.sourceMemoryId) } : {}),
     createdAt: new Date().toISOString(),
@@ -242,6 +267,10 @@ export function updateLogEntry(id, patch = {}) {
     if (d && DIRECTION_KINDS.has(e.kind)) e.direction = d;
     else delete e.direction;
   }
+  if ("withKeys" in patch) {
+    const w = cleanWithKeys(patch.withKeys, e.entityKey);
+    if (w.length) e.withKeys = w; else delete e.withKeys;
+  }
   e.source = "user";
   saveLog(list);
   return e;
@@ -298,10 +327,10 @@ export function deleteLogEntry(id) {
   return true;
 }
 
-/** Entradas de una entidad, de la más reciente a la más antigua. */
+/** Entradas de una entidad (también donde estuvo con otra), de la más reciente a la más antigua. */
 export function entriesFor(entityKey, list = loadLog()) {
   return list
-    .filter((e) => !e.deleted && e.entityKey === entityKey)
+    .filter((e) => !e.deleted && entryTouches(e, entityKey))
     .sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt).localeCompare(String(a.createdAt)));
 }
 
@@ -380,7 +409,7 @@ export function findLoggedMentions(text = "", opts = {}) {
   const prev = last && last.role === "user" && msgText(last).trim() === String(text || "").trim() ? hist.slice(0, -1) : hist;
   for (const m of prev.slice(-HISTORY_TURNS_FOR_MENTIONS).reverse()) ordered.push(...mentionsIn(msgText(m), people, list));
 
-  const withEntries = new Set(list.filter((e) => !e.deleted).map((e) => e.entityKey));
+  const withEntries = new Set(list.filter((e) => !e.deleted).flatMap((e) => [e.entityKey, ...(e.withKeys || [])]));
   return [...new Set(ordered)].filter((k) => withEntries.has(k));
 }
 
@@ -398,11 +427,15 @@ export function reviewStatus(e, today = todayLocalStr()) {
   return { state: "soon", label: d === 1 ? "revisar mañana" : `revisar el ${e.reviewAt}` };
 }
 
-function entryLine(e, today) {
+function entryLine(e, today, ctx = {}) {
   const meta = LOG_KINDS[e.kind] || LOG_KINDS.hecho;
   const when = `${e.dateApprox ? "~" : ""}${e.date} (${agoLabel(e.date, today)})`;
   const dir = directionLabel(e);
-  let line = `- ${meta.icon} ${when} · ${meta.label}${dir ? ` [${dir}]` : ""}: ${e.what}`;
+  const nameOf = ctx.nameOf || ((k) => k);
+  // Si la entrada es de otra línea, se dice de quién es; si hubo más gente, con quién
+  const others = [...(e.entityKey !== ctx.viewKey ? [nameOf(e.entityKey, e.entityName)] : []), ...(e.withKeys || []).filter((k) => k !== ctx.viewKey).map((k) => nameOf(k))].filter(Boolean);
+  const withTxt = others.length ? ` [con: ${others.join(", ")}]` : "";
+  let line = `- ${meta.icon} ${when} · ${meta.label}${dir ? ` [${dir}]` : ""}${withTxt}: ${e.what}`;
   if (e.meaning) line += ` — Lo que pensaron (interpretación, NO hecho): ${e.meaning}`;
   const rs = reviewStatus(e, today);
   if (isOpenEntry(e)) line += ` [ABIERTO · id ${e.id}${rs ? ` · ${rs.state === "soon" ? `para revisar el ${e.reviewAt}` : rs.label}` : ""}]`;
@@ -414,9 +447,12 @@ function entryLine(e, today) {
 export function lastActivityByPerson(list = loadLog()) {
   const out = {};
   for (const e of list || []) {
-    if (!e || e.deleted || e.entityType !== "person" || !String(e.entityKey || "").startsWith("person:")) continue;
-    const id = e.entityKey.slice(7);
-    if (!out[id] || e.date > out[id]) out[id] = e.date;
+    if (!e || e.deleted) continue;
+    for (const k of [e.entityKey, ...(e.withKeys || [])]) {
+      if (!String(k || "").startsWith("person:")) continue;
+      const id = k.slice(7);
+      if (!out[id] || e.date > out[id]) out[id] = e.date;
+    }
   }
   return out;
 }
@@ -433,6 +469,7 @@ export function buildEntityLogBlock(userInput = "", opts = {}) {
   const debtOpts = opts.debts || opts.loans ? { debts: opts.debts, loans: opts.loans } : {};
   const debtFor = (person) => { try { return person ? personDebtLine(person, debtOpts) : ""; } catch (_) { return ""; } };
   const personByKey = (k) => people.find((p) => !p.deleted && entityKeyOf("person", p.id) === k) || null;
+  const nameOf = (k, fallback = "") => personByKey(k)?.name || fallback || (k.startsWith("person:") ? "" : list.find((e) => e.entityKey === k)?.entityName || "");
   const keys = !list.length ? [] : findLoggedMentions(userInput, {
     people,
     list,
@@ -454,15 +491,16 @@ export function buildEntityLogBlock(userInput = "", opts = {}) {
     const open = entries.filter(isOpenEntry);
     const rest = entries.filter((e) => !isOpenEntry(e)).slice(0, Math.max(2, MAX_ENTRIES_IN_PROMPT - open.length));
     const shown = [...open, ...rest].sort((a, b) => b.date.localeCompare(a.date));
-    const head = entries[0];
-    const icon = ENTITY_TYPES[head.entityType]?.icon || "📦";
+    const head = entries.find((e) => e.entityKey === k) || entries[0];
+    const isPersonKey = k.startsWith("person:");
+    const icon = isPersonKey ? ENTITY_TYPES.person.icon : (ENTITY_TYPES[head.entityType]?.icon || "📦");
     // Para una persona, el nombre de hoy en el directorio (aunque la hayan renombrado)
-    const person = head.entityType === "person" ? personByKey(k) : null;
-    const name = person?.name || head.entityName;
+    const person = isPersonKey ? personByKey(k) : null;
+    const name = person?.name || (head.entityKey === k ? head.entityName : k);
     const hidden = entries.length - shown.length;
     const calib = buildCalibrationSummaryLine(calibrationStats(list, { entityKey: k }));
     const debt = debtFor(person);
-    return `### ${icon} ${name}${hidden > 0 ? ` (${entries.length} entradas; se muestran ${shown.length})` : ""}\n${debt ? `${debt}\n` : ""}${calib ? `${calib}\n` : ""}${shown.map((e) => entryLine(e, today)).join("\n")}`;
+    return `### ${icon} ${name}${hidden > 0 ? ` (${entries.length} entradas; se muestran ${shown.length})` : ""}\n${debt ? `${debt}\n` : ""}${calib ? `${calib}\n` : ""}${shown.map((e) => entryLine(e, today, { viewKey: k, nameOf })).join("\n")}`;
   });
   for (const x of debtOnly) sections.push(`### 👤 ${x.person.name}\n${x.line}`);
   if (Array.isArray(opts.usedKeys)) opts.usedKeys.push(...keys);
@@ -561,7 +599,7 @@ export function buildGlobalTimeline({ list = loadLog(), people = loadPeople(), k
   return list
     .filter((e) => e && !e.deleted && e.date)
     .map((e) => ({ ...e, entityName: (e.entityType === "person" && live.get(e.entityKey)) || e.entityName }))
-    .filter((e) => (!kind || e.kind === kind) && (!entityKey || e.entityKey === entityKey))
+    .filter((e) => (!kind || e.kind === kind) && (!entityKey || entryTouches(e, entityKey)))
     .filter((e) => !q || normName(`${e.what} ${e.meaning || ""} ${e.outcomeNote || ""} ${e.entityName}`).includes(q))
     .sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
     .slice(0, limit);
@@ -599,7 +637,7 @@ ${lines.join("\n")}`;
 
 /** Instrucciones de las acciones (van en el JSON de acciones, junto a upsertPerson). */
 export const ENTITY_LOG_ACTIONS_PROMPT = `
-- { "type": "logEvent", "entity": { "type": "person|proyecto|empresa|lugar|cosa", "name": "Nombre exacto" }, "event": { "date": "YYYY-MM-DD o null si no lo dijo", "what": "qué pasó, en una frase (el hecho)", "meaning": "lo que el USUARIO piensa o teme de eso, con sus palabras (opcional; no pongas tu propio juicio)", "kind": "hecho|favor|conflicto|promesa|vigilar", "direction": "to_me|from_me|mutual (opcional, solo favor o promesa: to_me = esa persona se lo hizo o prometió al usuario; from_me = el usuario a ella)", "reviewAt": "YYYY-MM-DD (opcional, solo promesa o vigilar: cuándo conviene revisar si se cumplió; puede ser futura, ej. la fecha que prometieron)" } } — cuando el usuario cuente algo que hizo o le pasó con una persona (o con un proyecto, empresa o lugar) que valga la pena recordar después: un favor, un conflicto, una promesa, algo a tener en cuenta. Usa "vigilar" cuando hablen de que eso podría tener consecuencias ("podría usarlo en mi contra"). No anotes charla trivial ni lo que ya está en su línea de tiempo. Dentro de "what" y "meaning" escribe los nombres exactamente como están en el directorio.
+- { "type": "logEvent", "entity": { "type": "person|proyecto|empresa|lugar|cosa", "name": "Nombre exacto" }, "event": { "date": "YYYY-MM-DD o null si no lo dijo", "what": "qué pasó, en una frase (el hecho)", "meaning": "lo que el USUARIO piensa o teme de eso, con sus palabras (opcional; no pongas tu propio juicio)", "kind": "hecho|favor|conflicto|promesa|vigilar", "direction": "to_me|from_me|mutual (opcional, solo favor o promesa: to_me = esa persona se lo hizo o prometió al usuario; from_me = el usuario a ella)", "reviewAt": "YYYY-MM-DD (opcional, solo promesa o vigilar: cuándo conviene revisar si se cumplió; puede ser futura, ej. la fecha que prometieron)", "with": ["Nombre exacto de otra persona del directorio que también estuvo (opcional, máx 4)"] } } — cuando el usuario cuente algo que hizo o le pasó con una persona (o con un proyecto, empresa o lugar) que valga la pena recordar después: un favor, un conflicto, una promesa, algo a tener en cuenta. Usa "vigilar" cuando hablen de que eso podría tener consecuencias ("podría usarlo en mi contra"). No anotes charla trivial ni lo que ya está en su línea de tiempo. Dentro de "what" y "meaning" escribe los nombres exactamente como están en el directorio.
 - { "type": "closeLogEntry", "id": "log_…", "outcome": "paso|no_paso", "note": "cómo terminó (opcional)" } — cuando algo ABIERTO de la línea de tiempo ya se cumplió o quedó claro que no.`;
 
 /**
@@ -680,4 +718,149 @@ export function mergeLog(local = [], cloud = []) {
     }
   }
   return { list: [...map.values()], changed };
+}
+
+/* ─────────── Fusionar personas y pasar cosas a persona ─────────── */
+
+/** Sigue la cadena mergedInto hasta una persona viva (o null). */
+function mergedTarget(id, byId) {
+  let cur = byId.get(id);
+  const seen = new Set();
+  while (cur && cur.deleted && cur.mergedInto && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    cur = byId.get(cur.mergedInto);
+  }
+  return cur && !cur.deleted ? cur : null;
+}
+
+/**
+ * Corrige la bitácora para que nada apunte a personas fusionadas (p. ej. después de
+ * sincronizar con un dispositivo que fusionó). Puro: no guarda.
+ * @returns {{ list: Array, changed: boolean }}
+ */
+export function reconcileMergedPeopleInLog(list = [], people = []) {
+  const byId = new Map((people || []).filter((p) => p?.id).map((p) => [p.id, p]));
+  const redirect = (key) => {
+    if (!String(key || "").startsWith("person:")) return null;
+    const p = byId.get(key.slice(7));
+    if (!p || !p.deleted || !p.mergedInto) return null;
+    const t = mergedTarget(p.id, byId);
+    return t ? t : null;
+  };
+  let changed = false;
+  const now = new Date().toISOString();
+  const out = (list || []).map((e) => {
+    if (!e || !e.entityKey) return e;
+    let touched = false;
+    const next = { ...e };
+    const t = redirect(e.entityKey);
+    if (t) {
+      next.entityKey = entityKeyOf("person", t.id);
+      next.entityName = t.name;
+      next.entityType = "person";
+      touched = true;
+    }
+    if (Array.isArray(e.withKeys) && e.withKeys.length) {
+      const w = cleanWithKeys(e.withKeys.map((k) => { const r = redirect(k); return r ? entityKeyOf("person", r.id) : k; }), next.entityKey);
+      if (JSON.stringify(w) !== JSON.stringify(e.withKeys)) {
+        if (w.length) next.withKeys = w; else delete next.withKeys;
+        touched = true;
+      }
+    }
+    if (!touched) return e;
+    changed = true;
+    next.updatedAt = now;
+    return next;
+  });
+  return { list: out, changed };
+}
+
+/**
+ * Junta a una persona dentro de otra: su nombre y apodos pasan a ser apodos, sus entradas
+ * van a la línea de la otra y se suman vínculos, fechas, nota, círculo y cercanía.
+ * La de origen queda borrada con mergedInto (así los otros dispositivos se corrigen al sincronizar).
+ * @returns {{ into: object, moved: number }|null}
+ */
+export function mergePersonInto(fromId, intoId) {
+  if (!fromId || !intoId || fromId === intoId) return null;
+  const people = loadPeople();
+  const from = people.find((p) => p.id === fromId && !p.deleted);
+  const into = people.find((p) => p.id === intoId && !p.deleted);
+  if (!from || !into) return null;
+
+  const intoNorm = normName(into.name);
+  const aliases = [...(into.aliases || [])];
+  for (const a of [from.name, ...(from.aliases || [])]) {
+    const k = normName(a);
+    if (k && k !== intoNorm && !aliases.some((x) => normName(x) === k)) aliases.push(a);
+  }
+  const links = [...(into.links || [])];
+  for (const l of from.links || []) {
+    if (l.personId !== into.id && !links.some((x) => x.personId === l.personId)) links.push(l);
+  }
+  const keyDates = [...(into.keyDates || [])];
+  for (const d of from.keyDates || []) {
+    if (!keyDates.some((x) => x.date === d.date && normName(x.label) === normName(d.label))) keyDates.push(d);
+  }
+  const note = [into.note, from.note].filter(Boolean).join(" · ").slice(0, 400);
+  upsertPerson({
+    id: into.id,
+    name: into.name,
+    relation: into.relation || from.relation || "",
+    aliases,
+    ...(note ? { note } : {}),
+    circle: into.circle || from.circle || "",
+    closeness: Math.max(Number(into.closeness) || 0, Number(from.closeness) || 0) || null,
+    links: links.slice(0, 8),
+    keyDates: keyDates.slice(0, 5),
+    source: "user",
+  });
+
+  // La de origen se borra y queda apuntando a la otra; los vínculos que la nombraban, también
+  const fresh = loadPeople();
+  for (const p of fresh) {
+    if (p.id === from.id) { p.deleted = true; p.mergedInto = into.id; continue; }
+    if (Array.isArray(p.links) && p.links.some((l) => l.personId === from.id)) {
+      const seen = new Set();
+      p.links = p.links
+        .map((l) => (l.personId === from.id ? { ...l, personId: into.id } : l))
+        .filter((l) => l.personId !== p.id && !seen.has(l.personId) && seen.add(l.personId));
+      if (!p.links.length) delete p.links;
+    }
+  }
+  savePeopleList(fresh);
+
+  const before = loadLog();
+  const fromKey = entityKeyOf("person", from.id);
+  const moved = before.filter((e) => !e.deleted && e.entityKey === fromKey).length;
+  const r = reconcileMergedPeopleInLog(before, loadPeople());
+  if (r.changed) saveLog(r.list);
+  return { into: loadPeople().find((p) => p.id === into.id), moved };
+}
+
+/**
+ * Pasa una "otra línea" (cosa, lugar…) a persona del directorio. Si ya hay una persona con
+ * ese nombre, sus entradas se juntan con las de ella.
+ * @returns {object|null} la persona
+ */
+export function convertThingToPerson(entityKey, { name = "", relation = "" } = {}) {
+  if (!entityKey || entityKey.startsWith("person:")) return null;
+  const list = loadLog();
+  const mine = list.filter((e) => e.entityKey === entityKey);
+  if (!mine.length) return null;
+  const finalName = clip(name, 60) || mine[0].entityName;
+  const person = findPerson(finalName) || upsertPerson({ name: finalName, ...(relation ? { relation } : {}), source: "user" });
+  if (!person) return null;
+  const key = entityKeyOf("person", person.id);
+  for (const e of mine) {
+    e.entityKey = key;
+    e.entityType = "person";
+    e.entityName = person.name;
+    if (Array.isArray(e.withKeys)) {
+      const w = cleanWithKeys(e.withKeys, key);
+      if (w.length) e.withKeys = w; else delete e.withKeys;
+    }
+  }
+  saveLog(list);
+  return person;
 }

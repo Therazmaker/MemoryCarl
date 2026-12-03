@@ -223,6 +223,14 @@ export function handlePeopleClick(btn, { people = [] } = {}) {
       card.querySelectorAll('[data-ppl="closeness-pick"]').forEach((b) => b.classList.toggle("ncLogSegBtn--on", !on && b === btn));
       return true;
     }
+    case "merge-toggle": {
+      const panel = card?.querySelector("[data-ppl-merge]");
+      if (!panel) return true;
+      const show = panel.hasAttribute("hidden");
+      panel.toggleAttribute("hidden", !show);
+      card.querySelector(".ncPplMergeBtn")?.toggleAttribute("hidden", show);
+      return true;
+    }
     case "row-remove":
       btn.closest(".ncPplRow")?.remove();
       return true;
@@ -274,6 +282,57 @@ export function collectPersonExtras(card) {
   return out;
 }
 
+/* ─────────── 🔀 Fusionar duplicados ─────────── */
+
+/**
+ * Panel (oculto hasta tocar "🔀 Fusionar…") para juntar a esta persona dentro de otra.
+ * counts: Map personId → cuántas entradas tiene su línea.
+ */
+export function renderMergePanel(p, people = [], counts = new Map()) {
+  const others = people.filter((x) => !x.deleted && x.id !== p.id).sort((a, b) => a.name.localeCompare(b.name));
+  if (!others.length) return "";
+  const n = counts.get(p.id) || 0;
+  return `
+    <button type="button" class="ncGhostBtn ncPplMergeBtn" data-ppl="merge-toggle">🔀 Fusionar con otra persona…</button>
+    <div class="ncPplMerge" data-ppl-merge hidden>
+      <div class="ncPplLabel">🔀 Fusionar personas</div>
+      <div class="ncPplMergeLine">Juntar a <b>${esc(p.name)}</b> (${n} entrada${n === 1 ? "" : "s"}) dentro de</div>
+      <select class="ncSettingsInput" data-ppl-merge-into data-from-name="${esc(p.name)}" data-from-count="${n}">
+        <option value="">Elige a la persona…</option>
+        ${others.map((o) => `<option value="${esc(o.id)}" data-count="${counts.get(o.id) || 0}">${esc(o.name)} (${counts.get(o.id) || 0})</option>`).join("")}
+      </select>
+      <div class="ncNowHint" data-ppl-merge-preview>Elige con quién juntarla para ver qué pasa.</div>
+      <div class="ncNowRow">
+        <button type="button" class="ncActionBtn ncActionBtnPrimary" data-now="person-merge" data-id="${esc(p.id)}" disabled>Fusionar</button>
+        <button type="button" class="ncActionBtn" data-ppl="merge-toggle">Cancelar</button>
+      </div>
+    </div>`;
+}
+
+/** Texto de lo que hará la fusión (se actualiza al elegir la persona destino). */
+export function mergePreviewText(fromName, fromCount, intoName, intoCount) {
+  const total = fromCount + intoCount;
+  return `“${fromName}” queda como apodo de ${intoName}. ${fromCount ? `Sus ${fromCount} entrada${fromCount === 1 ? "" : "s"} pasan a la línea de ${intoName} (${total} en total). ` : ""}Vínculos, fechas y notas se suman sin perder nada. En tus otros dispositivos se corrige solo al sincronizar. No se puede deshacer con un toque.`;
+}
+
+/** Al elegir destino en el panel de fusión: actualizar el texto y habilitar el botón. */
+export function handleMergeSelect(target) {
+  if (!target?.matches?.("[data-ppl-merge-into]")) return false;
+  const panel = target.closest("[data-ppl-merge]");
+  const opt = target.selectedOptions?.[0];
+  const btn = panel?.querySelector('[data-now="person-merge"]');
+  const prev = panel?.querySelector("[data-ppl-merge-preview]");
+  if (!target.value || !opt) {
+    if (btn) btn.disabled = true;
+    if (prev) prev.textContent = "Elige con quién juntarla para ver qué pasa.";
+    return true;
+  }
+  const intoName = opt.textContent.replace(/\s*\(\d+\)$/, "");
+  if (prev) prev.textContent = mergePreviewText(target.dataset.fromName || "", Number(target.dataset.fromCount) || 0, intoName, Number(opt.dataset.count) || 0);
+  if (btn) btn.disabled = false;
+  return true;
+}
+
 /* ─────────── Hoy: 🎂 Próximas fechas ─────────── */
 
 export function renderUpcomingDatesCard(people, today) {
@@ -315,6 +374,10 @@ export const PEOPLE_UI_CSS = `
   .ncPplAddRow > .ncSettingsInput { flex: 1 1 110px; min-width: 0; }
   .ncPplAddRow > .ncActionBtn { flex: 0 0 auto; }
   .ncPplBad { border-color: #fb7185 !important; }
+  .ncPplMergeBtn { align-self: flex-start; }
+  .ncPplMerge { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 12px; background: rgba(124,92,255,.08); border: 1px dashed rgba(124,92,255,.45); }
+  .ncPplMerge[hidden], .ncPplMergeBtn[hidden] { display: none; }
+  .ncPplMergeLine { font-size: 13px; }
   .ncPplUpItem { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08); margin-top: 6px; }
   .ncPplUpIcon { font-size: 20px; }
 `;

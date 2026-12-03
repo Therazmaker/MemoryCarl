@@ -32,8 +32,9 @@ import {
   directionLabel,
   reviewStatus,
   addDaysStr,
+  convertThingToPerson,
 } from "./entityLog.js";
-import { loadPeople } from "./peopleDirectory.js";
+import { loadPeople, closenessOf } from "./peopleDirectory.js";
 import { formatShortDate } from "./lifeFacts.js";
 import { todayLocalStr } from "./lifeDates.js";
 
@@ -85,6 +86,62 @@ function typeOptions(selected = "proyecto") {
 function lineName(entityKey) {
   if (entityKey?.startsWith("person:")) return loadPeople().find((p) => entityKeyOf("person", p.id) === entityKey && !p.deleted)?.name || "";
   return loadLog().find((e) => e.entityKey === entityKey && !e.deleted)?.entityName || "";
+}
+
+const personName = (key, people) => people.find((p) => !p.deleted && entityKeyOf("person", p.id) === key)?.name || "";
+
+/**
+ * "¿Quién más estuvo?": chips que se prenden o apagan sin volver a pintar (máx 4).
+ * Sugiere a los vinculados con la persona de la línea y a los más cercanos.
+ */
+function renderWithPicker(ownKey, selected = []) {
+  const people = loadPeople().filter((p) => !p.deleted);
+  if (people.length < (ownKey.startsWith("person:") ? 2 : 1)) return "";
+  const keyOf = (p) => entityKeyOf("person", p.id);
+  const own = ownKey.startsWith("person:") ? people.find((p) => keyOf(p) === ownKey) : null;
+  const linked = new Set((own?.links || []).map((l) => `person:${l.personId}`));
+  const candidates = people.filter((p) => keyOf(p) !== ownKey && !selected.includes(keyOf(p)));
+  const sugg = [...candidates]
+    .sort((a, b) => linked.has(keyOf(b)) - linked.has(keyOf(a)) || closenessOf(b) - closenessOf(a) || a.name.localeCompare(b.name))
+    .slice(0, 3);
+  const rest = candidates.filter((p) => !sugg.includes(p)).sort((a, b) => a.name.localeCompare(b.name));
+  const chip = (key, name, on) => `<button type="button" class="ncTlChip ${on ? "ncTlChip--on" : ""}" data-log="with-toggle" data-with-key="${esc(key)}">${esc(name)}${on ? " ✕" : ""}</button>`;
+  return `
+    <div class="ncLogWith" data-log-with>
+      <div class="ncLogWithHead">¿Quién más estuvo? <span>máx 4</span></div>
+      <div class="ncTlChips">
+        ${selected.map((k) => chip(k, personName(k, people) || "?", true)).join("")}
+        ${sugg.map((p) => chip(keyOf(p), p.name, false)).join("")}
+        ${rest.length ? `<select class="ncSettingsInput ncLogWithSel" data-log-with-add><option value="">＋ otra…</option>${rest.map((p) => `<option value="${esc(keyOf(p))}">${esc(p.name)}</option>`).join("")}</select>` : ""}
+      </div>
+    </div>`;
+}
+
+/** Claves elegidas en "¿Quién más estuvo?" (o null si el formulario no lo tiene). */
+function readWithKeys(card) {
+  const box = card?.querySelector("[data-log-with]");
+  if (!box) return null;
+  return [...box.querySelectorAll('[data-log="with-toggle"].ncTlChip--on')].map((b) => b.dataset.withKey).slice(0, 4);
+}
+
+function setWithChip(btn, on) {
+  btn.classList.toggle("ncTlChip--on", on);
+  const name = btn.textContent.replace(/\s*✕$/, "");
+  btn.textContent = on ? `${name} ✕` : name;
+}
+
+/** Elegir a alguien en "＋ otra…": se suma como chip prendido. */
+export function handleWithSelect(target) {
+  if (!target?.matches?.("[data-log-with-add]") || !target.value) return false;
+  const box = target.closest("[data-log-with]");
+  const opt = target.selectedOptions?.[0];
+  if (!box || !opt) return false;
+  if (box.querySelectorAll('[data-log="with-toggle"].ncTlChip--on').length >= 4) { target.value = ""; return true; }
+  target.insertAdjacentHTML("beforebegin", `<button type="button" class="ncTlChip ncTlChip--on" data-log="with-toggle" data-with-key="${esc(target.value)}">${esc(opt.textContent)} ✕</button>`);
+  opt.remove();
+  target.value = "";
+  if (target.options.length <= 1) target.remove();
+  return true;
 }
 
 /**
@@ -173,6 +230,7 @@ function renderEditForm(e) {
         ${kindExtraFields(e.kind, { direction: e.direction || "", reviewAt: e.reviewAt || "", name: lineName(e.entityKey) })}
         <textarea class="ncSettingsInput" data-log-field="what" rows="4" maxlength="280" placeholder="Qué pasó (el hecho)">${esc(e.what)}</textarea>
         <textarea class="ncSettingsInput" data-log-field="meaning" rows="3" maxlength="280" placeholder="Qué piensas o temes de eso (opcional)">${esc(e.meaning || "")}</textarea>
+        ${renderWithPicker(e.entityKey, e.withKeys || [])}
         <div class="ncNowRow">
           <button class="ncActionBtn ncActionBtnPrimary" data-log="edit-save" data-id="${esc(e.id)}">Guardar</button>
           <button class="ncActionBtn" data-log="edit-cancel">Cancelar</button>
@@ -211,7 +269,17 @@ function renderCloser(e) {
     </div>`;
 }
 
-function renderEntry(e, today) {
+/** "👥 con: Ana" o "↪ en la línea de Lucas" cuando la entrada se comparte. */
+function withLine(e, viewKey) {
+  const people = loadPeople();
+  const nameOf = (k) => personName(k, people) || (k === e.entityKey ? e.entityName : "");
+  const others = (e.withKeys || []).filter((k) => k !== viewKey).map(nameOf).filter(Boolean);
+  const fromOther = viewKey && e.entityKey !== viewKey ? nameOf(e.entityKey) || e.entityName : "";
+  if (!others.length && !fromOther) return "";
+  return `<div class="ncLogWithTag">${fromOther ? `↪ de la línea de <b>${esc(fromOther)}</b>` : ""}${fromOther && others.length ? " · " : ""}${others.length ? `👥 con: ${esc(others.join(", "))}` : ""}</div>`;
+}
+
+function renderEntry(e, today, viewKey = "") {
   if (logUiState.editingId === e.id) return renderEditForm(e);
   const meta = kindMeta(e.kind);
   const open = isOpenEntry(e);
@@ -230,6 +298,7 @@ function renderEntry(e, today) {
         ${reviewTag(e, today)}
         <div class="ncLogWhat">${esc(e.what)}</div>
         ${e.meaning ? `<div class="ncLogMeaning">💭 ${esc(e.meaning)}</div>` : ""}
+        ${withLine(e, viewKey)}
         ${outcome}
         ${closer}
         ${(open && !closing) || closed ? `
@@ -265,6 +334,7 @@ function renderComposer(entityKey, { isNewThing = false } = {}) {
       ${pre ? `<div class="ncNowHint">Desde una memoria: elige el tipo y, si quieres, qué piensas de eso.</div>` : ""}
       <textarea class="ncSettingsInput" data-log-field="what" rows="${pre ? 4 : 2}" maxlength="280" placeholder="Qué pasó (el hecho)">${esc(pre?.what || "")}</textarea>
       <textarea class="ncSettingsInput" data-log-field="meaning" rows="2" maxlength="280" placeholder="Qué piensas o temes de eso (opcional) — ej: podría usarlo en mi contra"></textarea>
+      ${renderWithPicker(isNewThing ? "" : entityKey)}
       <div class="ncNowRow">
         <button class="ncActionBtn ncActionBtnPrimary" data-log="add" data-key="${esc(entityKey)}">Anotar</button>
         <button class="ncActionBtn" data-log="composer-toggle" data-key="${esc(entityKey)}">Cancelar</button>
@@ -315,7 +385,8 @@ export function renderEntityTimeline(entityKey, opts = {}) {
       <div class="ncNowRow">
         <button class="ncGhostBtn" data-log="composer-toggle" data-key="${esc(entityKey)}">＋ Anotar</button>
         <button class="ncGhostBtn" data-log="suggest-toggle" data-key="${esc(entityKey)}">🔎 Buscar en memorias</button>
-        ${isThing ? `<button class="ncGhostBtn" data-log="rename-toggle" data-key="${esc(entityKey)}">✏️ Nombre</button>` : ""}
+        ${isThing ? `<button class="ncGhostBtn" data-log="rename-toggle" data-key="${esc(entityKey)}">✏️ Nombre</button>
+        <button class="ncGhostBtn" data-log="to-person" data-key="${esc(entityKey)}" title="Mover esta línea al directorio de personas">👤 Pasar a Persona</button>` : ""}
       </div>
       ${renaming ? `
       <div class="ncNowComposer ncLogComposer" data-log-card="rename">
@@ -333,9 +404,9 @@ export function renderEntityTimeline(entityKey, opts = {}) {
       ${open.length ? `
         <div class="ncLogPinned">
           <div class="ncLogPinnedHead">Abierto · Carl lo recuerda cada vez que la nombras</div>
-          <ul class="ncLogList">${open.map((e) => renderEntry(e, today)).join("")}</ul>
+          <ul class="ncLogList">${open.map((e) => renderEntry(e, today, entityKey)).join("")}</ul>
         </div>` : ""}
-      ${rest.length ? `<ul class="ncLogList">${rest.map((e) => renderEntry(e, today)).join("")}</ul>` : ""}
+      ${rest.length ? `<ul class="ncLogList">${rest.map((e) => renderEntry(e, today, entityKey)).join("")}</ul>` : ""}
       ${!entries.length && !composerOpen ? `<div class="ncNowEmpty">${esc(opts.emptyHint || "Todavía no hay nada en su línea. Cuéntale a Carl lo que pasa o anótalo aquí.")}</div>` : ""}
     </div>`;
 }
@@ -411,7 +482,7 @@ export function handleLogClick(btn, deps = {}) {
         entity = { type: sample.entityType, name: sample.entityName };
       }
       const pre = logUiState.prefill?.key === key ? logUiState.prefill : null;
-      const e = addLogEntry({ entity, what, meaning: f("meaning"), kind: f("kind"), date: f("date"), direction: extra.direction, reviewAt: extra.reviewAt, ...(pre?.sourceMemoryId ? { source: "memoria", sourceMemoryId: pre.sourceMemoryId } : { source: "user" }) });
+      const e = addLogEntry({ entity, what, meaning: f("meaning"), kind: f("kind"), date: f("date"), direction: extra.direction, reviewAt: extra.reviewAt, withKeys: readWithKeys(card) || [], ...(pre?.sourceMemoryId ? { source: "memoria", sourceMemoryId: pre.sourceMemoryId } : { source: "user" }) });
       if (!e) return false;
       logUiState.composerKey = null;
       logUiState.prefill = null;
@@ -444,6 +515,23 @@ export function handleLogClick(btn, deps = {}) {
       input.value = on ? "" : btn.dataset.value;
       box.querySelectorAll('[data-log="dir-pick"]').forEach((b) => b.classList.toggle("ncLogSegBtn--on", !on && b === btn));
       return false;
+    }
+    case "with-toggle": {
+      const box = btn.closest("[data-log-with]");
+      const on = !btn.classList.contains("ncTlChip--on");
+      if (on && box && box.querySelectorAll('[data-log="with-toggle"].ncTlChip--on').length >= 4) return false;
+      setWithChip(btn, on);
+      return false;
+    }
+    case "to-person": {
+      const name = lineName(key);
+      if (typeof confirm === "function" && !confirm(`¿Pasar «${name}» a Personas? Su línea de tiempo se mueve con ella.`)) return false;
+      const p = convertThingToPerson(key);
+      if (!p) return false;
+      logUiState.openKey = entityKeyOf("person", p.id);
+      logUiState.renameKey = null;
+      logUiState.composerKey = null;
+      return true;
     }
     case "review-pick": {
       const input = btn.closest('[data-log-when="review"]')?.querySelector('[data-log-field="reviewAt"]');
@@ -493,7 +581,8 @@ export function handleLogClick(btn, deps = {}) {
       const f = (n) => card?.querySelector(`[data-log-field="${n}"]`)?.value ?? "";
       if (f("what").trim().length < 3) return false;
       const extra = cardFields(card);
-      updateLogEntry(id, { what: f("what"), meaning: f("meaning"), kind: f("kind"), date: f("date"), direction: extra.direction, reviewAt: extra.reviewAt });
+      const withKeys = readWithKeys(card);
+      updateLogEntry(id, { what: f("what"), meaning: f("meaning"), kind: f("kind"), date: f("date"), direction: extra.direction, reviewAt: extra.reviewAt, ...(withKeys ? { withKeys } : {}) });
       logUiState.editingId = null;
       return true;
     }
@@ -837,6 +926,11 @@ export const ENTITY_LOG_CSS = `
   .ncLogFieldLabel { font-size: 11px; font-weight: 700; opacity: .7; margin-bottom: 4px; }
   .ncLogOpt { font-weight: 400; opacity: .7; }
   .ncLogExtra[hidden] { display: none; }
+  .ncLogWith { display: flex; flex-direction: column; gap: 6px; }
+  .ncLogWithHead { font-size: 12px; font-weight: 700; opacity: .8; }
+  .ncLogWithHead span { font-weight: 400; opacity: .6; margin-left: 4px; }
+  .ncLogWithSel { width: auto; flex: 0 1 auto; padding: 4px 8px; font-size: 12px; border-radius: 999px; }
+  .ncLogWithTag { font-size: 12px; opacity: .8; margin-top: 4px; }
   .ncLogSeg { display: flex; border-radius: 10px; overflow: hidden; border: 1px solid rgba(255,255,255,.14); }
   .ncLogSegBtn { flex: 1; min-width: 0; background: rgba(255,255,255,.03); border: none; border-right: 1px solid rgba(255,255,255,.14); color: inherit; font: inherit; font-size: 12px; padding: 8px 4px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ncLogSegBtn:last-child { border-right: none; }

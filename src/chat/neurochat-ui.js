@@ -74,9 +74,9 @@ import { schedulePush, pushNeurochatNow, pullNeurochat, getSyncStatus, getApiCon
 import { pendingCount } from "../services/syncOutbox.js";
 import { todayLocalStr } from "./lifeDates.js";
 import { loadPeople, upsertPerson, deletePerson } from "./peopleDirectory.js";
-import { loadLog, syncPersonNameInLog, personEntries } from "./entityLog.js";
-import { peopleUiState, filterAndSortPeople, renderPersonMeta, renderPeopleToolbar, renderPersonFormExtras, handlePeopleClick, collectPersonExtras, renderUpcomingDatesCard, PEOPLE_UI_CSS } from "./people-ui.js";
-import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, handleLogChange, logUiState, personLogKey, ENTITY_LOG_CSS, openQuickLogModal, renderRadarView, renderGlobalTimelineView, renderGlobalTimelineList, radarCounts } from "./entityLog-ui.js";
+import { loadLog, syncPersonNameInLog, personEntries, mergePersonInto, entriesFor } from "./entityLog.js";
+import { peopleUiState, filterAndSortPeople, renderPersonMeta, renderPeopleToolbar, renderPersonFormExtras, handlePeopleClick, collectPersonExtras, renderUpcomingDatesCard, renderMergePanel, handleMergeSelect, PEOPLE_UI_CSS } from "./people-ui.js";
+import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, handleLogChange, handleWithSelect, logUiState, personLogKey, ENTITY_LOG_CSS, openQuickLogModal, renderRadarView, renderGlobalTimelineView, renderGlobalTimelineList, radarCounts } from "./entityLog-ui.js";
 import { dayDocsAsMemories } from "./carlTools.js";
 import { loadCorrections, addCorrection, deleteCorrection, updateCorrection } from "./corrections.js";
 import { startDayOneImport } from "./dayoneImport-ui.js";
@@ -1547,6 +1547,7 @@ function renderPersonRow(p, _i, _arr, logList = loadLog(), ctx = {}) {
           <button class="ncActionBtn" data-now="person-cancel">Cancelar</button>
           <button class="ncActionBtn ncActionBtnDanger ncNowPushRight" data-now="person-delete" data-id="${esc(p.id)}">Quitar</button>
         </div>
+        ${renderMergePanel(p, allPeople, new Map(allPeople.map((x) => [x.id, entriesFor(`person:${x.id}`, logList).length])))}
       </div>`;
   }
   const logKey = personLogKey(p.id);
@@ -1791,6 +1792,8 @@ function wireNowTabEvents(root) {
       if (box) box.innerHTML = renderPeopleListHtml(loadPeople().filter((p) => !p.deleted), loadLog());
       return;
     }
+    if (handleWithSelect(e.target)) return;
+    if (handleMergeSelect(e.target)) return;
     handleLogChange(e.target);
   });
   // Personas: buscar re-pinta solo la lista
@@ -2012,6 +2015,15 @@ function wireNowTabEvents(root) {
         if (!confirm(n ? `Tiene ${n} entrada${n === 1 ? "" : "s"} en su línea de tiempo. ¿Quitarla del directorio?` : "¿Quitar a esta persona del directorio?")) return;
         deletePerson(id);
         nowState.personEditId = null;
+        break;
+      }
+      case "person-merge": {
+        const into = btn.closest("[data-ppl-merge]")?.querySelector("[data-ppl-merge-into]")?.value;
+        if (!into) return;
+        const res = mergePersonInto(id, into);
+        if (!res) return;
+        nowState.personEditId = null;
+        logUiState.openKey = `person:${into}`;
         break;
       }
       case "correction-delete":
