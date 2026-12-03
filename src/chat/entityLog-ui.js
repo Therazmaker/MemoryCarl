@@ -19,6 +19,7 @@ import {
   closeLogEntry,
   reopenLogEntry,
   deleteLogEntry,
+  updateLogEntry,
   agoLabel,
   suggestFromMemories,
 } from "./entityLog.js";
@@ -31,6 +32,7 @@ export const logUiState = {
   composerKey: null,   // entityKey con el formulario "anotar" abierto ("new-thing" = cosa nueva)
   suggestKey: null,    // entityKey que muestra memorias sugeridas
   closingId: null,     // entrada abierta que se está cerrando
+  editingId: null,     // entrada que se está editando
 };
 
 function esc(str) {
@@ -69,7 +71,28 @@ export function renderLogButton(entityKey, list = loadLog()) {
   return `<button class="ncGhostBtn ncLogBtn ${active ? "ncLogBtn--on" : ""}" data-log="toggle" data-key="${esc(entityKey)}" title="Línea de tiempo">📜${b.count ? ` ${b.count}` : ""}${b.open ? ` <span class="ncLogOpenBadge">👀 ${b.open}</span>` : ""}</button>`;
 }
 
+function renderEditForm(e) {
+  const meta = kindMeta(e.kind);
+  return `
+    <li class="ncLogItem" style="--kind:${meta.color}">
+      <span class="ncLogDot">${meta.icon}</span>
+      <div class="ncLogBody ncNowComposer ncLogComposer" data-log-card="edit-${esc(e.id)}">
+        <div class="ncNowRow">
+          <select class="ncSettingsInput" data-log-field="kind">${kindOptions(e.kind)}</select>
+          <input class="ncSettingsInput" type="date" data-log-field="date" value="${esc(e.date)}" max="${todayLocalStr()}" />
+        </div>
+        <textarea class="ncSettingsInput" data-log-field="what" rows="4" maxlength="280" placeholder="Qué pasó (el hecho)">${esc(e.what)}</textarea>
+        <textarea class="ncSettingsInput" data-log-field="meaning" rows="3" maxlength="280" placeholder="Qué piensas o temes de eso (opcional)">${esc(e.meaning || "")}</textarea>
+        <div class="ncNowRow">
+          <button class="ncActionBtn ncActionBtnPrimary" data-log="edit-save" data-id="${esc(e.id)}">Guardar</button>
+          <button class="ncActionBtn" data-log="edit-cancel">Cancelar</button>
+        </div>
+      </div>
+    </li>`;
+}
+
 function renderEntry(e, today) {
+  if (logUiState.editingId === e.id) return renderEditForm(e);
   const meta = kindMeta(e.kind);
   const open = isOpenEntry(e);
   const closed = e.status === "closed";
@@ -101,7 +124,10 @@ function renderEntry(e, today) {
           ${closed ? `<button class="ncGhostBtn" data-log="reopen" data-id="${esc(e.id)}">Reabrir</button>` : ""}
         </div>` : ""}
       </div>
-      <button class="ncLogDel" data-log="delete" data-id="${esc(e.id)}" title="Borrar" aria-label="Borrar entrada">🗑</button>
+      <div class="ncLogSide">
+        <button class="ncLogDel" data-log="edit-start" data-id="${esc(e.id)}" title="Editar" aria-label="Editar entrada">✏️</button>
+        <button class="ncLogDel" data-log="delete" data-id="${esc(e.id)}" title="Borrar" aria-label="Borrar entrada">🗑</button>
+      </div>
     </li>`;
 }
 
@@ -258,6 +284,21 @@ export function handleLogClick(btn, deps = {}) {
       const what = String(m.title || m.text || "").trim().slice(0, 280);
       return !!addLogEntry({ entity, what, date: /^\d{4}-\d{2}-\d{2}/.test(m.date || "") ? String(m.date).slice(0, 10) : null, kind: "hecho", source: "memoria", sourceMemoryId: m.id });
     }
+    case "edit-start":
+      logUiState.editingId = id;
+      logUiState.closingId = null;
+      return true;
+    case "edit-cancel":
+      logUiState.editingId = null;
+      return true;
+    case "edit-save": {
+      const card = btn.closest("[data-log-card]");
+      const f = (n) => card?.querySelector(`[data-log-field="${n}"]`)?.value ?? "";
+      if (f("what").trim().length < 3) return false;
+      updateLogEntry(id, { what: f("what"), meaning: f("meaning"), kind: f("kind"), date: f("date") });
+      logUiState.editingId = null;
+      return true;
+    }
     case "close-start":
       logUiState.closingId = id;
       return true;
@@ -308,7 +349,8 @@ export const ENTITY_LOG_CSS = `
   .ncLogOutcome { font-size: 12px; margin-top: 4px; font-weight: 600; }
   .ncLogOutcome--good { color: #34d399; }
   .ncLogOutcome--bad { color: #fb7185; }
-  .ncLogDel { flex-shrink: 0; align-self: flex-start; background: none; border: none; padding: 2px 4px; font-size: 13px; opacity: .35; cursor: pointer; }
+  .ncLogSide { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; align-self: flex-start; }
+  .ncLogDel { background: none; border: none; padding: 4px 6px; font-size: 15px; opacity: .55; cursor: pointer; }
   .ncLogDel:hover { opacity: .9; }
   .ncLogOpenTag { font-size: 10px; font-weight: 800; text-transform: uppercase; color: #fbbf24; margin-left: 4px; }
   .ncLogActions { display: flex; gap: 6px; margin-top: 6px; }
