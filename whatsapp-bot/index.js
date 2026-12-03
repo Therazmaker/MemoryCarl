@@ -2,7 +2,7 @@ require('dotenv').config();
 const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 
-const API_URL = process.env.CARL_API_URL || 'https://memory-carl.vercel.app';
+const API_URL = process.env.CARL_API_URL || 'https://memorycarl.vercel.app';
 const API_KEY = process.env.CARL_API_KEY || '';
 const MY_PHONE = process.env.MY_PHONE || ''; // Tu número con código de país, sin +
 

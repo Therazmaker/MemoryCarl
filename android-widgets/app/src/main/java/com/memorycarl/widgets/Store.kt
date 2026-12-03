@@ -30,7 +30,9 @@ data class TaskInfo(
  * - lo que se hizo desde aquí y MemoryCarl todavía no aplicó (para mostrarlo ya).
  */
 object Store {
-    const val DEFAULT_URL = "https://memory-carl.vercel.app"
+    const val DEFAULT_URL = "https://memorycarl.vercel.app"
+    // Servidor anterior (pausado): si quedó guardado, se usa el nuevo
+    private const val OLD_URL = "https://memory-carl.vercel.app"
     private const val PLAIN = "mc_widgets"
     private const val SECRET = "mc_widgets_secret"
     private var secretPrefs: SharedPreferences? = null
@@ -58,7 +60,10 @@ object Store {
 
     // ---------------------------------------------------------------- configuración
 
-    fun serverUrl(ctx: Context): String = plain(ctx).getString("url", DEFAULT_URL) ?: DEFAULT_URL
+    fun serverUrl(ctx: Context): String {
+        val saved = plain(ctx).getString("url", DEFAULT_URL) ?: DEFAULT_URL
+        return if (saved.trimEnd('/').equals(OLD_URL, ignoreCase = true)) DEFAULT_URL else saved
+    }
     fun apiKey(ctx: Context): String = secret(ctx).getString("key", "") ?: ""
     fun isConfigured(ctx: Context) = serverUrl(ctx).isNotBlank() && apiKey(ctx).isNotBlank()
 

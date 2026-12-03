@@ -46,6 +46,7 @@ import {
   refreshNeuronsFromCloud,
   applyNeuronTombstones,
 } from "./cloudRestore.js";
+import { readPullMark, writePullMark, sinceForPull, restoreUrl, nextPullMark } from "./pullMark.js";
 
 // Usamos una nueva clave limpia v4 para descartar cualquier cola pesada v3 que causaba OOM
 export const OFFLINE_QUEUE_KEY = "memorycarl_offline_queue_v4";
@@ -60,7 +61,9 @@ export const SUPABASE_URL_KEY = "memorycarl_supabase_url";
 export const SUPABASE_ANON_KEY = "memorycarl_supabase_anon_key";
 export const INITIAL_BACKFILL_DONE_KEY = "memorycarl_dbservice_backfill_v4";
 
-const DEFAULT_API_ORIGIN = "https://memory-carl.vercel.app";
+const DEFAULT_API_ORIGIN = "https://memorycarl.vercel.app";
+// Servidor anterior (pausado en diciembre de 2026): si quedó guardado en ajustes, se cambia solo
+const OLD_API_ORIGIN_RE = /^https?:\/\/memory-carl\.vercel\.app\/?$/i;
 const DEBOUNCE_MS = 1200;
 const REQUEST_TIMEOUT_MS = 25000;
 const BATCH_SIZE = 40; // Micro-tandas de 40 elementos para cero picos de RAM
@@ -70,6 +73,9 @@ try {
   if (typeof localStorage !== "undefined") {
     localStorage.removeItem("memorycarl_offline_queue");
     localStorage.removeItem("memorycarl_sync_hashes_v3");
+    for (const k of ["memorycarl_api_url", "memorycarl_script_url"]) {
+      if (OLD_API_ORIGIN_RE.test((localStorage.getItem(k) || "").trim())) localStorage.setItem(k, DEFAULT_API_ORIGIN);
+    }
   }
 } catch (_e) {}
 
@@ -1320,7 +1326,9 @@ export async function flushOfflineQueue({ isManual = false, forceAll = false } =
 // =====================================================================================
 // 8. DESCARGA Y RECONCILIACIÓN DESDE SUPABASE (`pullFromSupabase`)
 // =====================================================================================
-export async function pullFromSupabase({ isManual = false } = {}) {
+// `full`: bajar todo (por defecto cuando lo pides a mano). Si no, solo lo nuevo desde la
+// última descarga (ver pullMark.js): abrir la app ya no baja la base de datos entera.
+export async function pullFromSupabase({ isManual = false, full = isManual } = {}) {
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     if (isManual && typeof window.toast === "function") {
       window.toast("⚡ Estás sin internet. Usando copia local.");
@@ -1339,6 +1347,8 @@ export async function pullFromSupabase({ isManual = false } = {}) {
     return { ok: false, changed: false, message: "Supabase no configurado aún." };
   }
 
+  let pullMarkToSave = null;
+  let incremental = false;
   let cloud = {
     accounts: [],
     ledger: [],
@@ -1397,7 +1407,10 @@ export async function pullFromSupabase({ isManual = false } = {}) {
     } else {
       const headers = {};
       if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
-      const res = await fetchWithTimeout(`${cfg.apiUrl}/api/restore`, {
+      const storage = typeof localStorage !== "undefined" ? localStorage : null;
+      const prevMark = readPullMark(storage);
+      const since = sinceForPull(prevMark, { apiUrl: cfg.apiUrl, full });
+      const res = await fetchWithTimeout(restoreUrl(cfg.apiUrl, since), {
         method: "GET",
         headers,
       });
@@ -1407,6 +1420,8 @@ export async function pullFromSupabase({ isManual = false } = {}) {
       }
       const json = await res.json();
       const d = json?.data || {};
+      incremental = Boolean(since && json?.incremental);
+      pullMarkToSave = nextPullMark(prevMark, { apiUrl: cfg.apiUrl, serverTime: json?.serverTime, incremental });
       cloud = {
         accounts: d.financeAccounts || d.appState?.financeAccounts || [],
         ledger: d.financeLedger || d.appState?.financeLedger || [],
@@ -1871,9 +1886,11 @@ export async function pullFromSupabase({ isManual = false } = {}) {
     pullAt: Date.now(),
     pullMessage: "",
   });
+  // Solo después de mezclar bien: si algo falló antes, la próxima vez se repite desde la misma marca
+  if (pullMarkToSave) writePullMark(typeof localStorage !== "undefined" ? localStorage : null, pullMarkToSave);
 
   updateSyncBannerUI();
-  return { ok: true, changed, added, cloud };
+  return { ok: true, changed, added, cloud, incremental };
 }
 
 function readLocalArray(key) {

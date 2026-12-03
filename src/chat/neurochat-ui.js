@@ -2956,7 +2956,7 @@ function wireSettingsModal(root) {
     const originalText = btn.textContent;
     btn.textContent = "Restaurando...";
     btn.disabled = true;
-    const result = await pullNeurochat({ hasLocalChat: async () => (await getFullChatHistory()).length > 0 });
+    const result = await pullNeurochat({ full: true });
     const a = result.added || {};
     uiState.settingsMsg = result.ok
       ? { type: "success", text: result.changed ? `✓ Restaurado sin borrar nada: ${a.neurons || 0} neuronas y ${a.memories || 0} memorias añadidas, días y "Ahora" fusionados.` : "✓ Ya tenías todo: no faltaba nada por restaurar." }

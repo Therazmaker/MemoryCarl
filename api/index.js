@@ -423,125 +423,100 @@ app.post("/api/sync", requireAuth, async (req, res) => {
 // =====================================================================================
 // ENDPOINT DE RESTAURACIÓN (GET /api/restore)
 // =====================================================================================
-app.get("/api/restore", requireAuth, async (_req, res) => {
+/**
+ * Descarga para el navegador. Cada respuesta pasa por Vercel y cuenta en su "Fast Origin
+ * Transfer", así que:
+ *  - con `?since=<fecha ISO>` devuelve solo las filas escritas desde esa fecha (columna
+ *    `synced_at`, que pone la propia base de datos en cada escritura: ver
+ *    supabase/synced_at.sql). La app la usa al abrirse; la descarga completa queda para
+ *    "Fusionar nube", un dispositivo nuevo o una vez por semana.
+ *  - ya no manda `appState`: repetía las finanzas, el sueño y el ánimo que ya van en sus
+ *    filas, y la app no lo usaba.
+ *  - del chat solo manda los últimos mensajes (la app se queda con los 50 últimos).
+ * Si la columna `synced_at` aún no existe, responde con todo y `incremental: false`.
+ */
+const RESTORE_CHAT_LIMIT = 300;
+let syncedAtMissingAt = 0; // se vuelve a probar a los 10 min (por si ya se corrió el SQL)
+
+function parseSince(raw) {
+  if (typeof raw !== "string" || !raw) return null;
+  const t = Date.parse(raw);
+  if (!Number.isFinite(t)) return null;
+  return new Date(t).toISOString();
+}
+
+function isMissingSyncedAt(error) {
+  if (!error) return false;
+  return error.code === "42703" || /synced_at/i.test(String(error.message || ""));
+}
+
+async function loadRestoreTables(since) {
+  const q = (table) => {
+    const query = supabase.from(table).select("*");
+    return since ? query.gte("synced_at", since) : query;
+  };
+  const [neurons, memories, chat, days, accounts, ledger, debts, sleep, mood, modules] = await Promise.all([
+    q("neurons"),
+    q("memories"),
+    q("chat_history").order("created_at", { ascending: false }).limit(RESTORE_CHAT_LIMIT),
+    q("days").order("date", { ascending: false }),
+    q("finance_accounts"),
+    q("finance_ledger").order("date", { ascending: false }),
+    q("finance_debts"),
+    q("sleep_log").order("date", { ascending: false }),
+    q("mood_daily").order("date", { ascending: false }),
+    q("app_modules"),
+  ]);
+  const all = [neurons, memories, chat, days, accounts, ledger, debts, sleep, mood, modules];
+  const tableNames = ["neurons", "memories", "chat_history", "days", "finance_accounts", "finance_ledger", "finance_debts", "sleep_log", "mood_daily", "app_modules"];
+  return {
+    missingColumn: Boolean(since) && all.some((r) => isMissingSyncedAt(r.error)),
+    // Otras fallas (red, permisos…): se manda lo que sí se leyó, pero sin avanzar la marca del cliente
+    failedTables: all
+      .map((r, i) => (r.error && !(since && isMissingSyncedAt(r.error)) ? `${tableNames[i]}: ${r.error.message || r.error.code || "error"}` : null))
+      .filter(Boolean),
+    data: {
+      neurons: neurons.data || [],
+      memories: memories.data || [],
+      // Se piden los más recientes primero (para el límite) y se devuelven en orden cronológico
+      chatHistory: (chat.data || []).slice().reverse(),
+      days: days.data || [],
+      financeAccounts: accounts.data || [],
+      financeLedger: ledger.data || [],
+      financeDebts: debts.data || [],
+      sleepLog: sleep.data || [],
+      moodRows: mood.data || [],
+      modules: modules.data || [],
+      appState: null,
+    },
+  };
+}
+
+app.get("/api/restore", requireAuth, async (req, res) => {
   if (!supabase) {
     return res.status(500).json({ status: "error", message: "Supabase no configurado en el servidor." });
   }
 
   try {
-    const [
-      neuronsRes,
-      memoriesRes,
-      chatRes,
-      daysRes,
-      appStateRes,
-      accountsRes,
-      ledgerRes,
-      debtsRes,
-      sleepRes,
-      moodRes,
-      modulesRes,
-    ] = await Promise.all([
-      supabase.from("neurons").select("*"),
-      supabase.from("memories").select("*"),
-      supabase.from("chat_history").select("*").order("created_at", { ascending: true }),
-      supabase.from("days").select("*").order("date", { ascending: false }),
-      supabase.from("app_state").select("*").eq("id", "default_user").maybeSingle(),
-      supabase.from("finance_accounts").select("*"),
-      supabase.from("finance_ledger").select("*").order("date", { ascending: false }),
-      supabase.from("finance_debts").select("*"),
-      supabase.from("sleep_log").select("*").order("date", { ascending: false }),
-      supabase.from("mood_daily").select("*").order("date", { ascending: false }),
-      supabase.from("app_modules").select("*"),
-    ]);
-
-    let reconstructedAppState = appStateRes.data?.state_json || {};
-
-    if (accountsRes.data && accountsRes.data.length > 0) {
-      reconstructedAppState.financeAccounts = accountsRes.data.map((a) => ({
-        ...(a.data || {}),
-        id: a.id,
-        name: a.name,
-        type: a.type,
-        initialBalance: Number(a.initial_balance || 0),
-        balance: Number(a.balance || 0),
-        color: a.color,
-        createdAt: a.created_at,
-      }));
+    // Hora del servidor ANTES de leer: la próxima descarga parte de aquí (el cliente resta un margen)
+    const serverTime = new Date().toISOString();
+    const recentlyMissing = Date.now() - syncedAtMissingAt < 10 * 60 * 1000;
+    let since = recentlyMissing ? null : parseSince(req.query?.since);
+    let result = await loadRestoreTables(since);
+    if (result.missingColumn) {
+      syncedAtMissingAt = Date.now();
+      since = null;
+      result = await loadRestoreTables(null);
     }
 
-    if (ledgerRes.data && ledgerRes.data.length > 0) {
-      reconstructedAppState.financeLedger = ledgerRes.data.map((e) => ({
-        ...(e.data || {}),
-        id: e.id,
-        accountId: e.account_id,
-        toAccountId: e.to_account_id || null,
-        type: e.type,
-        amount: Number(e.amount || 0),
-        category: e.category,
-        reason: e.reason,
-        note: e.note,
-        date: e.date,
-        isFiado: !!e.is_fiado,
-        fiadoStatus: e.fiado_status,
-        archived: !!e.archived,
-        createdAt: e.created_at,
-      }));
-    }
-
-    if (sleepRes.data && sleepRes.data.length > 0) {
-      reconstructedAppState.sleepLog = sleepRes.data.map((s) => ({
-        ...(s.data || {}),
-        id: s.id,
-        date: s.date,
-        totalMinutes: Number(s.total_minutes || 0),
-        quality: s.quality,
-        note: s.note,
-        mode: s.mode,
-        start: s.start_time,
-        end: s.end_time,
-        dreamType: s.dream_type,
-        wakeEmotion: s.wake_emotion,
-        narrative: s.narrative,
-        symbols: s.symbols || [],
-        clarity: s.clarity,
-        ts: s.created_at,
-      }));
-    }
-
-    if (moodRes.data && moodRes.data.length > 0) {
-      const moodMap = {};
-      moodRes.data.forEach((m) => {
-        if (!moodMap[m.date]) moodMap[m.date] = [];
-        moodMap[m.date].push({
-          ...(m.data || {}),
-          id: m.id,
-          spriteId: m.sprite_id,
-          label: m.label,
-          activities: m.activities || [],
-          energy: m.energy,
-          note: m.note,
-          ts: m.ts,
-        });
-      });
-      reconstructedAppState.moodDaily = moodMap;
-    }
-
+    if (result.failedTables.length) console.error("[Restore] Tablas con error:", result.failedTables.join(" · "));
     res.json({
       status: "ok",
-      data: {
-        neurons: neuronsRes.data || [],
-        memories: memoriesRes.data || [],
-        chatHistory: chatRes.data || [],
-        days: daysRes.data || [],
-        financeAccounts: accountsRes.data || [],
-        financeLedger: ledgerRes.data || [],
-        financeDebts: debtsRes.data || [],
-        sleepLog: sleepRes.data || [],
-        moodRows: moodRes.data || [],
-        modules: modulesRes.data || [],
-        appState: reconstructedAppState,
-      },
+      incremental: Boolean(since),
+      // Sin serverTime el cliente NO guarda marca: la próxima descarga repite desde el mismo punto
+      serverTime: result.failedTables.length ? null : serverTime,
+      failedTables: result.failedTables,
+      data: result.data,
     });
   } catch (err) {
     console.error("[Restore Error]", err);
