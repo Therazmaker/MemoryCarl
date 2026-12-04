@@ -425,6 +425,7 @@ function agendaDuePayments_(){
   }catch(_e){ return []; }
 }
 // Lo que registraste desde los widgets: se aplica al abrir la app y al volver a ella
+let widgetInboxErrShown_ = false;
 function widgetInboxSync_(force = false){
   return syncWidgetInbox({
     expense: (d) => {
@@ -444,6 +445,8 @@ function widgetInboxSync_(force = false){
     save: () => { persist(); view(); },
   }, { force }).then((r) => {
     if(r?.applied) toast(`📱 De tus widgets: ${r.summary.slice(0, 3).join(" · ")}${r.summary.length > 3 ? ` y ${r.summary.length - 3} más` : ""}`, 3500);
+    // Si el buzón falla, avisar una vez por sesión (antes fallaba en silencio)
+    else if(r?.error && !widgetInboxErrShown_){ widgetInboxErrShown_ = true; toast(`📱 Widgets sin sincronizar: ${r.error}`, 6000); }
   }).catch(()=>{});
 }
 setTimeout(() => widgetInboxSync_(true), 3000);

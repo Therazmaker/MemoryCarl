@@ -146,15 +146,41 @@ export function applyInboxItems(items = [], handlers = {}, opts = {}) {
 }
 
 /** URL y clave del servidor (las mismas de Ajustes de NeuroChat). */
-export function serverConfig() {
+const DEFAULT_SERVER = "https://memorycarl.vercel.app";
+const OLD_SERVER_RE = /^https?:\/\/memory-carl\.vercel\.app$/i;
+const STATUS_KEY = "memorycarl_widget_sync_status";
+
+/**
+ * Servidor y clave para el buzón: lo mismo que usa la sincronización con la nube.
+ * Si no guardaste URL en Ajustes, usa esta misma web (cuando corre en Vercel) o el servidor por defecto.
+ */
+export function serverConfig(loc = typeof window !== "undefined" ? window.location : null) {
   try {
-    const url = (localStorage.getItem("memorycarl_api_url") || "").replace(/\/+$/, "");
-    const key = localStorage.getItem("memorycarl_api_key") || "";
-    return url && key ? { url, key } : null;
+    let url = (localStorage.getItem("memorycarl_api_url") || localStorage.getItem("memorycarl_script_url") || "").trim().replace(/\/+$/, "");
+    const key = (localStorage.getItem("memorycarl_api_key") || localStorage.getItem("memorycarl_script_api_key") || "").trim();
+    if (OLD_SERVER_RE.test(url)) url = DEFAULT_SERVER;
+    if (!url) {
+      const origin = loc && /^https?:\/\//i.test(loc.origin || "") ? loc.origin : "";
+      url = origin && /\.vercel\.app$|^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ? origin : DEFAULT_SERVER;
+    }
+    return key ? { url, key } : null;
   } catch (_e) {
     return null;
   }
 }
+
+function saveStatus(st) {
+  try { localStorage.setItem(STATUS_KEY, JSON.stringify({ at: new Date().toISOString(), ...st })); } catch (_e) {}
+}
+/** Último resultado del buzón: { at, ok, status?, error?, applied? } */
+export function widgetSyncStatus() {
+  try { return JSON.parse(localStorage.getItem(STATUS_KEY) || "null"); } catch (_e) { return null; }
+}
+const statusError = (status) =>
+  status === 401 ? "La API key no coincide con API_SECRET_KEY del servidor"
+  : status === 503 ? "Al servidor le falta configurar API_SECRET_KEY o Supabase"
+  : status === 404 ? "Ese servidor no tiene el buzón de widgets (¿URL equivocada?)"
+  : `El servidor respondió ${status}`;
 
 let running = null;
 let lastRun = 0;
@@ -166,7 +192,7 @@ let lastRun = 0;
  */
 export async function syncWidgetInbox(handlers, opts = {}) {
   const cfg = opts.config || serverConfig();
-  if (!cfg) return null;
+  if (!cfg) { saveStatus({ ok: false, error: "Falta la API key del servidor en Ajustes → Carl API" }); return null; }
   if (running) return running;
   if (!opts.force && Date.now() - lastRun < 30000) return null;
   lastRun = Date.now();
@@ -175,19 +201,26 @@ export async function syncWidgetInbox(handlers, opts = {}) {
     try {
       const headers = { Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json" };
       const res = await fetchFn(`${cfg.url}/api/widget/inbox/pending`, { headers });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        const error = statusError(res.status);
+        console.warn("[widgets] Buzón:", res.status, error);
+        saveStatus({ ok: false, status: res.status, error, url: cfg.url });
+        return { applied: 0, summary: [], error, status: res.status };
+      }
       const json = await res.json();
       const items = Array.isArray(json?.data) ? json.data : [];
-      if (!items.length) return { applied: 0, summary: [] };
+      if (!items.length) { saveStatus({ ok: true, applied: 0, url: cfg.url }); return { applied: 0, summary: [] }; }
       const r = applyInboxItems(items, handlers);
       const toAck = [...r.applied, ...r.skipped];
       if (toAck.length) {
         await fetchFn(`${cfg.url}/api/widget/inbox/ack`, { method: "POST", headers, body: JSON.stringify({ ids: toAck }) }).catch(() => {});
       }
       if (r.failed.length) console.warn("[widgets] No se aplicaron:", r.failed);
+      saveStatus({ ok: true, applied: r.applied.length, failed: r.failed.length, url: cfg.url });
       return { applied: r.applied.length, summary: r.summary };
     } catch (e) {
       console.warn("[widgets] Buzón:", e?.message || e);
+      saveStatus({ ok: false, error: `Sin conexión con ${cfg.url}`, url: cfg.url });
       return null;
     } finally {
       running = null;
