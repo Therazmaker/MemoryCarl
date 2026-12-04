@@ -129,3 +129,27 @@ test("buzón: la Bitácora que viene de los widgets se anota en su día", () => 
   const bad = applyInboxItems([{ id: "w_scales002", kind: "scales", data: { date: "2026-11-24", values: { stress: 8 } } }], {}, { appliedIds: [] });
   assert.equal(bad.failed.length, 1, "sin quién lo anote, no se confirma");
 });
+
+test("serverConfig: sin URL guardada usa esta web en Vercel o el servidor por defecto", async () => {
+  const { serverConfig } = await import("../src/widgets/widgetBridge.js");
+  localStorage.removeItem("memorycarl_api_url");
+  localStorage.removeItem("memorycarl_api_key");
+  assert.equal(serverConfig({ origin: "https://memorycarl.vercel.app" }), null, "sin clave no hay buzón");
+  localStorage.setItem("memorycarl_api_key", "k");
+  assert.deepEqual(serverConfig({ origin: "https://memorycarl.vercel.app" }), { url: "https://memorycarl.vercel.app", key: "k" });
+  assert.deepEqual(serverConfig({ origin: "https://therazmaker.github.io" }), { url: "https://memorycarl.vercel.app", key: "k" });
+  localStorage.setItem("memorycarl_api_url", "https://memory-carl.vercel.app/");
+  assert.equal(serverConfig(null).url, "https://memorycarl.vercel.app", "el servidor viejo se cambia solo");
+  localStorage.setItem("memorycarl_api_url", "https://mio.example.com/");
+  assert.equal(serverConfig(null).url, "https://mio.example.com");
+  localStorage.removeItem("memorycarl_api_url");
+  localStorage.removeItem("memorycarl_api_key");
+});
+
+test("syncWidgetInbox: un 401 ya no falla en silencio", async () => {
+  const { syncWidgetInbox, widgetSyncStatus } = await import("../src/widgets/widgetBridge.js");
+  const r = await syncWidgetInbox({ save: () => {} }, { config: { url: "https://x.test", key: "mala" }, fetch: async () => ({ ok: false, status: 401 }), force: true });
+  assert.equal(r.status, 401);
+  assert.match(r.error, /API key/);
+  assert.equal(widgetSyncStatus().ok, false);
+});
