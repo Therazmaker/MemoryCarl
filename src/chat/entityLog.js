@@ -196,7 +196,7 @@ export function addLogEntry(input = {}, opts = {}) {
     id: newId(),
     ...ent,
     date,
-    ...(isDate(input.date) ? {} : { dateApprox: true }),
+    ...(isDate(input.date) && !input.dateApprox ? {} : { dateApprox: true }),
     what,
     ...(clip(input.meaning, 280) ? { meaning: clip(input.meaning, 280) } : {}),
     kind,
