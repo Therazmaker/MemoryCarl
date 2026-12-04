@@ -35,6 +35,7 @@ import {
   convertThingToPerson,
 } from "./entityLog.js";
 import { loadPeople, closenessOf } from "./peopleDirectory.js";
+import { suggestTimelineWithAi, resolveAiEngine, NO_AI_MESSAGE } from "./entityLogAi.js";
 import { formatShortDate } from "./lifeFacts.js";
 import { todayLocalStr } from "./lifeDates.js";
 
@@ -51,6 +52,8 @@ export const logUiState = {
   tlKind: "",          // Cronología: filtro por tipo
   tlQuery: "",         // Cronología: búsqueda
   tlLimit: 40,         // Cronología: cuántas se muestran
+  ai: null,            // ✨ Sugerir hitos: { key, status: "loading"|"ready"|"error", drafts, error, engine, counts, skipped, token }
+  talkRequest: null,   // 💬 Hablar con Carl: { key, name, hasOpen } (lo lee neurochat-ui y lo limpia)
 };
 
 const DIRECTION_KINDS = ["favor", "promesa"];
@@ -364,6 +367,204 @@ function renderSuggestions(entityKey, memories, list) {
     </div>`;
 }
 
+/* ─────────── ✨ Sugerir hitos ─────────── */
+
+const AI_SRC_LABEL = { memoria: "🧠 Memoria", diario: "📓 Diario", dia: "📅 Día" };
+
+function aiSourceCounts(sources) {
+  const c = { memoria: 0, diario: 0, dia: 0 };
+  for (const m of sources) c[memorySourceKind(m)]++;
+  return c;
+}
+
+function renderAiCounts(c) {
+  const bits = [];
+  if (c.memoria) bits.push(`<span class="ncAiSrc ncAiSrc--memoria">🧠 ${c.memoria} ${c.memoria === 1 ? "memoria" : "memorias"}</span>`);
+  if (c.diario) bits.push(`<span class="ncAiSrc ncAiSrc--diario">📓 ${c.diario} del Diario</span>`);
+  if (c.dia) bits.push(`<span class="ncAiSrc ncAiSrc--dia">📅 ${c.dia} ${c.dia === 1 ? "día" : "días"}</span>`);
+  return bits.length ? `<div class="ncAiSrcs">${bits.join("")}</div>` : "";
+}
+
+function renderAiDraft(d, i, name) {
+  const src = d.source;
+  const date = d.date || "";
+  return `
+    <div class="ncAiDraft" data-log-card="ai-${i}" data-ai-index="${i}">
+      <div class="ncNowRow ncAiDraftTop">
+        <label class="ncAiCheck"><input type="checkbox" data-log-field="pick" checked aria-label="Guardar este hito" /></label>
+        <select class="ncSettingsInput" data-log-field="kind">${kindOptions(d.kind)}</select>
+        <input class="ncSettingsInput" type="date" data-log-field="date" value="${esc(date)}" max="${todayLocalStr()}" title="${d.approx ? "Fecha aproximada" : "Fecha"}" />
+      </div>
+      ${kindExtraFields(d.kind, { direction: d.direction || "", name })}
+      <textarea class="ncSettingsInput" data-log-field="what" rows="2" maxlength="280">${esc(d.what)}</textarea>
+      <textarea class="ncSettingsInput ncAiMeaning" data-log-field="meaning" rows="2" maxlength="280" placeholder="Qué piensas o temes de eso (opcional)">${esc(d.meaning || "")}</textarea>
+      ${src ? `<div class="ncAiFrom"><span class="ncLogSrc ncLogSrc--${src.kind}">${AI_SRC_LABEL[src.kind]}</span> ${esc(src.date ? formatShortDate(src.date) : "sin fecha")}${src.preview ? ` · “${esc(src.preview)}”` : ""}${d.approx ? ` · <em>fecha aproximada</em>` : ""}</div>` : (d.approx ? `<div class="ncAiFrom"><em>fecha aproximada</em></div>` : "")}
+    </div>`;
+}
+
+function renderAiPanel(entityKey) {
+  const ai = logUiState.ai;
+  if (!ai || ai.key !== entityKey) return "";
+  if (ai.status === "loading") {
+    return `
+      <div class="ncAiBox">
+        <div class="ncAiHead">✨ Leyendo historial… <span class="ncAiEngine">${esc(ai.engine || "")}</span></div>
+        <div class="ncAiSpin"><i></i>Revisando ${ai.total} fuente${ai.total === 1 ? "" : "s"} donde aparece ${esc(ai.name || "")}</div>
+        ${renderAiCounts(ai.counts || {})}
+        <div class="ncAiShimmer" style="width:92%"></div><div class="ncAiShimmer" style="width:70%"></div>
+        <div class="ncNowHint">Se salta lo que ya está en su línea${ai.existing ? ` (${ai.existing} entrada${ai.existing === 1 ? "" : "s"})` : ""}. Tarda unos segundos.</div>
+      </div>`;
+  }
+  if (ai.status === "error") {
+    return `
+      <div class="ncAiBox ncAiBox--error">
+        <div class="ncAiHead">✨ No se pudo sugerir</div>
+        <div class="ncNowHint">${esc(ai.error || "Algo falló.")}</div>
+        <div class="ncNowRow"><button class="ncGhostBtn" data-log="ai-start" data-key="${esc(entityKey)}">Reintentar</button><button class="ncGhostBtn" data-log="ai-discard">Cerrar</button></div>
+      </div>`;
+  }
+  const drafts = ai.drafts || [];
+  if (!drafts.length) {
+    return `
+      <div class="ncAiBox">
+        <div class="ncAiHead">✨ Nada nuevo que sugerir</div>
+        <div class="ncNowHint">${ai.total ? "Lo que encontré ya está en su línea o es charla sin hitos." : "No encontré memorias, Diario ni días que la nombren y no estén ya en su línea."}</div>
+        <div class="ncNowRow"><button class="ncGhostBtn" data-log="ai-discard">Cerrar</button></div>
+      </div>`;
+  }
+  const name = lineName(entityKey);
+  return `
+    <div class="ncAiBox" data-ai-panel>
+      <div class="ncAiHead">✨ ${drafts.length} hito${drafts.length === 1 ? "" : "s"} sugerido${drafts.length === 1 ? "" : "s"} <span class="ncAiEngine">revisa antes de guardar</span></div>
+      ${drafts.map((d, i) => renderAiDraft(d, i, name)).join("")}
+      <div class="ncNowRow">
+        <button class="ncActionBtn ncActionBtnPrimary" data-log="ai-save" data-key="${esc(entityKey)}">Guardar seleccionados (<span data-ai-count>${drafts.length}</span>)</button>
+        <button class="ncActionBtn" data-log="ai-discard">Descartar</button>
+      </div>
+    </div>`;
+}
+
+/** Al marcar o desmarcar un borrador: atenuarlo y actualizar el contador (sin volver a pintar). */
+export function handleAiCheck(target) {
+  if (!target?.matches?.('[data-ai-index] input[data-log-field="pick"]')) return false;
+  target.closest("[data-ai-index]")?.classList.toggle("ncAiDraft--off", !target.checked);
+  const panel = target.closest("[data-ai-panel]");
+  const n = panel ? panel.querySelectorAll('input[data-log-field="pick"]:checked').length : 0;
+  const c = panel?.querySelector("[data-ai-count]");
+  if (c) c.textContent = String(n);
+  const save = panel?.querySelector('[data-log="ai-save"]');
+  if (save) save.disabled = n === 0;
+  return true;
+}
+
+/** Persona o cosa a la que se le anota (para addLogEntry). */
+function entityForKey(key) {
+  if (key.startsWith("person:")) return { personId: key.slice("person:".length) };
+  const sample = loadLog().find((e) => e.entityKey === key);
+  return sample ? { type: sample.entityType, name: sample.entityName } : null;
+}
+
+/**
+ * Arranca la sugerencia con IA. Pinta "Leyendo historial…" y, al terminar, vuelve a pintar.
+ * @returns {boolean} true si hay que pintar ya
+ */
+function startAiSuggest(key, deps = {}) {
+  const engine = resolveAiEngine();
+  if (!engine) {
+    logUiState.ai = { key, status: "error", error: NO_AI_MESSAGE };
+    return true;
+  }
+  const list = loadLog();
+  const people = loadPeople();
+  const person = key.startsWith("person:") ? people.find((p) => !p.deleted && entityKeyOf("person", p.id) === key) : null;
+  const name = lineName(key);
+  const sources = suggestFromMemories(key, deps.memories?.() || [], { list, people, limit: 20 });
+  const existing = entriesFor(key, list);
+  const token = Date.now() + Math.random();
+  logUiState.ai = { key, status: "loading", engine: engine.label, total: sources.length, counts: aiSourceCounts(sources), existing: existing.length, name, token };
+  logUiState.composerKey = null;
+  logUiState.suggestKey = null;
+  const byId = new Map(sources.map((m) => [String(m.id), m]));
+  const today = todayLocalStr();
+  (deps.suggest || suggestTimelineWithAi)({
+    entityName: name,
+    entityType: person ? "person" : (existing[0]?.entityType || "cosa"),
+    relation: person?.relation || "",
+    sources,
+    existingEntries: existing,
+    engine,
+    today,
+  }).then((res) => {
+    if (logUiState.ai?.token !== token) return;
+    const drafts = (res.items || []).map((it) => {
+      const m = it.sourceMemoryId ? byId.get(it.sourceMemoryId) : null;
+      const srcDate = isoDate(m?.date);
+      const date = it.date && it.date <= today ? it.date : (srcDate && srcDate <= today ? srcDate : "");
+      const preview = m ? String(memorySourceKind(m) === "memoria" ? (m.title || m.text || "") : (m.text || m.title || "")).replace(/\s+/g, " ").slice(0, 60) : "";
+      return {
+        ...it,
+        date,
+        approx: !it.date || it.date > today,
+        source: m ? { id: String(m.id), kind: memorySourceKind(m), date: srcDate, preview: preview + (preview.length >= 60 ? "…" : "") } : null,
+      };
+    });
+    logUiState.ai = { key, status: "ready", drafts, total: sources.length, engine: res.engine, token };
+  }).catch((err) => {
+    if (logUiState.ai?.token !== token) return;
+    logUiState.ai = { key, status: "error", error: String(err?.message || err || "Algo falló."), token };
+  }).finally(() => {
+    if (logUiState.ai?.token === token) deps.rerender?.();
+  });
+  return true;
+}
+
+/** Guarda los borradores marcados. @returns {number} cuántos se guardaron */
+function saveAiDrafts(btn, key) {
+  const ai = logUiState.ai;
+  const panel = btn.closest("[data-ai-panel]");
+  if (!ai || ai.key !== key || !panel) return 0;
+  const entity = entityForKey(key);
+  if (!entity) return 0;
+  let saved = 0;
+  for (const card of panel.querySelectorAll("[data-ai-index]")) {
+    if (!card.querySelector('input[data-log-field="pick"]')?.checked) continue;
+    const d = ai.drafts[Number(card.dataset.aiIndex)];
+    if (!d) continue;
+    const extra = cardFields(card);
+    const f = (n) => card.querySelector(`[data-log-field="${n}"]`)?.value?.trim() || "";
+    const what = f("what");
+    if (what.length < 3) continue;
+    const date = f("date");
+    const edited = what !== d.what || f("meaning") !== (d.meaning || "") || extra.kind !== d.kind || date !== d.date;
+    const e = addLogEntry({
+      entity,
+      what,
+      meaning: f("meaning"),
+      kind: extra.kind,
+      date: date || null,
+      dateApprox: d.approx && date === d.date,
+      direction: extra.direction,
+      reviewAt: extra.reviewAt,
+      source: edited ? "user" : "memoria",
+      ...(d.sourceMemoryId ? { sourceMemoryId: d.sourceMemoryId } : {}),
+    });
+    if (e) saved++;
+  }
+  return saved;
+}
+
+/* ─────────── 💬 Hablar con Carl ─────────── */
+
+/** Atajos para empezar a hablar de alguien (o algo) con Carl. */
+export function talkStarters(name, hasOpen = false) {
+  const n = name || "esto";
+  return [
+    { id: "resumen", icon: "📋", label: "Resumen objetivo", hint: "hechos e interpretaciones aparte", text: `Hazme un resumen objetivo de lo que ha pasado con ${n} separando hechos de interpretaciones.` },
+    { id: "preparar", icon: "🗣", label: "Preparar conversación", hint: "con nuestro historial", text: `Ayúdame a preparar una conversación con ${n} teniendo en cuenta nuestro historial.` },
+    ...(hasOpen ? [{ id: "pendientes", icon: "👀", label: "Revisar pendientes", hint: "lo que sigue abierto", text: `Revisemos lo que tengo abierto con ${n} para ver qué sigue vigente.` }] : []),
+  ];
+}
+
 /**
  * La línea abierta de una persona o cosa.
  * @param {string} entityKey
@@ -379,12 +580,15 @@ export function renderEntityTimeline(entityKey, opts = {}) {
   const suggestOpen = logUiState.suggestKey === entityKey;
   const isThing = !entityKey.startsWith("person:") && entries.length;
   const renaming = isThing && logUiState.renameKey === entityKey;
+  const aiReady = !!resolveAiEngine();
   return `
     <div class="ncLogPanel">
       ${renderCalibrationChips(calibrationStats(list, { entityKey }))}
       <div class="ncNowRow">
         <button class="ncGhostBtn" data-log="composer-toggle" data-key="${esc(entityKey)}">＋ Anotar</button>
         <button class="ncGhostBtn" data-log="suggest-toggle" data-key="${esc(entityKey)}">🔎 Buscar en memorias</button>
+        <button class="ncGhostBtn ncAiBtn ${aiReady ? "" : "ncAiBtn--off"}" data-log="ai-start" data-key="${esc(entityKey)}" ${logUiState.ai?.key === entityKey && logUiState.ai.status === "loading" ? "disabled" : ""} title="${aiReady ? "La IA lee tus memorias, Diario y días y propone hitos para revisar" : esc(NO_AI_MESSAGE)}">✨ Sugerir hitos</button>
+        <button class="ncGhostBtn ncTalkBtn" data-log="talk" data-key="${esc(entityKey)}" title="Ir al chat con atajos sobre esta línea">💬 Hablar con Carl</button>
         ${isThing ? `<button class="ncGhostBtn" data-log="rename-toggle" data-key="${esc(entityKey)}">✏️ Nombre</button>
         <button class="ncGhostBtn" data-log="to-person" data-key="${esc(entityKey)}" title="Mover esta línea al directorio de personas">👤 Pasar a Persona</button>` : ""}
       </div>
@@ -399,6 +603,7 @@ export function renderEntityTimeline(entityKey, opts = {}) {
           <button class="ncActionBtn" data-log="rename-toggle" data-key="${esc(entityKey)}">Cancelar</button>
         </div>
       </div>` : ""}
+      ${renderAiPanel(entityKey)}
       ${composerOpen ? renderComposer(entityKey) : ""}
       ${suggestOpen ? renderSuggestions(entityKey, opts.memories || [], list) : ""}
       ${open.length ? `
@@ -515,6 +720,23 @@ export function handleLogClick(btn, deps = {}) {
       input.value = on ? "" : btn.dataset.value;
       box.querySelectorAll('[data-log="dir-pick"]').forEach((b) => b.classList.toggle("ncLogSegBtn--on", !on && b === btn));
       return false;
+    }
+    case "ai-start":
+      return startAiSuggest(key, deps);
+    case "ai-discard":
+      logUiState.ai = null;
+      return true;
+    case "ai-save": {
+      const n = saveAiDrafts(btn, key);
+      if (!n) return false;
+      logUiState.ai = null;
+      if (typeof deps.toast === "function") deps.toast(`✨ ${n} hito${n === 1 ? "" : "s"} guardado${n === 1 ? "" : "s"} en la línea`);
+      return true;
+    }
+    case "talk": {
+      const list = loadLog();
+      logUiState.talkRequest = { key, name: lineName(key), hasOpen: entriesFor(key, list).some(isOpenEntry) };
+      return true;
     }
     case "with-toggle": {
       const box = btn.closest("[data-log-with]");
@@ -926,6 +1148,30 @@ export const ENTITY_LOG_CSS = `
   .ncLogFieldLabel { font-size: 11px; font-weight: 700; opacity: .7; margin-bottom: 4px; }
   .ncLogOpt { font-weight: 400; opacity: .7; }
   .ncLogExtra[hidden] { display: none; }
+  .ncAiBtn { background: linear-gradient(135deg, rgba(124,92,255,.35), rgba(236,72,153,.22)); border-color: rgba(167,139,250,.65); color: #fff; font-weight: 700; }
+  .ncAiBtn--off { background: rgba(255,255,255,.04); border-color: rgba(255,255,255,.1); color: inherit; font-weight: 400; opacity: .5; }
+  .ncTalkBtn { background: rgba(96,165,250,.14); border-color: rgba(96,165,250,.45); color: #bfdbfe; font-weight: 700; }
+  .ncAiBox { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 13px; background: linear-gradient(160deg, rgba(124,92,255,.16), rgba(124,92,255,.04)); border: 1px solid rgba(124,92,255,.4); }
+  .ncAiBox--error { background: rgba(251,113,133,.08); border-color: rgba(251,113,133,.4); }
+  .ncAiHead { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; font-weight: 800; color: #ddd6fe; }
+  .ncAiEngine { font-weight: 600; font-size: 10.5px; color: #a78bfa; background: rgba(124,92,255,.2); padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
+  .ncAiSpin { display: flex; gap: 10px; align-items: center; font-size: 12.5px; }
+  .ncAiSpin i { width: 16px; height: 16px; flex-shrink: 0; border-radius: 50%; border: 2.5px solid rgba(167,139,250,.25); border-top-color: #a78bfa; display: inline-block; animation: ncAiSpin 0.9s linear infinite; }
+  @keyframes ncAiSpin { to { transform: rotate(360deg); } }
+  .ncAiSrcs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .ncAiSrc { font-size: 10.5px; padding: 2px 7px; border-radius: 999px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.1); white-space: nowrap; }
+  .ncAiSrc--memoria { color: #93c5fd; } .ncAiSrc--diario { color: #f0abfc; } .ncAiSrc--dia { color: #fcd34d; }
+  .ncAiShimmer { height: 10px; border-radius: 6px; background: linear-gradient(90deg, rgba(255,255,255,.05), rgba(255,255,255,.12), rgba(255,255,255,.05)); background-size: 200% 100%; animation: ncAiShim 1.4s ease-in-out infinite; }
+  @keyframes ncAiShim { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
+  .ncAiDraft { display: flex; flex-direction: column; gap: 7px; padding: 9px 10px; border-radius: 12px; background: rgba(11,15,25,.75); border: 1px solid rgba(255,255,255,.1); }
+  .ncAiDraft--off { opacity: .45; }
+  .ncAiDraftTop { align-items: center; }
+  .ncAiDraftTop select, .ncAiDraftTop input[type="date"] { flex: 1 1 0; min-width: 0; }
+  .ncAiCheck { display: flex; align-items: center; flex: 0 0 auto; }
+  .ncAiCheck input { width: 18px; height: 18px; accent-color: #7c5cff; }
+  .ncAiMeaning { color: #c4b5fd; font-style: italic; }
+  .ncAiFrom { font-size: 11px; opacity: .8; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .ncAiFrom .ncLogSrc { white-space: nowrap; }
   .ncLogWith { display: flex; flex-direction: column; gap: 6px; }
   .ncLogWithHead { font-size: 12px; font-weight: 700; opacity: .8; }
   .ncLogWithHead span { font-weight: 400; opacity: .6; margin-left: 4px; }

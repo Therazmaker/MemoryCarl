@@ -76,7 +76,7 @@ import { todayLocalStr } from "./lifeDates.js";
 import { loadPeople, upsertPerson, deletePerson } from "./peopleDirectory.js";
 import { loadLog, syncPersonNameInLog, personEntries, mergePersonInto, entriesFor } from "./entityLog.js";
 import { peopleUiState, filterAndSortPeople, renderPersonMeta, renderPeopleToolbar, renderPersonFormExtras, handlePeopleClick, collectPersonExtras, renderUpcomingDatesCard, renderMergePanel, handleMergeSelect, PEOPLE_UI_CSS } from "./people-ui.js";
-import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, handleLogChange, handleWithSelect, logUiState, personLogKey, ENTITY_LOG_CSS, openQuickLogModal, renderRadarView, renderGlobalTimelineView, renderGlobalTimelineList, radarCounts } from "./entityLog-ui.js";
+import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, handleLogChange, handleWithSelect, handleAiCheck, talkStarters, showLogToast, logUiState, personLogKey, ENTITY_LOG_CSS, openQuickLogModal, renderRadarView, renderGlobalTimelineView, renderGlobalTimelineList, radarCounts } from "./entityLog-ui.js";
 import { dayDocsAsMemories } from "./carlTools.js";
 import { loadCorrections, addCorrection, deleteCorrection, updateCorrection } from "./corrections.js";
 import { startDayOneImport } from "./dayoneImport-ui.js";
@@ -109,6 +109,7 @@ const uiState = {
   lastResult:      null,  // NeuroCoreResult
   traceExpanded:   false,
   neuronsExpanded: false,
+  talkStarter:     null,     // 💬 Hablar con Carl: { name, hasOpen, picked } atajos sobre el cuadro de texto
   activeTab:       "chat",   // "chat" | "graph" | "context" | "memories" | "days" | "couch"
   settingsOpen:    false,
   settingsMsg:     null,
@@ -1246,9 +1247,20 @@ function buildSolveBarHtml() {
   return "";
 }
 
+/** Atajos "💬 Hablar sobre X" (desde la línea de una persona o cosa). */
+function buildTalkStarterHtml() {
+  const t = uiState.talkStarter;
+  if (!t) return "";
+  return `
+    <div class="ncTalkStarter">
+      <div class="ncTalkHead"><span>💬 Hablar sobre ${esc(t.name || "esto")}</span><button class="ncTalkClose" data-talk-close title="Quitar atajos" aria-label="Quitar atajos">✕</button></div>
+      ${talkStarters(t.name, t.hasOpen).map((c) => `<button class="ncTalkChip ${t.picked === c.id ? "ncTalkChip--on" : ""}" data-talk-chip="${c.id}"><b>${c.icon} ${esc(c.label)}</b><small>${esc(c.hint)}</small></button>`).join("")}
+    </div>`;
+}
+
 function buildInputBarHtml() {
   const heightStyle = uiState.inputHeightPx ? `style=\"height:${uiState.inputHeightPx}px\"` : "";
-  return `${buildSolveBarHtml()}
+  return `${buildTalkStarterHtml()}${buildSolveBarHtml()}
     <select class="ncModeSelect" id="ncModeSelect" ${uiState.loading ? "disabled" : ""}>
       ${MODE_OPTIONS.map((m) => `<option value="${m.value}" ${uiState.currentMode === m.value ? "selected" : ""}>${m.label}</option>`).join("")}
     </select>
@@ -1299,6 +1311,11 @@ const NOW_SUBTABS = [
 /** Solo para tests: elegir la sub-vista de Ahora sin hacer clic. */
 export function setNowSubTabForTest(k) {
   if (NOW_SUBTABS.some(([key]) => key === k)) nowState.subTab = k;
+}
+
+/** Solo para tests: mostrar los atajos de "💬 Hablar sobre X" en el chat. */
+export function setTalkStarterForTest(t) {
+  uiState.talkStarter = t ? { name: t.name, hasOpen: !!t.hasOpen, picked: t.picked || null } : null;
 }
 
 /** Solo para tests: abrir el formulario de edición de una persona. */
@@ -1793,6 +1810,7 @@ function wireNowTabEvents(root) {
       return;
     }
     if (handleWithSelect(e.target)) return;
+    if (handleAiCheck(e.target)) return;
     if (handleMergeSelect(e.target)) return;
     handleLogChange(e.target);
   });
@@ -1824,7 +1842,16 @@ function wireNowTabEvents(root) {
   wrap.addEventListener("click", (e) => {
     const logBtn = e.target.closest("[data-log]");
     if (logBtn) {
-      const changed = handleLogClick(logBtn, { memories: allLogSources });
+      const changed = handleLogClick(logBtn, { memories: allLogSources, rerender: () => { if (uiState.activeTab === "now") fullRerender(); }, toast: showLogToast });
+      if (logUiState.talkRequest) {
+        // 💬 Hablar con Carl: al chat, con atajos sobre esta persona o cosa
+        const t = logUiState.talkRequest;
+        logUiState.talkRequest = null;
+        uiState.talkStarter = { name: t.name, hasOpen: t.hasOpen, picked: null };
+        uiState.activeTab = "chat";
+        fullRerender();
+        return;
+      }
       if (logUiState.gotoPeople) {
         // Tocar el nombre en Radar o Cronología lleva a su línea en Personas
         logUiState.gotoPeople = false;
@@ -2271,6 +2298,7 @@ async function doSend(root, inputEl, textOverride = null) {
   const text = textOverride || (inputEl ? inputEl.value.trim() : "");
   if (!text) return;
   if (inputEl && !textOverride) inputEl.value = "";
+  uiState.talkStarter = null;
   uiState.loading = true;
   uiState.loadingStatusText = "";
   uiState.error = null;
@@ -2325,6 +2353,21 @@ function wireInputBarEvents(root) {
     bar.querySelectorAll("[data-solve-start]").forEach((b) => bindOnce(b, () => beginSolve(root, b.getAttribute("data-solve-start"))));
     bar.querySelectorAll("[data-solve-intensity]").forEach((b) => bindOnce(b, () => { setIntensity(b.getAttribute("data-solve-intensity")); rerenderInputBar(root); }));
     bar.querySelectorAll("[data-solve-stop]").forEach((b) => bindOnce(b, () => { stopSolve(); rerenderInputBar(root); rerenderMessages(root); }));
+    bar.querySelectorAll("[data-talk-close]").forEach((b) => bindOnce(b, () => { uiState.talkStarter = null; rerenderInputBar(root); }));
+    bar.querySelectorAll("[data-talk-chip]").forEach((b) => bindOnce(b, () => {
+      const t = uiState.talkStarter;
+      const chip = t && talkStarters(t.name, t.hasOpen).find((c) => c.id === b.getAttribute("data-talk-chip"));
+      const input = root.querySelector("#ncInput");
+      if (!chip || !input) return;
+      // Solo llena el cuadro: el usuario decide si lo envía
+      t.picked = chip.id;
+      bar.querySelectorAll("[data-talk-chip]").forEach((x) => x.classList.toggle("ncTalkChip--on", x === b));
+      input.value = chip.text;
+      input.style.height = "auto";
+      input.style.height = `${Math.min(input.scrollHeight, MAX_INPUT_HEIGHT_PX)}px`;
+      input.focus();
+      try { input.setSelectionRange(input.value.length, input.value.length); } catch (_e) {}
+    }));
   }
   const btnSend = root.querySelector("#btnNcSend");
   const inputEl = root.querySelector("#ncInput");
@@ -3519,6 +3562,13 @@ function ncCss() {
 
   /* 🧭 Modo ABC */
   .ncInputBar { flex-wrap: wrap; }
+  .ncTalkStarter { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; padding: 9px 10px; border-radius: 13px; background: rgba(96,165,250,.08); border: 1px solid rgba(96,165,250,.35); }
+  .ncTalkHead { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 800; color: #bfdbfe; }
+  .ncTalkClose { background: none; border: none; color: inherit; opacity: .7; font-size: 14px; cursor: pointer; padding: 2px 6px; }
+  .ncTalkChip { display: flex; gap: 8px; align-items: baseline; text-align: left; font: inherit; font-size: 12.5px; color: inherit; padding: 7px 10px; border-radius: 10px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.12); cursor: pointer; min-width: 0; }
+  .ncTalkChip b { white-space: nowrap; }
+  .ncTalkChip small { opacity: .6; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ncTalkChip--on { background: rgba(96,165,250,.2); border-color: rgba(96,165,250,.6); }
   .ncSolveBar { flex-basis: 100%; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: space-between;
     padding: 6px 10px; border-radius: 12px; background: rgba(124,92,255,.14); border: 1px solid rgba(124,92,255,.35); font-size: 13px; }
   .ncSolveBar--suave { background: rgba(74,222,128,.12); border-color: rgba(74,222,128,.35); }
