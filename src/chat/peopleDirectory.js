@@ -10,6 +10,7 @@
 
 import { stampUpdatedAt, todayLocalStr } from "./lifeDates.js";
 import { markAppStateChanged } from "../services/syncOutbox.js";
+import { recentMentionsLine } from "./mentionStore.js";
 
 export const PEOPLE_KEY = "memorycarl_people_v1";
 const MAX_IN_PROMPT = 40;
@@ -456,7 +457,13 @@ export function buildPeopleBlock(userInput = "", opts = {}) {
   out += upcomingDatesBlock(people, opts.today || todayLocalStr());
   const notes = [];
   if (m.known.length) notes.push(`- Nombra a: ${m.known.map((p) => `${p.name}${p.relation ? ` (${p.relation})` : ""}`).join("; ")}.`);
-  for (const p of m.known.slice(0, 4)) { const k = knownAboutLine(p); if (k) notes.push(k); }
+  for (const p of m.known.slice(0, 4)) {
+    const k = knownAboutLine(p);
+    if (k) notes.push(k);
+    let ml = "";
+    try { ml = recentMentionsLine(p, { today: opts.today || todayLocalStr() }); } catch (_e) { ml = ""; }
+    if (ml) notes.push(ml);
+  }
   for (const l of m.lookalikes) notes.push(`- "${l.said}" NO es ${l.person.name}: son nombres distintos aunque se parezcan. Llámala/llámalo "${l.said}".`);
   const plainUnknown = m.unknown.filter((u) => !m.lookalikes.some((l) => l.said === u));
   if (plainUnknown.length) notes.push(`- Nombres que no están en el directorio: ${plainUnknown.map((u) => `"${u}"`).join(", ")}. Si es una persona y no sabes quién es, pregúntale de forma natural (y cuando te lo diga, guárdala con upsertPerson).`);
@@ -483,7 +490,13 @@ export function buildPeopleBlockParts(userInput = "", opts = {}) {
     : "";
   const notes = [];
   if (m.known.length) notes.push(`- Nombra a: ${m.known.map((p) => `${p.name}${p.relation ? ` (${p.relation})` : ""}`).join("; ")}.`);
-  for (const p of m.known.slice(0, 4)) { const k = knownAboutLine(p); if (k) notes.push(k); }
+  for (const p of m.known.slice(0, 4)) {
+    const k = knownAboutLine(p);
+    if (k) notes.push(k);
+    let ml = "";
+    try { ml = recentMentionsLine(p, { today: opts.today || todayLocalStr() }); } catch (_e) { ml = ""; }
+    if (ml) notes.push(ml);
+  }
   const byRole = findUniqueRoleMentions(userInput, people).filter((p) => !m.known.includes(p));
   if (byRole.length) notes.push(`- Por su rol se refiere a: ${byRole.map((p) => `${p.name} (${p.relation})`).join("; ")}.`);
   for (const l of m.lookalikes) notes.push(`- "${l.said}" NO es ${l.person.name}: son nombres distintos aunque se parezcan. Llámala/llámalo "${l.said}".`);

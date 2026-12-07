@@ -16,6 +16,8 @@ import { todayLocalStr, stampUpdatedAt } from "./lifeDates.js";
 import { markAppStateChanged } from "../services/syncOutbox.js";
 import { loadPeople, savePeople as savePeopleList, findPerson, upsertPerson, normName, namesOf, findUniqueRoleMentions } from "./peopleDirectory.js";
 import { personDebtLine } from "./personDebts.js";
+import { applyMentionAction, MENTION_ACTION_PROMPT } from "./personMentions.js";
+import { loadMentions, saveMentions, reconcileMergedPeopleInMentions } from "./mentionStore.js";
 
 export const ENTITY_LOG_KEY = "memorycarl_entity_log_v1";
 
@@ -638,7 +640,7 @@ ${lines.join("\n")}`;
 /** Instrucciones de las acciones (van en el JSON de acciones, junto a upsertPerson). */
 export const ENTITY_LOG_ACTIONS_PROMPT = `
 - { "type": "logEvent", "entity": { "type": "person|proyecto|empresa|lugar|cosa", "name": "Nombre exacto" }, "event": { "date": "YYYY-MM-DD o null si no lo dijo", "what": "qué pasó, en una frase (el hecho)", "meaning": "lo que el USUARIO piensa o teme de eso, con sus palabras (opcional; no pongas tu propio juicio)", "kind": "hecho|favor|conflicto|promesa|vigilar", "direction": "to_me|from_me|mutual (opcional, solo favor o promesa: to_me = esa persona se lo hizo o prometió al usuario; from_me = el usuario a ella)", "reviewAt": "YYYY-MM-DD (opcional, solo promesa o vigilar: cuándo conviene revisar si se cumplió; puede ser futura, ej. la fecha que prometieron)", "with": ["Nombre exacto de otra persona del directorio que también estuvo (opcional, máx 4)"] } } — cuando el usuario cuente algo que hizo o le pasó con una persona (o con un proyecto, empresa o lugar) que valga la pena recordar después: un favor, un conflicto, una promesa, algo a tener en cuenta. Usa "vigilar" cuando hablen de que eso podría tener consecuencias ("podría usarlo en mi contra"). No anotes charla trivial ni lo que ya está en su línea de tiempo. Dentro de "what" y "meaning" escribe los nombres exactamente como están en el directorio.
-- { "type": "closeLogEntry", "id": "log_…", "outcome": "paso|no_paso", "note": "cómo terminó (opcional)" } — cuando algo ABIERTO de la línea de tiempo ya se cumplió o quedó claro que no.`;
+- { "type": "closeLogEntry", "id": "log_…", "outcome": "paso|no_paso", "note": "cómo terminó (opcional)" } — cuando algo ABIERTO de la línea de tiempo ya se cumplió o quedó claro que no.${MENTION_ACTION_PROMPT}`;
 
 /**
  * Aplica las acciones de bitácora.
@@ -651,6 +653,9 @@ export function applyEntityLogActions(actions = [], opts = {}) {
       if (a?.type === "logEvent" && a.entity?.name && a.event?.what) {
         const e = addLogEntry({ entity: a.entity, ...a.event, date: a.event.date || null, source: "carl" }, opts);
         if (e) done.push({ kind: "log", id: e.id, entityKey: e.entityKey, text: `${e.entityName}: ${e.what}`, icon: LOG_KINDS[e.kind].icon });
+      } else if (a?.type === "mention" && a.name && a.what) {
+        const m = applyMentionAction(a, opts);
+        if (m) done.push(m);
       } else if (a?.type === "closeLogEntry" && a.id) {
         const e = closeLogEntry(a.id, { outcome: a.outcome, note: a.note }, opts);
         if (e) done.push({ kind: "logClosed", id: e.id, entityKey: e.entityKey, text: `${e.entityName}: ${e.what} → ${e.outcome === "no_paso" ? "no pasó" : "sí pasó"}` });
@@ -848,6 +853,11 @@ export function mergePersonInto(fromId, intoId) {
   const moved = before.filter((e) => !e.deleted && e.entityKey === fromKey).length;
   const r = reconcileMergedPeopleInLog(before, loadPeople());
   if (r.changed) saveLog(r.list);
+  // 💭 Sus menciones también pasan a la persona que queda
+  try {
+    const mr = reconcileMergedPeopleInMentions(loadMentions(), loadPeople());
+    if (mr.changed) saveMentions(mr.list);
+  } catch (_e) {}
   return { into: loadPeople().find((p) => p.id === into.id), moved };
 }
 

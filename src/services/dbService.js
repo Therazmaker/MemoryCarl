@@ -26,6 +26,7 @@ import { getAllMemories } from "../memory/memoryStore.js";
 import { getAllDays, mergeDaysFromCloud } from "../day/dayStore.js";
 import { loadLifeFacts, LIFE_FACTS_KEY } from "../chat/lifeFacts.js";
 import { loadPeople, mergePeople, PEOPLE_KEY } from "../chat/peopleDirectory.js";
+import { loadMentions, mergeMentions, reconcileMergedPeopleInMentions, MENTIONS_KEY } from "../chat/mentionStore.js";
 import { loadLog, mergeLog, reconcileMergedPeopleInLog, ENTITY_LOG_KEY } from "../chat/entityLog.js";
 import { loadCorrections, mergeCorrections, CORRECTIONS_KEY } from "../chat/corrections.js";
 import { loadOpenThreads, OPEN_THREADS_KEY } from "../chat/openThreads.js";
@@ -735,7 +736,7 @@ function getAppModulesList() {
         financeMissionPayments: st.financeMissionPayments,
       },
     },
-    { id: "neurochat_now", payload: { lifeFacts: loadLifeFacts(), openThreads: loadOpenThreads(), people: loadPeople(), entityLog: loadLog(), corrections: loadCorrections(), chatClearedAt: chatClearedAt() } },
+    { id: "neurochat_now", payload: { lifeFacts: loadLifeFacts(), openThreads: loadOpenThreads(), people: loadPeople(), entityLog: loadLog(), personMentions: loadMentions(), corrections: loadCorrections(), chatClearedAt: chatClearedAt() } },
     // Neuronas borradas/fusionadas (reparación del grafo): solo si este dispositivo tiene registro
     { id: "neuron_tombstones", payload: loadTombstones() || undefined },
   ];
@@ -1865,6 +1866,20 @@ export async function pullFromSupabase({ isManual = false, full = isManual } = {
               changed = true;
             }
           }
+          if (Array.isArray(p.personMentions) && p.personMentions.length) {
+            const r = mergeMentions(readLocalArray(MENTIONS_KEY), p.personMentions);
+            if (r.changed) {
+              localStorage.setItem(MENTIONS_KEY, JSON.stringify(r.list));
+              changed = true;
+            }
+          }
+          try {
+            const rm = reconcileMergedPeopleInMentions(readLocalArray(MENTIONS_KEY), readLocalArray(PEOPLE_KEY));
+            if (rm.changed) {
+              localStorage.setItem(MENTIONS_KEY, JSON.stringify(rm.list));
+              changed = true;
+            }
+          } catch (_e) {}
           // Si otro dispositivo fusionó personas, la bitácora local se corrige aquí
           try {
             const rec = reconcileMergedPeopleInLog(readLocalArray(ENTITY_LOG_KEY), readLocalArray(PEOPLE_KEY));
