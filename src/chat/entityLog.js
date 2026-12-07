@@ -803,6 +803,11 @@ export function mergePersonInto(fromId, intoId) {
     if (!keyDates.some((x) => x.date === d.date && normName(x.label) === normName(d.label))) keyDates.push(d);
   }
   const note = [into.note, from.note].filter(Boolean).join(" · ").slice(0, 400);
+  // Gustos, lo que Carl sabe y el ritmo de contacto (🎙 entrevista) también se suman
+  const likes = [...(into.likes || [])];
+  for (const l of from.likes || []) if (!likes.some((x) => normName(x) === normName(l))) likes.push(l);
+  const facts = [...(into.facts || [])];
+  for (const f of from.facts || []) if (!facts.some((x) => normName(x.text) === normName(f.text))) facts.push(f);
   upsertPerson({
     id: into.id,
     name: into.name,
@@ -818,6 +823,14 @@ export function mergePersonInto(fromId, intoId) {
 
   // La de origen se borra y queda apuntando a la otra; los vínculos que la nombraban, también
   const fresh = loadPeople();
+  const intoFresh = fresh.find((p) => p.id === into.id);
+  if (intoFresh) {
+    if (likes.length) intoFresh.likes = likes.slice(-12);
+    if (facts.length) intoFresh.facts = facts.slice(-30);
+    if (intoFresh.cadenceDays == null && from.cadenceDays != null) intoFresh.cadenceDays = from.cadenceDays;
+    const sessions = [...(into.interviews || []), ...(from.interviews || [])];
+    if (sessions.length) intoFresh.interviews = sessions.slice(-20);
+  }
   for (const p of fresh) {
     if (p.id === from.id) { p.deleted = true; p.mergedInto = into.id; continue; }
     if (Array.isArray(p.links) && p.links.some((l) => l.personId === from.id)) {

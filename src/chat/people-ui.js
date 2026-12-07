@@ -16,12 +16,12 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 export const peopleUiState = {
   query: "",
   filter: "all",   // "all" | "open" | "norel" | "debt" | "circle:<k>"
-  sort: "recent",  // "recent" | "closeness" | "alpha"
+  sort: "closeness", // "recent" | "closeness" | "alpha"
 };
 
 export const PEOPLE_SORTS = [
-  ["recent", "Actividad reciente"],
   ["closeness", "Cercanía"],
+  ["recent", "Actividad reciente"],
   ["alpha", "A–Z"],
 ];
 

@@ -73,9 +73,11 @@ import { reconcileThreadsWithFacts, undoLifeChanges, describeLifeChange } from "
 import { schedulePush, pushNeurochatNow, pullNeurochat, getSyncStatus, getApiConfig as getSyncApiConfig, queueFullBackfill } from "../services/neurochatSync.js";
 import { pendingCount } from "../services/syncOutbox.js";
 import { todayLocalStr } from "./lifeDates.js";
-import { loadPeople, upsertPerson, deletePerson } from "./peopleDirectory.js";
+import { loadPeople, upsertPerson, deletePerson, closenessOf, findMentions, findPerson, normName } from "./peopleDirectory.js";
 import { loadLog, syncPersonNameInLog, personEntries, mergePersonInto, entriesFor } from "./entityLog.js";
 import { peopleUiState, filterAndSortPeople, renderPersonMeta, renderPeopleToolbar, renderPersonFormExtras, handlePeopleClick, collectPersonExtras, renderUpcomingDatesCard, renderMergePanel, handleMergeSelect, PEOPLE_UI_CSS } from "./people-ui.js";
+import { ppState, renderPersonListRow, listContext, groupHeader, renderAttentionCard, renderPersonProfile, renderInterview, handleProfileClick, sendInterviewInput, startInterview, PERSON_PROFILE_CSS } from "./personProfile-ui.js";
+import { personDebtSummary } from "./personDebts.js";
 import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, handleLogChange, handleWithSelect, handleAiCheck, talkStarters, showLogToast, logUiState, personLogKey, ENTITY_LOG_CSS, openQuickLogModal, renderRadarView, renderGlobalTimelineView, renderGlobalTimelineList, radarCounts } from "./entityLog-ui.js";
 import { dayDocsAsMemories } from "./carlTools.js";
 import { loadCorrections, addCorrection, deleteCorrection, updateCorrection } from "./corrections.js";
@@ -110,6 +112,7 @@ const uiState = {
   traceExpanded:   false,
   neuronsExpanded: false,
   talkStarter:     null,     // 💬 Hablar con Carl: { name, hasOpen, picked } atajos sobre el cuadro de texto
+  meetOffer:       null,     // 🎙 "No conozco a X, ¿me cuentas?": { name, personId }
   activeTab:       "chat",   // "chat" | "graph" | "context" | "memories" | "days" | "couch"
   settingsOpen:    false,
   settingsMsg:     null,
@@ -1258,9 +1261,55 @@ function buildTalkStarterHtml() {
     </div>`;
 }
 
+// ---- 🎙 Conocer a alguien nuevo que nombró en el chat ----
+const MEET_DISMISSED_KEY = "memorycarl_people_meet_dismissed_v1";
+
+function loadMeetDismissed() {
+  try { const v = JSON.parse(localStorage.getItem(MEET_DISMISSED_KEY) || "[]"); return Array.isArray(v) ? v : []; } catch (_e) { return []; }
+}
+
+function dismissMeet(name) {
+  try {
+    const list = loadMeetDismissed();
+    const k = normName(name);
+    if (k && !list.includes(k)) localStorage.setItem(MEET_DISMISSED_KEY, JSON.stringify([...list, k].slice(-300)));
+  } catch (_e) {}
+}
+
+/** ¿Nombró a alguien que Carl no conoce (o que Carl acaba de anotar sin saber mucho)? */
+export function computeMeetOffer(text, peopleBefore = loadPeople(), peopleNow = loadPeople()) {
+  let m;
+  try { m = findMentions(text, peopleBefore); } catch (_e) { return null; }
+  const dismissed = new Set(loadMeetDismissed());
+  // Los que eran desconocidos antes de enviar (Carl pudo anotarlos mientras respondía)
+  const fresh = (peopleBefore || []).filter((p) => !p.deleted && p.source !== "user" && !(p.interviews || []).length && !(p.facts || []).length);
+  const candidates = [...(m.unknown || []), ...m.known.filter((p) => fresh.includes(p)).map((p) => p.name)];
+  for (const name of candidates) {
+    if (dismissed.has(normName(name))) continue;
+    const p = findPerson(name, peopleNow);
+    if (p && ((p.interviews || []).length || (p.facts || []).length)) continue;
+    return { name: p?.name || name, personId: p?.id || null };
+  }
+  return null;
+}
+
+function buildMeetOfferHtml() {
+  const o = uiState.meetOffer;
+  if (!o || uiState.loading) return "";
+  return `
+    <div class="ncMeetOffer">
+      🆕 ${o.personId ? `Apenas sé quién es <b>${esc(o.name)}</b>.` : `No conozco a <b>${esc(o.name)}</b>.`} ¿Me cuentas de ${esc(o.name)}? Son 2 minutos y la próxima vez te entiendo mejor.
+      <div class="ncMeetBtns">
+        <button class="pr" data-meet="go">🎙 Cuéntame</button>
+        <button data-meet="later">Luego</button>
+        <button data-meet="no">No es alguien importante</button>
+      </div>
+    </div>`;
+}
+
 function buildInputBarHtml() {
   const heightStyle = uiState.inputHeightPx ? `style=\"height:${uiState.inputHeightPx}px\"` : "";
-  return `${buildTalkStarterHtml()}${buildSolveBarHtml()}
+  return `${buildMeetOfferHtml()}${buildTalkStarterHtml()}${buildSolveBarHtml()}
     <select class="ncModeSelect" id="ncModeSelect" ${uiState.loading ? "disabled" : ""}>
       ${MODE_OPTIONS.map((m) => `<option value="${m.value}" ${uiState.currentMode === m.value ? "selected" : ""}>${m.label}</option>`).join("")}
     </select>
@@ -1567,6 +1616,9 @@ function renderPersonRow(p, _i, _arr, logList = loadLog(), ctx = {}) {
         ${renderMergePanel(p, allPeople, new Map(allPeople.map((x) => [x.id, entriesFor(`person:${x.id}`, logList).length])))}
       </div>`;
   }
+  if (ctx.listCtx) {
+    return renderPersonListRow(p, { ...ctx.listCtx, metaHtml: renderPersonMeta(p, { byId: ctx.byId || new Map(), debts: ctx.debts || null }) });
+  }
   const logKey = personLogKey(p.id);
   const logOpen = logUiState.openKey === logKey;
   return `
@@ -1587,17 +1639,42 @@ function renderPersonRow(p, _i, _arr, logList = loadLog(), ctx = {}) {
 
 function renderPeopleListHtml(people, logList) {
   const { list, debts } = filterAndSortPeople(people, logList);
-  const ctx = { people, byId: new Map(people.map((p) => [p.id, p])), debts };
+  const ctx = { people, byId: new Map(people.map((p) => [p.id, p])), debts, listCtx: listContext(people, logList) };
   if (!list.length) return `<div class="ncNowEmpty">Nadie coincide con la búsqueda o el filtro.</div>`;
-  // Si se está editando a alguien que el filtro esconde, igual se muestra
-  const editing = nowState.personEditId && !list.some((p) => p.id === nowState.personEditId)
-    ? people.filter((p) => p.id === nowState.personEditId) : [];
-  return [...editing, ...list].map((p) => renderPersonRow(p, 0, null, logList, ctx)).join("");
+  // Por cercanía: con encabezados (Núcleo, Frecuente, Lejana)
+  const grouped = peopleUiState.sort === "closeness" && list.length > 3;
+  let lastGroup = null;
+  return list.map((p) => {
+    let head = "";
+    if (grouped && closenessOf(p) !== lastGroup) { lastGroup = closenessOf(p); head = groupHeader(lastGroup); }
+    return head + renderPersonRow(p, 0, null, logList, ctx);
+  }).join("");
+}
+
+/** Ficha de una persona (o su entrevista, o su formulario de edición). */
+function renderPersonProfileView(p, people, logList) {
+  if (ppState.interview?.personId === p.id) return renderInterview(p);
+  if (nowState.personEditId === p.id) {
+    return `<div class="ncPpTopBar"><button class="ncGhostBtn" data-now="person-cancel">‹ ${esc(p.name)}</button></div>${renderPersonRow(p, 0, null, logList, { people })}`;
+  }
+  const byId = new Map(people.map((x) => [x.id, x]));
+  let debt = null;
+  try { debt = personDebtSummary(p); } catch (_) { debt = null; }
+  const key = personLogKey(p.id);
+  return renderPersonProfile(p, {
+    logList,
+    metaHtml: renderPersonMeta(p, { byId, debts: null }),
+    debt,
+    timelineHtml: renderEntityTimeline(key, { list: logList, memories: logUiState.suggestKey === key ? allLogSources() : [] }),
+  });
 }
 
 function renderPeopleSection() {
   const people = loadPeople().filter((p) => !p.deleted);
   const logList = loadLog();
+  const open = ppState.profileId ? people.find((p) => p.id === ppState.profileId) : null;
+  if (ppState.profileId && !open) { ppState.profileId = null; ppState.interview = null; ppState.contact = null; }
+  if (open) return `<section class="ncNowSection">${renderPersonProfileView(open, people, logList)}</section>`;
   const composer = nowState.personAddOpen ? `
     <div class="ncNowComposer" data-person-card="new">
       <input class="ncSettingsInput" data-person-field="name" maxlength="60" placeholder="Nombre (tal como le dices)" />
@@ -1617,8 +1694,9 @@ function renderPeopleSection() {
         <h3>👥 Personas${people.length ? ` <span class="ncNowCount">${people.length}</span>` : ""}</h3>
         <button class="ncGhostBtn" data-now="person-add-toggle">+ Persona</button>
       </div>
-      <div class="ncNowHint">Carl usa estos nombres tal cual en cada respuesta. Si alguien no está aquí, para Carl es otra persona y te pregunta quién es. Con 📜 ves la línea de tiempo de cada persona: lo que ha pasado y lo que hay que vigilar.</div>
+      <div class="ncNowHint">Carl usa estos nombres tal cual en cada respuesta. Toca a alguien para ver su ficha: cuándo hablaron por última vez, lo que le gusta, su línea de tiempo y 🎙 una charla corta para que Carl lo conozca mejor.</div>
       ${composer}
+      ${renderAttentionCard({ people, logList })}
       ${renderPeopleToolbar({ circlesPresent, total: people.length })}
       ${people.length ? `<div class="ncPeopleList">${renderPeopleListHtml(people, logList)}</div>` : `<div class="ncNowEmpty">Todavía nadie. Añade a las personas importantes o cuéntale a Carl quién es quién.</div>`}
     </section>`;
@@ -1735,7 +1813,7 @@ export function renderNowTab() {
     <div class="ncNowWrap">
       ${header}
       ${renderPeopleSection()}
-      ${renderOtherTimelinesSection({ memories: logOpenSources() })}
+      ${ppState.profileId ? "" : renderOtherTimelinesSection({ memories: logOpenSources() })}
     </div>`;
   }
   if (sub === "radar") {
@@ -1763,6 +1841,7 @@ export function renderNowTab() {
         <span>👀 <b>${radar.due} pendiente${radar.due === 1 ? "" : "s"}</b> por revisar</span><span class="ncNowRadarGo">Ver Radar →</span>
       </button>` : ""}
       ${renderUpcomingDatesCard(loadPeople(), todayLocalStr())}
+      ${renderAttentionCard({ logList, compact: true })}
       ${pendingHtml}
 
       <section class="ncNowSection">
@@ -1814,6 +1893,16 @@ function wireNowTabEvents(root) {
     if (handleMergeSelect(e.target)) return;
     handleLogChange(e.target);
   });
+  // 🎙 Entrevista: Enter envía (Shift+Enter, salto de línea)
+  wrap.querySelector("#ncPpInput")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendInterviewInput(wrap, { rerender: ppRerender }); }
+  });
+  // La fila de una persona se abre también con Enter
+  wrap.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || !e.target.matches?.(".ncPpRow")) return;
+    e.preventDefault();
+    e.target.click();
+  });
   // Personas: buscar re-pinta solo la lista
   let pplTimer = null;
   wrap.querySelector("#ncPplSearch")?.addEventListener("input", (e) => {
@@ -1856,11 +1945,18 @@ function wireNowTabEvents(root) {
         // Tocar el nombre en Radar o Cronología lleva a su línea en Personas
         logUiState.gotoPeople = false;
         nowState.subTab = "people";
+        if (String(logUiState.openKey || "").startsWith("person:")) { ppState.profileId = logUiState.openKey.slice(7); ppState.interview = null; fullRerender(); window.scrollTo?.({ top: 0 }); return; }
         fullRerender();
         scrollToLine(logUiState.openKey);
         return;
       }
       if (changed) fullRerender();
+      return;
+    }
+    const ppBtn = e.target.closest("[data-pp]");
+    if (ppBtn) {
+      e.preventDefault();
+      handleProfileClick(ppBtn, { rerender: ppRerender, root, onGotoPeople: () => { nowState.subTab = "people"; nowState.personEditId = null; } });
       return;
     }
     const pplBtn = e.target.closest("[data-ppl]");
@@ -2042,6 +2138,7 @@ function wireNowTabEvents(root) {
         if (!confirm(n ? `Tiene ${n} entrada${n === 1 ? "" : "s"} en su línea de tiempo. ¿Quitarla del directorio?` : "¿Quitar a esta persona del directorio?")) return;
         deletePerson(id);
         nowState.personEditId = null;
+        if (ppState.profileId === id) ppState.profileId = null;
         break;
       }
       case "person-merge": {
@@ -2051,6 +2148,7 @@ function wireNowTabEvents(root) {
         if (!res) return;
         nowState.personEditId = null;
         logUiState.openKey = `person:${into}`;
+        if (ppState.profileId) ppState.profileId = into;
         break;
       }
       case "correction-delete":
@@ -2299,10 +2397,12 @@ async function doSend(root, inputEl, textOverride = null) {
   if (!text) return;
   if (inputEl && !textOverride) inputEl.value = "";
   uiState.talkStarter = null;
+  uiState.meetOffer = null;
   uiState.loading = true;
   uiState.loadingStatusText = "";
   uiState.error = null;
   rerender();
+  const peopleBefore = loadPeople();
   try {
     const result = await sendMessage(text, {
       mode: uiState.currentMode,
@@ -2331,6 +2431,7 @@ async function doSend(root, inputEl, textOverride = null) {
       // ── NeuroProbe: mostrar pregunta si el observe() generó una ──
       result.userInput = result.userInput || text;
       if (NEUROPROBE_ENABLED) getProbeUI().update(result);
+      uiState.meetOffer = computeMeetOffer(text, peopleBefore);
     }
   } catch (err) {
     console.error("[NeuroChat]", err);
@@ -2354,6 +2455,21 @@ function wireInputBarEvents(root) {
     bar.querySelectorAll("[data-solve-intensity]").forEach((b) => bindOnce(b, () => { setIntensity(b.getAttribute("data-solve-intensity")); rerenderInputBar(root); }));
     bar.querySelectorAll("[data-solve-stop]").forEach((b) => bindOnce(b, () => { stopSolve(); rerenderInputBar(root); rerenderMessages(root); }));
     bar.querySelectorAll("[data-talk-close]").forEach((b) => bindOnce(b, () => { uiState.talkStarter = null; rerenderInputBar(root); }));
+    bar.querySelectorAll("[data-meet]").forEach((b) => bindOnce(b, () => {
+      const o = uiState.meetOffer;
+      uiState.meetOffer = null;
+      if (!o) return;
+      const act = b.getAttribute("data-meet");
+      if (act === "no") dismissMeet(o.name);
+      if (act !== "go") { rerenderInputBar(root); return; }
+      const p = (o.personId && loadPeople().find((x) => x.id === o.personId && !x.deleted)) || upsertPerson({ name: o.name, source: "user" });
+      if (!p) { rerenderInputBar(root); return; }
+      uiState.activeTab = "now";
+      nowState.subTab = "people";
+      nowState.personEditId = null;
+      startInterview(p.id, { rerender: ppRerender });
+      ppRerender();
+    }));
     bar.querySelectorAll("[data-talk-chip]").forEach((b) => bindOnce(b, () => {
       const t = uiState.talkStarter;
       const chip = t && talkStarters(t.name, t.hasOpen).find((c) => c.id === b.getAttribute("data-talk-chip"));
@@ -2457,8 +2573,28 @@ function openLineInNow(entityKey, editLogId = null) {
   logUiState.editingId = editLogId || null;
   logUiState.composerKey = null;
   logUiState.suggestKey = null;
+  if (String(entityKey).startsWith("person:")) {
+    ppState.profileId = entityKey.slice(7);
+    ppState.interview = null;
+    fullRerender();
+    window.scrollTo?.({ top: 0 });
+    return;
+  }
   fullRerender();
   scrollToLine(entityKey);
+}
+
+/** Re-pinta la pestaña Ahora (ficha / entrevista) y deja la charla al final, lista para escribir. */
+function ppRerender() {
+  if (uiState.activeTab !== "now") return;
+  fullRerender();
+  const iv = document.querySelector("[data-pp-interview]");
+  if (iv) {
+    const last = iv.querySelector(".ncPpChat")?.lastElementChild;
+    last?.scrollIntoView?.({ block: "nearest" });
+    const input = iv.querySelector("#ncPpInput");
+    if (input && !input.disabled && ppState.interview && !ppState.interview.loading) input.focus({ preventScroll: true });
+  }
 }
 
 /** Lleva la vista hasta la persona o cosa con esa línea. */
@@ -4004,6 +4140,7 @@ function ncCss() {
   .ncLinkBtn { background: none; border: none; color: #a78bfa; padding: 0; font: inherit; text-decoration: underline; cursor: pointer; }
 ${ENTITY_LOG_CSS}
 ${PEOPLE_UI_CSS}
+${PERSON_PROFILE_CSS}
   .ncNowPills { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 3px; border-radius: 14px; background: rgba(11,15,25,.92); border: 1px solid rgba(255,255,255,.08); backdrop-filter: blur(6px); }
   .ncNowPill { position: relative; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 2px 5px; border: none; border-radius: 11px; background: none; color: #cbd5e1; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; min-width: 0; white-space: nowrap; }
   .ncNowPill:hover { background: rgba(255,255,255,.05); }
