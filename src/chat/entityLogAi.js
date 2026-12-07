@@ -154,7 +154,7 @@ export function parseExtractionReply(rawText, validSourceIds = []) {
   return out;
 }
 
-async function callEngine(engine, prompt, fetchFn, signal) {
+export async function callEngine(engine, prompt, fetchFn, signal) {
   const doFetch = fetchFn || ((...a) => fetch(...a));
   if (engine.kind === "claude") {
     const params = claudeCallParams(engine.model, { maxTokens: 2000, effort: "low" });

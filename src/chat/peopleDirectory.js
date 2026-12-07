@@ -412,7 +412,18 @@ function directoryLine(p, byId) {
   const circle = p.circle && p.circle !== "otro" && PEOPLE_CIRCLES[p.circle] ? ` [${PEOPLE_CIRCLES[p.circle].label.toLowerCase()}]` : "";
   const links = (p.links || []).map((l) => ({ ...l, other: byId.get(l.personId) })).filter((l) => l.other);
   const linkTxt = links.length ? ` [${links.map((l) => `${l.label || "vínculo"} de: ${l.other.name}`).join("; ")}]` : "";
-  return `- ${p.name}${p.aliases?.length ? ` (también le dice: ${p.aliases.join(", ")})` : ""}${p.relation ? ` — ${p.relation}` : ""}${circle}${linkTxt}${p.note ? `. ${p.note}` : ""}`;
+  const likes = (p.likes || []).length ? ` (le gusta: ${p.likes.slice(0, 4).join(", ")})` : "";
+  return `- ${p.name}${p.aliases?.length ? ` (también le dice: ${p.aliases.join(", ")})` : ""}${p.relation ? ` — ${p.relation}` : ""}${circle}${linkTxt}${p.note ? `. ${p.note}` : ""}${likes}`;
+}
+
+/** Lo que el usuario le contó a Carl de alguien (🎙 entrevista), en una línea (o ""). */
+export function knownAboutLine(p, { maxFacts = 6 } = {}) {
+  if (!p) return "";
+  const bits = [];
+  const facts = (p.facts || []).slice(-maxFacts).map((f) => f.text).filter(Boolean);
+  if (facts.length) bits.push(facts.join("; "));
+  if ((p.likes || []).length) bits.push(`le gusta: ${p.likes.slice(0, 6).join(", ")}`);
+  return bits.length ? `- Lo que sabes de ${p.name}: ${bits.join(". ")}.` : "";
 }
 
 /**
@@ -445,6 +456,7 @@ export function buildPeopleBlock(userInput = "", opts = {}) {
   out += upcomingDatesBlock(people, opts.today || todayLocalStr());
   const notes = [];
   if (m.known.length) notes.push(`- Nombra a: ${m.known.map((p) => `${p.name}${p.relation ? ` (${p.relation})` : ""}`).join("; ")}.`);
+  for (const p of m.known.slice(0, 4)) { const k = knownAboutLine(p); if (k) notes.push(k); }
   for (const l of m.lookalikes) notes.push(`- "${l.said}" NO es ${l.person.name}: son nombres distintos aunque se parezcan. Llámala/llámalo "${l.said}".`);
   const plainUnknown = m.unknown.filter((u) => !m.lookalikes.some((l) => l.said === u));
   if (plainUnknown.length) notes.push(`- Nombres que no están en el directorio: ${plainUnknown.map((u) => `"${u}"`).join(", ")}. Si es una persona y no sabes quién es, pregúntale de forma natural (y cuando te lo diga, guárdala con upsertPerson).`);
@@ -471,6 +483,7 @@ export function buildPeopleBlockParts(userInput = "", opts = {}) {
     : "";
   const notes = [];
   if (m.known.length) notes.push(`- Nombra a: ${m.known.map((p) => `${p.name}${p.relation ? ` (${p.relation})` : ""}`).join("; ")}.`);
+  for (const p of m.known.slice(0, 4)) { const k = knownAboutLine(p); if (k) notes.push(k); }
   const byRole = findUniqueRoleMentions(userInput, people).filter((p) => !m.known.includes(p));
   if (byRole.length) notes.push(`- Por su rol se refiere a: ${byRole.map((p) => `${p.name} (${p.relation})`).join("; ")}.`);
   for (const l of m.lookalikes) notes.push(`- "${l.said}" NO es ${l.person.name}: son nombres distintos aunque se parezcan. Llámala/llámalo "${l.said}".`);
