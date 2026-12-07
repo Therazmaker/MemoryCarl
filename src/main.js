@@ -473,9 +473,25 @@ const KEYS = {
 // 2) Paste the VAPID public key below
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker
-    .register("./firebase-messaging-sw.js?v=1004")
+    .register("./firebase-messaging-sw.js?v=1005")
     .then(reg => {
       console.log("SW registered:", reg.scope);
+
+      // Modo offline: que el SW guarde toda la app (también pantallas aún no abiertas).
+      // Como mucho cada 12 h y solo con internet; con datos sin cambios son respuestas 304.
+      try {
+        const PRE_KEY = "mc_offline_precache_at";
+        const last = Number(localStorage.getItem(PRE_KEY) || 0);
+        if (navigator.onLine !== false && Date.now() - last > 12 * 3600 * 1000) {
+          setTimeout(() => {
+            navigator.serviceWorker.ready.then(r => {
+              if (!r.active) return;
+              r.active.postMessage({ type: "MC_PRECACHE" });
+              localStorage.setItem(PRE_KEY, String(Date.now()));
+            }).catch(() => {});
+          }, 15000);
+        }
+      } catch (_e) {}
 
       // Si hay una versión nueva esperando, la activa rápido
       if (reg.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });

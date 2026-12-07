@@ -87,6 +87,8 @@ textarea,
         '<div style="font-size:11px;opacity:.45;max-width:340px;word-break:break-word">' + String(msg || "").replace(/[<>&]/g, "") + '</div>';
       document.body.appendChild(d);
       document.getElementById("mcBootFixBtn").onclick = function () {
+        // Sin internet no se puede bajar nada: borrar la caché dejaría la app sin poder abrir
+        if (navigator.onLine === false) { alert("Estás sin conexión. Conéctate a internet y vuelve a tocar el botón."); return; }
         this.disabled = true;
         this.textContent = "Actualizando…";
         var urls = [];
@@ -109,7 +111,7 @@ textarea,
     setTimeout(function () { show(lastErr || "No arrancó a tiempo."); }, 30000);
   })();
   </script>
-  <script type="module" src="./src/main.js?v=2101"></script>
+  <script type="module" src="./src/main.js?v=2102"></script>
 
 <script>
 // === Auto-grow textareas for CalcQuest ===
