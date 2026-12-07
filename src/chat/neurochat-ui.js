@@ -79,6 +79,7 @@ import { peopleUiState, filterAndSortPeople, renderPersonMeta, renderPeopleToolb
 import { ppState, renderPersonListRow, listContext, groupHeader, renderAttentionCard, renderPersonProfile, renderInterview, handleProfileClick, sendInterviewInput, startInterview, PERSON_PROFILE_CSS } from "./personProfile-ui.js";
 import { renderStory, handleStoryClick, sendStoryInput, PERSON_STORY_CSS } from "./personStory-ui.js";
 import { solveBrief } from "./personThemes.js";
+import { renderUsageLine, renderUsageSettings, TOKEN_USAGE_CSS } from "./tokenUsage-ui.js";
 import { personDebtSummary } from "./personDebts.js";
 import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, handleLogChange, handleWithSelect, handleAiCheck, talkStarters, showLogToast, logUiState, personLogKey, ENTITY_LOG_CSS, openQuickLogModal, renderRadarView, renderGlobalTimelineView, renderGlobalTimelineList, radarCounts } from "./entityLog-ui.js";
 import { dayDocsAsMemories } from "./carlTools.js";
@@ -390,6 +391,7 @@ function renderMessage(msg, isLastAssistant = false) {
         ${isUser && msg.content ? `<button class="ncLinkBtn ncMsgToLine" data-quick-log-msg="${esc(msg.messageId || "")}" data-ts="${esc(msg.ts || "")}" title="Sumar este mensaje a la línea de tiempo de alguien">📜 A línea</button> · ` : ""}${time}${msg.coverage != null ? ` · cobertura ${Math.round(msg.coverage * 100)}%` : ""}
         ${msg.generated > 0 ? ` <span style="color: #4ade80; font-weight: bold;">· 🧠 +${msg.generated} neurona${msg.generated > 1 ? "s" : ""} nueva${msg.generated > 1 ? "s" : ""}</span>` : ""}
       </div>
+      ${!isUser ? renderUsageLine(msg) : ""}
       ${responseFeedback}
     </div>`;
 }
@@ -860,6 +862,8 @@ function renderSettingsModal() {
         </div>
 
         ${uiState.settingsMsg ? `<div class="ncSettingsMsg ncSettingsMsgType--${uiState.settingsMsg.type}">${esc(uiState.settingsMsg.text)}</div>` : ""}
+
+        ${renderUsageSettings()}
 
         <form id="ncSettingsForm" autocomplete="off">
 
@@ -4172,6 +4176,7 @@ ${ENTITY_LOG_CSS}
 ${PEOPLE_UI_CSS}
 ${PERSON_PROFILE_CSS}
 ${PERSON_STORY_CSS}
+${TOKEN_USAGE_CSS}
   .ncNowPills { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 3px; border-radius: 14px; background: rgba(11,15,25,.92); border: 1px solid rgba(255,255,255,.08); backdrop-filter: blur(6px); }
   .ncNowPill { position: relative; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 2px 5px; border: none; border-radius: 11px; background: none; color: #cbd5e1; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; min-width: 0; white-space: nowrap; }
   .ncNowPill:hover { background: rgba(255,255,255,.05); }

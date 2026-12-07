@@ -10,6 +10,7 @@ import { getClaudeSettings, isClaudeConfigured } from "../services/claudeClient.
 import { claudeCallParams, claudeReplyText } from "../services/claudeModels.js";
 import { getGeminiPremiumSettings, isGeminiPremiumConfigured } from "../services/geminiPremiumClient.js";
 import { getOllamaSettings, isOllamaConfigured } from "../services/ollamaClient.js";
+import { recordUsage } from "../services/tokenUsage.js";
 // Después de los servicios: así el ciclo entityLog ↔ sincronización ya está resuelto al cargar
 import { LOG_KINDS, normalizeKind, normalizeDirection } from "./entityLog.js";
 
@@ -154,7 +155,7 @@ export function parseExtractionReply(rawText, validSourceIds = []) {
   return out;
 }
 
-export async function callEngine(engine, prompt, fetchFn, signal) {
+export async function callEngine(engine, prompt, fetchFn, signal, { kind = "otro" } = {}) {
   const doFetch = fetchFn || ((...a) => fetch(...a));
   if (engine.kind === "claude") {
     const params = claudeCallParams(engine.model, { maxTokens: 2000, effort: "low" });
@@ -170,7 +171,9 @@ export async function callEngine(engine, prompt, fetchFn, signal) {
       signal,
     });
     if (!res.ok) throw new Error(await httpError(res, "Claude"));
-    return claudeReplyText(await res.json());
+    const data = await res.json();
+    recordUsage({ kind, model: data?.model || engine.model, usage: data?.usage });
+    return claudeReplyText(data);
   }
   if (engine.kind === "gemini") {
     const url = `${GEMINI_API_BASE}/${encodeURIComponent(engine.model)}:generateContent?key=${encodeURIComponent(engine.apiKey)}`;
@@ -182,6 +185,7 @@ export async function callEngine(engine, prompt, fetchFn, signal) {
     });
     if (!res.ok) throw new Error(await httpError(res, "Gemini"));
     const json = await res.json();
+    recordUsage({ kind, model: engine.model, usage: json?.usageMetadata });
     return (json?.candidates?.[0]?.content?.parts || []).map((p) => p?.text || "").join("");
   }
   const res = await doFetch(`${engine.baseUrl || OLLAMA_CLOUD_BASE}/api/chat`, {
@@ -192,6 +196,7 @@ export async function callEngine(engine, prompt, fetchFn, signal) {
   });
   if (!res.ok) throw new Error(await httpError(res, "Ollama"));
   const data = await res.json();
+  recordUsage({ kind, model: engine.model, usage: data });
   return data?.message?.content || data?.response || "";
 }
 
@@ -223,7 +228,7 @@ export async function suggestTimelineWithAi({ entityName, entityType = "person",
   const timer = controller ? setTimeout(() => controller.abort(), ms) : null;
   let raw;
   try {
-    raw = await callEngine(eng, prompt, fetchFn, controller?.signal);
+    raw = await callEngine(eng, prompt, fetchFn, controller?.signal, { kind: "hitos" });
   } catch (err) {
     if (err?.name === "AbortError") throw new Error("La IA tardó demasiado. Prueba otra vez.");
     if (err instanceof TypeError) throw new Error("No hay conexión con la IA. Revisa tu internet.");

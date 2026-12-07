@@ -189,7 +189,7 @@ export async function askStory({ person, turns = [], paste = "", items = [], the
   const timer = controller ? setTimeout(() => controller.abort(), ms) : null;
   let raw;
   try {
-    raw = await callEngine(eng, prompt, fetchFn, controller?.signal);
+    raw = await callEngine(eng, prompt, fetchFn, controller?.signal, { kind: "story" });
   } catch (err) {
     if (err?.name === "AbortError") throw new Error("Carl tardó demasiado en responder. Prueba otra vez.");
     if (err instanceof TypeError) throw new Error("No hay conexión con la IA. Revisa tu internet.");

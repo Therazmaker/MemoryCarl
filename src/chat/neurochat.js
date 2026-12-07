@@ -2,6 +2,7 @@
  * neurochat.js — Lógica de estado y sesión del módulo NeuroChat
  */
 
+import { startUsageTurn, endUsageTurn } from "../services/tokenUsage.js";
 import { processNeuroInput } from "../neuro/neurocore.js";
 import { markChanged, chatKey, markAppStateChanged } from "../services/syncOutbox.js";
 import { getAllNeurons, saveNeuron, deleteNeuron } from "../neuro/neuronStore.js";
@@ -345,7 +346,11 @@ export async function sendMessage(userInput, options = {}) {
   }
 
   // ---- Modo Local (fallback o cuando el backend no está configurado) ----
-  const result = await processNeuroInput(trimmed, {
+  // 🔢 Junta los tokens de todas las llamadas de este mensaje (recepcionista, Carl, búsquedas)
+  const usageTurn = startUsageTurn();
+  let result;
+  try {
+    result = await processNeuroInput(trimmed, {
     history: getHistory().slice(-16), // Aumentado a 16 turnos para mejor contexto
     mode,
     interpretationMode,
@@ -353,7 +358,10 @@ export async function sendMessage(userInput, options = {}) {
     messageId,
     conversationSession, // Pasamos el estado de conversación
     onRetryProgress: options.onRetryProgress,
-  });
+    });
+  } finally {
+    usageTurn.summary = endUsageTurn(usageTurn);
+  }
 
   // Actualizar estado de sesión según la intención devuelta por el asistente
   if (result.intent) {
@@ -398,6 +406,8 @@ export async function sendMessage(userInput, options = {}) {
     ...(result.solve ? { solve: result.solve } : {}),
     // Personas y correcciones que Carl anotó en este turno
     ...((result.memorySaved?.length || mentionSaves.length) ? { memorySaved: mergeMentionSaves(mentionSaves, result.memorySaved || []) } : {}),
+    // 🔢 Tokens y costo de este mensaje (números de la API)
+    ...(usageTurn.summary ? { usage: usageTurn.summary } : {}),
   });
 
   // 🧭 El paso del modo ABC en el que quedó la conversación
@@ -443,6 +453,7 @@ export async function forcePremiumGenerationForMessage(messageId, options = {}) 
   if (!userMessage) throw new Error("No se encontró el mensaje del usuario para forzar premium");
 
   manualOverrideState.set(messageId, "running");
+  const usageTurn = startUsageTurn();
   try {
     const result = await processNeuroInput(userMessage.content, {
       history: getHistory().slice(-10),
@@ -453,6 +464,7 @@ export async function forcePremiumGenerationForMessage(messageId, options = {}) 
       manualPremiumOverride: true,
       forceGeneration: true,
     });
+    const usage = endUsageTurn(usageTurn);
 
     appendMessage("assistant", result.reply, {
       messageId,
@@ -466,11 +478,13 @@ export async function forcePremiumGenerationForMessage(messageId, options = {}) 
       coverage: result.missingAnalysis?.coverage,
       activated: result.activated.length,
       generated: result.generated.length,
+      ...(usage ? { usage } : {}),
     });
 
     manualOverrideState.set(messageId, "done");
     return result;
   } catch (err) {
+    endUsageTurn(usageTurn);
     manualOverrideState.delete(messageId);
     throw err;
   }
