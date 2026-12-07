@@ -18,6 +18,7 @@ import { loadPeople, savePeople as savePeopleList, findPerson, upsertPerson, nor
 import { personDebtLine } from "./personDebts.js";
 import { applyMentionAction, MENTION_ACTION_PROMPT } from "./personMentions.js";
 import { loadMentions, saveMentions, reconcileMergedPeopleInMentions } from "./mentionStore.js";
+import { ensurePersonTheme, themeById, themesPromptLine, mergeThemeLists, themesOf } from "./personThemes.js";
 
 export const ENTITY_LOG_KEY = "memorycarl_entity_log_v1";
 
@@ -194,6 +195,17 @@ export function addLogEntry(input = {}, opts = {}) {
     .filter(Boolean)
     .map((p) => entityKeyOf("person", p.id));
   const withKeys = cleanWithKeys([...(input.withKeys || []), ...fromNames], ent.entityKey);
+  // 🔁 Tema que se repite (solo personas): por id o por nombre (se crea si no existe)
+  let themeId = "";
+  if (ent.entityType === "person") {
+    const pid = ent.entityKey.slice(7);
+    if (input.themeId) {
+      const owner = (withPeople || loadPeople()).find((x) => x.id === pid);
+      if (themeById(owner, String(input.themeId))) themeId = String(input.themeId);
+    } else if (clip(input.theme, 48).length >= 2) {
+      themeId = ensurePersonTheme(pid, { label: input.theme, icon: input.themeIcon || "" })?.theme?.id || "";
+    }
+  }
   const entry = {
     id: newId(),
     ...ent,
@@ -207,6 +219,7 @@ export function addLogEntry(input = {}, opts = {}) {
     ...(LOG_KINDS[kind].open && isDate(input.reviewAt) ? { reviewAt: input.reviewAt } : {}),
     ...(DIRECTION_KINDS.has(kind) && normalizeDirection(input.direction) ? { direction: normalizeDirection(input.direction) } : {}),
     ...(withKeys.length ? { withKeys } : {}),
+    ...(themeId ? { themeId } : {}),
     source: input.source || "user",
     ...(input.sourceMemoryId ? { sourceMemoryId: String(input.sourceMemoryId) } : {}),
     createdAt: new Date().toISOString(),
@@ -272,6 +285,9 @@ export function updateLogEntry(id, patch = {}) {
   if ("withKeys" in patch) {
     const w = cleanWithKeys(patch.withKeys, e.entityKey);
     if (w.length) e.withKeys = w; else delete e.withKeys;
+  }
+  if ("themeId" in patch) {
+    if (patch.themeId && e.entityType === "person") e.themeId = String(patch.themeId); else delete e.themeId;
   }
   e.source = "user";
   saveLog(list);
@@ -437,7 +453,8 @@ function entryLine(e, today, ctx = {}) {
   // Si la entrada es de otra línea, se dice de quién es; si hubo más gente, con quién
   const others = [...(e.entityKey !== ctx.viewKey ? [nameOf(e.entityKey, e.entityName)] : []), ...(e.withKeys || []).filter((k) => k !== ctx.viewKey).map((k) => nameOf(k))].filter(Boolean);
   const withTxt = others.length ? ` [con: ${others.join(", ")}]` : "";
-  let line = `- ${meta.icon} ${when} · ${meta.label}${dir ? ` [${dir}]` : ""}${withTxt}: ${e.what}`;
+  const theme = e.themeId && ctx.themeLabel ? ctx.themeLabel(e) : "";
+  let line = `- ${meta.icon} ${when} · ${meta.label}${dir ? ` [${dir}]` : ""}${theme ? ` [tema: ${theme}]` : ""}${withTxt}: ${e.what}`;
   if (e.meaning) line += ` — Lo que pensaron (interpretación, NO hecho): ${e.meaning}`;
   const rs = reviewStatus(e, today);
   if (isOpenEntry(e)) line += ` [ABIERTO · id ${e.id}${rs ? ` · ${rs.state === "soon" ? `para revisar el ${e.reviewAt}` : rs.label}` : ""}]`;
@@ -471,6 +488,7 @@ export function buildEntityLogBlock(userInput = "", opts = {}) {
   const debtOpts = opts.debts || opts.loans ? { debts: opts.debts, loans: opts.loans } : {};
   const debtFor = (person) => { try { return person ? personDebtLine(person, debtOpts) : ""; } catch (_) { return ""; } };
   const personByKey = (k) => people.find((p) => !p.deleted && entityKeyOf("person", p.id) === k) || null;
+  const themeLabel = (e) => { const t = themeById(personByKey(e.entityKey), e.themeId); return t ? t.label : ""; };
   const nameOf = (k, fallback = "") => personByKey(k)?.name || fallback || (k.startsWith("person:") ? "" : list.find((e) => e.entityKey === k)?.entityName || "");
   const keys = !list.length ? [] : findLoggedMentions(userInput, {
     people,
@@ -502,7 +520,9 @@ export function buildEntityLogBlock(userInput = "", opts = {}) {
     const hidden = entries.length - shown.length;
     const calib = buildCalibrationSummaryLine(calibrationStats(list, { entityKey: k }));
     const debt = debtFor(person);
-    return `### ${icon} ${name}${hidden > 0 ? ` (${entries.length} entradas; se muestran ${shown.length})` : ""}\n${debt ? `${debt}\n` : ""}${calib ? `${calib}\n` : ""}${shown.map((e) => entryLine(e, today, { viewKey: k, nameOf })).join("\n")}`;
+    let themes = "";
+    try { themes = person ? themesPromptLine(person, list, today) : ""; } catch (_) { themes = ""; }
+    return `### ${icon} ${name}${hidden > 0 ? ` (${entries.length} entradas; se muestran ${shown.length})` : ""}\n${debt ? `${debt}\n` : ""}${themes ? `${themes}\n` : ""}${calib ? `${calib}\n` : ""}${shown.map((e) => entryLine(e, today, { viewKey: k, nameOf, themeLabel })).join("\n")}`;
   });
   for (const x of debtOnly) sections.push(`### 👤 ${x.person.name}\n${x.line}`);
   if (Array.isArray(opts.usedKeys)) opts.usedKeys.push(...keys);
@@ -639,7 +659,7 @@ ${lines.join("\n")}`;
 
 /** Instrucciones de las acciones (van en el JSON de acciones, junto a upsertPerson). */
 export const ENTITY_LOG_ACTIONS_PROMPT = `
-- { "type": "logEvent", "entity": { "type": "person|proyecto|empresa|lugar|cosa", "name": "Nombre exacto" }, "event": { "date": "YYYY-MM-DD o null si no lo dijo", "what": "qué pasó, en una frase (el hecho)", "meaning": "lo que el USUARIO piensa o teme de eso, con sus palabras (opcional; no pongas tu propio juicio)", "kind": "hecho|favor|conflicto|promesa|vigilar", "direction": "to_me|from_me|mutual (opcional, solo favor o promesa: to_me = esa persona se lo hizo o prometió al usuario; from_me = el usuario a ella)", "reviewAt": "YYYY-MM-DD (opcional, solo promesa o vigilar: cuándo conviene revisar si se cumplió; puede ser futura, ej. la fecha que prometieron)", "with": ["Nombre exacto de otra persona del directorio que también estuvo (opcional, máx 4)"] } } — cuando el usuario cuente algo que hizo o le pasó con una persona (o con un proyecto, empresa o lugar) que valga la pena recordar después: un favor, un conflicto, una promesa, algo a tener en cuenta. Usa "vigilar" cuando hablen de que eso podría tener consecuencias ("podría usarlo en mi contra"). No anotes charla trivial ni lo que ya está en su línea de tiempo. Dentro de "what" y "meaning" escribe los nombres exactamente como están en el directorio.
+- { "type": "logEvent", "entity": { "type": "person|proyecto|empresa|lugar|cosa", "name": "Nombre exacto" }, "event": { "date": "YYYY-MM-DD o null si no lo dijo", "what": "qué pasó, en una frase (el hecho)", "meaning": "lo que el USUARIO piensa o teme de eso, con sus palabras (opcional; no pongas tu propio juicio)", "kind": "hecho|favor|conflicto|promesa|vigilar", "direction": "to_me|from_me|mutual (opcional, solo favor o promesa: to_me = esa persona se lo hizo o prometió al usuario; from_me = el usuario a ella)", "reviewAt": "YYYY-MM-DD (opcional, solo promesa o vigilar: cuándo conviene revisar si se cumplió; puede ser futura, ej. la fecha que prometieron)", "with": ["Nombre exacto de otra persona del directorio que también estuvo (opcional, máx 4)"], "theme": "solo personas, opcional: el tema de fondo en 2-4 palabras (ej. \"Dinero y responsabilidades\"); si ya aparece en \"Temas que se repiten\" de esa persona, usa ese nombre exacto" } } — cuando el usuario cuente algo que hizo o le pasó con una persona (o con un proyecto, empresa o lugar) que valga la pena recordar después: un favor, un conflicto, una promesa, algo a tener en cuenta. Usa "vigilar" cuando hablen de que eso podría tener consecuencias ("podría usarlo en mi contra"). No anotes charla trivial ni lo que ya está en su línea de tiempo. Dentro de "what" y "meaning" escribe los nombres exactamente como están en el directorio.
 - { "type": "closeLogEntry", "id": "log_…", "outcome": "paso|no_paso", "note": "cómo terminó (opcional)" } — cuando algo ABIERTO de la línea de tiempo ya se cumplió o quedó claro que no.${MENTION_ACTION_PROMPT}`;
 
 /**
@@ -829,12 +849,17 @@ export function mergePersonInto(fromId, intoId) {
   // La de origen se borra y queda apuntando a la otra; los vínculos que la nombraban, también
   const fresh = loadPeople();
   const intoFresh = fresh.find((p) => p.id === into.id);
+  let themeRemap = {};
   if (intoFresh) {
     if (likes.length) intoFresh.likes = likes.slice(-12);
     if (facts.length) intoFresh.facts = facts.slice(-30);
     if (intoFresh.cadenceDays == null && from.cadenceDays != null) intoFresh.cadenceDays = from.cadenceDays;
     const sessions = [...(into.interviews || []), ...(from.interviews || [])];
     if (sessions.length) intoFresh.interviews = sessions.slice(-20);
+    // 🔁 Temas: se juntan los parecidos
+    const mt = mergeThemeLists(themesOf(intoFresh), themesOf(from));
+    if (mt.themes.length) intoFresh.themes = mt.themes;
+    themeRemap = mt.remap;
   }
   for (const p of fresh) {
     if (p.id === from.id) { p.deleted = true; p.mergedInto = into.id; continue; }
@@ -852,7 +877,11 @@ export function mergePersonInto(fromId, intoId) {
   const fromKey = entityKeyOf("person", from.id);
   const moved = before.filter((e) => !e.deleted && e.entityKey === fromKey).length;
   const r = reconcileMergedPeopleInLog(before, loadPeople());
-  if (r.changed) saveLog(r.list);
+  let logOut = r.changed ? r.list : null;
+  if (Object.keys(themeRemap).length) {
+    logOut = (logOut || before).map((e) => (e.themeId && themeRemap[e.themeId] ? { ...e, themeId: themeRemap[e.themeId], updatedAt: new Date().toISOString() } : e));
+  }
+  if (logOut) saveLog(logOut);
   // 💭 Sus menciones también pasan a la persona que queda
   try {
     const mr = reconcileMergedPeopleInMentions(loadMentions(), loadPeople());
