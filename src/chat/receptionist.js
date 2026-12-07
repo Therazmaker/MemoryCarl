@@ -17,6 +17,7 @@
 import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
 import { claudeCallParams, claudeReplyText } from "../services/claudeModels.js";
 import { loadPeople } from "./peopleDirectory.js";
+import { recordUsage } from "../services/tokenUsage.js";
 import { listOtherEntities } from "./entityLog.js";
 
 export const RECEPTIONIST_LOG_KEY = "memorycarl_receptionist_log";
@@ -264,6 +265,7 @@ export async function runReceptionist({ userInput, history = [], neurons = [], p
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    recordUsage({ kind: "receptionist", model: data?.model || model, usage: data?.usage });
     const parsed = parseReceptionistReply(claudeReplyText(data), index);
     if (!parsed) throw new Error("Respuesta sin JSON");
     const out = { ...parsed, ms: Date.now() - started, model, index };

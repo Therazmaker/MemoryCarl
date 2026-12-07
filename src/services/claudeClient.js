@@ -23,6 +23,7 @@ import { buildCorrectionsBlock } from "../chat/corrections.js";
 import { buildUserStatusBlock } from "../chat/userStatusBlock.js";
 import { buildIndexPromptBlock, buildReceptionPromptBlock } from "../chat/receptionist.js";
 import { buildSolvePromptBlock, parseSolveFields } from "../chat/solveMode.js";
+import { recordUsage } from "./tokenUsage.js";
 
 const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -444,6 +445,7 @@ export async function requestClaudeChatReply(payload, onRetryProgress = null) {
   let finalText = "";
   for (let round = 0; round <= CARL_TOOL_LIMITS.maxRounds; round++) {
     data = await callOnce(convo);
+    recordUsage({ kind: "chat", model: data?.model || modelToUse, usage: data?.usage });
     const blocks = Array.isArray(data?.content) ? data.content : [];
     const text = blocks.filter((b) => b.type === "text").map((b) => b.text || "").join("\n").trim();
     const uses = blocks.filter((b) => b.type === "tool_use");
@@ -483,6 +485,7 @@ export async function requestClaudeChatReply(payload, onRetryProgress = null) {
       })),
     });
     data = await callOnce(convo, { tool_choice: { type: "none" } });
+    recordUsage({ kind: "chat", model: data?.model || modelToUse, usage: data?.usage });
     finalText = (Array.isArray(data?.content) ? data.content : []).filter((b) => b.type === "text").map((b) => b.text || "").join("\n").trim();
   }
 
@@ -600,6 +603,7 @@ FORMATO DE RESPUESTA (Responde ÚNICAMENTE con un objeto JSON válido, sin bloqu
     }
 
     const data = await res.json();
+    recordUsage({ kind: "otro", model: data?.model || requestBody.model, usage: data?.usage });
     const fullText = data?.content?.[0]?.text;
 
     if (!fullText) {
