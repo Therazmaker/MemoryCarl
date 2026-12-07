@@ -1,0 +1,91 @@
+<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#05070d;font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#e5e7eb;padding:28px;display:flex;flex-direction:column;align-items:center;gap:18px}
+h1{font-size:22px;color:#c4b5fd}
+.row{display:flex;gap:26px;align-items:flex-start}
+.col{display:flex;flex-direction:column;align-items:center;gap:10px}
+.cap{font-size:14px;font-weight:700;color:#a78bfa;max-width:340px;text-align:center}
+.cap small{display:block;font-weight:400;color:#9ca3af;margin-top:4px;font-size:12px}
+.phone{width:340px;height:740px;background:#0b0f19;border-radius:34px;border:2px solid #23283a;padding:16px 14px;overflow:hidden;position:relative;display:flex;flex-direction:column;gap:8px}
+.av{width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;flex:0 0 auto;background:#5b2140;color:#f9a8d4}
+.top{display:flex;align-items:center;gap:9px}
+.nm{font-size:14px;font-weight:700}.rl{font-size:11px;opacity:.65}
+.ghost{font-size:11px;border:1px solid rgba(255,255,255,.15);padding:4px 9px;border-radius:9px;font-weight:600;margin-left:auto}
+.seg{display:flex;gap:6px}.seg span{flex:1;text-align:center;font-size:12px;padding:8px 4px;border-radius:10px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1)}
+.seg .on{background:#7c5cff;border-color:#7c5cff;color:#fff}
+.b{max-width:86%;font-size:12.5px;line-height:1.4;padding:8px 11px;border-radius:14px}
+.c{background:#1a2035;border:1px solid rgba(124,92,255,.3);border-bottom-left-radius:4px;align-self:flex-start}
+.u{background:#7c5cff;color:#fff;align-self:flex-end;border-bottom-right-radius:4px}
+.quick{display:flex;flex-wrap:wrap;gap:5px}.quick span{font-size:11px;padding:5px 9px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.13)}
+.input{margin-top:auto;display:flex;gap:6px;align-items:center}
+.input div{flex:1;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:9px 11px;font-size:12px;opacity:.6}
+.input span{background:#7c5cff;border-radius:11px;padding:8px 10px;font-size:13px}
+.rec{align-self:flex-start;font-size:11px;padding:4px 9px;border-radius:999px;background:rgba(251,191,36,.12);color:#fcd34d;border:1px solid rgba(251,191,36,.35)}
+.box{background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.08);border-radius:13px;padding:10px 11px}
+.box .t{font-size:11.5px;font-weight:700;opacity:.8;margin-bottom:6px;display:flex;justify-content:space-between}
+.paste{font-family:ui-monospace,Menlo,monospace;font-size:10.5px;line-height:1.5;opacity:.75;background:rgba(0,0,0,.25);border:1px dashed rgba(255,255,255,.2);border-radius:10px;padding:8px;height:150px;overflow:hidden}
+.mo{display:flex;gap:8px;padding:7px 0;border-top:1px solid rgba(255,255,255,.06);font-size:12.5px;align-items:flex-start}
+.mo:first-of-type{border-top:none}.mo .k{font-size:10.5px;opacity:.6;margin-top:2px}.mo .x{margin-left:auto;opacity:.45;font-size:12px}
+.mo i{font-style:normal;opacity:.75;font-size:11.5px;display:block;margin-top:2px}
+.pr{display:block;text-align:center;background:#7c5cff;color:#fff;border-radius:11px;padding:10px;font-size:13px;font-weight:700}
+.note{font-size:10.5px;opacity:.55;text-align:center}
+.theme{display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid rgba(255,255,255,.06);font-size:12.5px}
+.theme:first-of-type{border-top:none}.theme b{font-weight:700}
+.cnt{margin-left:auto;font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(251,191,36,.12);color:#fcd34d;white-space:nowrap}
+.cnt.g{background:rgba(255,255,255,.07);color:#cbd5e1}
+.btns{display:grid;grid-template-columns:1fr 1fr;gap:6px}.btns span{font-size:11.5px;text-align:center;padding:9px 4px;border-radius:10px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);font-weight:700}
+.btns .p{background:#7c5cff;border-color:#7c5cff;color:#fff}
+.new{font-size:9px;background:#7c5cff;color:#fff;padding:1px 5px;border-radius:5px;margin-left:5px;vertical-align:middle}
+.solve{border-color:rgba(124,92,255,.45);background:linear-gradient(135deg,rgba(124,92,255,.2),rgba(124,92,255,.05));font-size:12px;line-height:1.4}
+</style></head><body>
+<h1>📝 Contar algo que pasó con alguien</h1>
+<div class="row">
+
+<div class="col"><div class="cap">1 · Contarlo en charla<small>Desde la ficha, “📝 Contar algo”. Carl pregunta poquito: qué pasó, en qué quedó y cómo te sentiste. Si el tema ya salió antes, te lo dice</small></div>
+<div class="phone">
+ <div class="top"><div class="av">FE</div><div><div class="nm">Contar algo con Fergis</div><div class="rl">mi pareja</div></div><span class="ghost">Listo</span></div>
+ <div class="seg"><span class="on">💬 Contarlo</span><span>📋 Pegar el chat</span></div>
+ <div class="b c">¿Qué pasó con Fergis? Cuéntamelo como te salga, aunque sea corto.</div>
+ <div class="b u">me volvió a hablar del tema de la plata y las responsabilidades</div>
+ <div class="rec">🔁 3.ª vez este mes: 💰 Dinero y responsabilidades</div>
+ <div class="b c">Otra vez ese tema. ¿En qué quedó esta vez?</div>
+ <div class="b u">le dije par de cosas sobre esto y aquello y bueh ahí quedó</div>
+ <div class="b c">¿Quedó resuelto o sigue pendiente?</div>
+ <div class="quick"><span>✅ Resuelto</span><span>⏸ Sigue pendiente</span><span>⚡ Quedó tenso</span><span>🤝 Quedamos en algo</span></div>
+ <div class="input"><div>Escribe o elige…</div><span>➤</span></div>
+</div></div>
+
+<div class="col"><div class="cap">2 · O pegar el chat<small>Pegas la conversación de WhatsApp tal cual. Carl la lee y propone qué anotar, con fechas. El chat pegado no se guarda: solo lo que tú confirmes</small></div>
+<div class="phone">
+ <div class="top"><div class="av">FE</div><div><div class="nm">Contar algo con Fergis</div><div class="rl">mi pareja</div></div><span class="ghost">Listo</span></div>
+ <div class="seg"><span>💬 Contarlo</span><span class="on">📋 Pegar el chat</span></div>
+ <div class="paste">[7/12/26, 19:02] Fergis: amor otra vez estamos igual con lo de la luz<br>[7/12/26, 19:03] Fergis: siento que siempre me toca a mí estar pendiente de pagar todo<br>[7/12/26, 19:10] Yo: no es así, el mes pasado yo pagué el internet y el gas<br>[7/12/26, 19:11] Fergis: ya pero yo tengo que recordártelo<br>[7/12/26, 19:20] Yo: ok, hagamos una lista de quién paga qué<br>[7/12/26, 19:21] Fergis: ya, el domingo la hacemos</div>
+ <div class="b c" style="max-width:100%">Leí 6 mensajes del 7 dic. Esto es lo que entendí:</div>
+ <div class="box"><div class="t"><span>Para anotar</span><span style="opacity:.6">toca ✕ si no va</span></div>
+  <div class="mo"><span>⚡</span><div>Volvió el tema de quién paga las cuentas (la luz)<i>Ella siente que siempre le toca estar pendiente</i><div class="k">Conflicto · 7 dic · 🔁 Dinero y responsabilidades</div></div><span class="x">✕</span></div>
+  <div class="mo"><span>🗣</span><div>Hacer el domingo una lista de quién paga qué<div class="k">Promesa de ambos · revisar 13 dic</div></div><span class="x">✕</span></div>
+ </div>
+ <div class="b c" style="max-width:100%">¿Y tú cómo te quedaste con eso? (opcional)</div>
+ <div class="input"><div>Escribe o pega más…</div><span>➤</span></div>
+</div></div>
+
+<div class="col"><div class="cap">3 · Queda en su ficha<small>Los momentos se guardan en su línea y los temas que se repiten se ven juntos. Desde ahí puedes resolverlo con Carl, que ya tiene todo el contexto</small></div>
+<div class="phone">
+ <div class="top"><span class="ghost" style="margin-left:0">‹ Personas</span></div>
+ <div class="top" style="justify-content:center;flex-direction:column;gap:3px"><div class="av" style="width:56px;height:56px;font-size:20px">FE</div><div class="nm" style="font-size:17px">Fergis</div><div class="rl">mi pareja</div></div>
+ <div class="btns"><span class="p">📝 Contar algo</span><span>✅ Hablé hoy</span></div>
+ <div class="box"><div class="t"><span>🔁 Temas que se repiten <span class="new">NUEVO</span></span></div>
+  <div class="theme">💰 <div><b>Dinero y responsabilidades</b><div class="rl">último: hoy · 1 pendiente</div></div><span class="cnt">3 este mes</span></div>
+  <div class="theme">🏠 <div><b>Tareas de la casa</b><div class="rl">último: 28 nov</div></div><span class="cnt g">2 en nov</span></div>
+  <div class="theme">👪 <div><b>Su familia</b><div class="rl">último: 10 nov</div></div><span class="cnt g">1</span></div>
+ </div>
+ <div class="box solve">🧭 <b>Dinero y responsabilidades</b> salió 3 veces este mes. ¿Lo vemos con calma? Carl ya sabe lo que pasó cada vez.
+  <div style="display:flex;gap:6px;margin-top:8px"><span style="font-size:11px;padding:5px 9px;border-radius:9px;background:#7c5cff;color:#fff">🧭 Resolverlo con Carl</span><span style="font-size:11px;padding:5px 9px;border-radius:9px;background:rgba(255,255,255,.08)">Ver las 3 veces</span></div></div>
+ <div class="box"><div class="t">📜 Momentos</div>
+  <div class="mo"><span>⚡</span><div>Volvió el tema de quién paga las cuentas<div class="k">hoy · 🔁 Dinero</div></div></div>
+  <div class="mo"><span>🗣</span><div>Hacer el domingo la lista de quién paga qué<div class="k">hoy · abierto · revisar 13 dic</div></div></div>
+  <div class="mo"><span>⚡</span><div>Discutimos por el gasto del súper<div class="k">22 nov · 🔁 Dinero</div></div></div>
+ </div>
+</div></div>
+
+</div></body></html>
