@@ -14,8 +14,9 @@ import { todayLocalStr } from "./lifeDates.js";
 import {
   CADENCE_OPTIONS, CONTACT_CHANNELS, cadenceOf, cadenceShort, cadenceLabel, contactStatus,
   logContact, undoContact, setCadence, addLike, removeLike, removeFact, knowledgeOf, KNOW_LAYERS, FACT_LAYERS,
-  applyFindingsTo, saveInterviewFindings, peopleAttention,
+  applyFindingsTo, saveInterviewFindings, peopleAttention, mentionNudge, mentionToMoment,
 } from "./personProfile.js";
+import { loadMentions, mentionsFor, lastMentionByPerson, weeklyMentionCounts, mentionText, mentionDayLabel, deleteMention, daysFrom } from "./mentionStore.js";
 import { askInterview, QUESTIONS_PER_SESSION, findingTag, findingIcon } from "./personInterview.js";
 import { resolveAiEngine } from "./entityLogAi.js";
 
@@ -26,6 +27,7 @@ export const ppState = {
   profileId: null,   // ficha abierta
   contact: null,     // { personId } hoja "✅ Hablé hoy"
   interview: null,   // entrevista en curso (ver startInterview)
+  mentionsOpen: null, // personId con todas sus menciones a la vista
 };
 
 /* ─────────── Avatar ─────────── */
@@ -102,7 +104,7 @@ export function renderAttentionCard({ people = loadPeople(), logList = loadLog()
   if (compact) {
     return `<button class="ncNowRadarShortcut ncPpAttShortcut" data-pp="goto-people"><span>✨ <b>Hoy con tu gente:</b> ${items.length} cosa${items.length === 1 ? "" : "s"}</span><span class="ncNowRadarGo">Ver Personas →</span></button>`;
   }
-  const action = (it) => it.kind === "cadence"
+  const action = (it) => it.kind === "cadence" || it.kind === "thinking"
     ? `<button class="ncPpAttAct ncPpAttAct--pr" data-pp="contact-open" data-id="${esc(it.personId)}">✅ Hablé</button>`
     : `<button class="ncPpAttAct" data-pp="open" data-id="${esc(it.personId)}">${it.kind === "due" ? "Revisar" : "Ver"}</button>`;
   return `
@@ -178,6 +180,11 @@ export function renderPersonProfile(p, { logList = loadLog(), metaHtml = "", tim
   const k = knowledgeOf(p, logList);
   const cad = cadenceOf(p);
   const dates = p.keyDates || [];
+  let mentions = [];
+  try { mentions = loadMentions(); } catch (_) { mentions = []; }
+  const lastMention = lastMentionByPerson(mentions)[p.id] || null;
+  const mDays = lastMention ? Math.max(0, daysFrom(lastMention, today)) : null;
+  const nudge = mentionNudge(p, { today, mentions, logList });
   return `
     <div class="ncPpProfile" data-pp-profile="${esc(p.id)}">
       <div class="ncPpTopBar">
@@ -191,26 +198,73 @@ export function renderPersonProfile(p, { logList = loadLog(), metaHtml = "", tim
         ${metaHtml}
       </div>
       <div class="ncPpStats">
-        <div><b class="ncPpSt--${levelClass(st.level)}">${st.days == null ? "—" : st.days === 0 ? "hoy" : `${st.days} d`}</b><small>última vez</small></div>
+        <div title="Según su línea de tiempo"><b class="ncPpSt--${levelClass(st.level)}">${st.days == null ? "—" : st.days === 0 ? "hoy" : `${st.days} d`}</b><small>última vez que hablaron</small></div>
+        <div title="Última vez que lo nombraste en el chat"><b class="ncPpMentionNum">${mDays == null ? "—" : mDays === 0 ? "hoy" : mDays === 1 ? "ayer" : `${mDays} d`}</b><small>última vez que lo nombraste</small></div>
         <button data-pp="contact-open" data-id="${esc(p.id)}" title="Cambiar ritmo"><b>${esc(cadenceShort(cad))}</b><small>tu ritmo</small></button>
-        <div><b>${entries.length}</b><small>momento${entries.length === 1 ? "" : "s"}</small></div>
       </div>
+      ${nudge ? `<div class="ncPpBox ncPpKnow ncPpNudge">💡 ${esc(nudge.text)}<div class="ncPpNudgeBtns"><button class="ncPpAttAct ncPpAttAct--pr" data-pp="contact-open" data-id="${esc(p.id)}">✅ Hablé hoy</button></div></div>` : ""}
       <div class="ncPpBtns">
         <button class="ncPpBtn ncPpBtn--pr" data-pp="contact-open" data-id="${esc(p.id)}">✅ Hablé hoy</button>
         <button class="ncPpBtn" data-log="composer-toggle" data-key="person:${esc(p.id)}">＋ Anotar</button>
         <button class="ncPpBtn ncPpBtn--wide" data-log="talk" data-key="person:${esc(p.id)}">💬 Hablar con Carl sobre ${esc(p.name)}</button>
       </div>
       ${renderKnowCard(p, k)}
+      ${renderMentionsBox(p, mentions, today)}
       ${renderFactsBox(p)}
       ${renderLikesBox(p)}
       ${p.note ? `<div class="ncPpBox"><div class="ncPpBoxT">📝 Nota para Carl</div><div class="ncPpText">${esc(p.note)}</div></div>` : ""}
       ${debt ? `<div class="ncPpBox"><div class="ncPpBoxT">💰 Finanzas</div><div class="ncPpText">${esc(debt.label)}${debt.openedAt ? ` · desde ${esc(debt.openedAt)}` : ""}</div></div>` : ""}
       ${dates.length ? `<div class="ncPpBox"><div class="ncPpBoxT">📅 Fechas</div><ul class="ncPpList">${dates.map((d) => `<li><span>${/cumple/i.test(d.label) ? "🎂" : /aniversario|boda/i.test(d.label) ? "💍" : "📅"} ${esc(d.label)} · ${esc(keyDateText(d))}</span></li>`).join("")}</ul></div>` : ""}
       <div class="ncPpBox ncPpTimeline">
-        <div class="ncPpBoxT">📜 Línea de tiempo</div>
+        <div class="ncPpBoxT">📜 Momentos <span class="ncPpMuted">· ${entries.length}</span></div>
         ${timelineHtml}
       </div>
       ${ppState.contact?.personId === p.id ? renderContactSheet(p) : ""}
+    </div>`;
+}
+
+/* ─────────── 💭 Lo nombraste ─────────── */
+
+const MONTHS_LONG = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+
+function mentionRow(m, today, { full = false } = {}) {
+  return `
+    <div class="ncPpMRow">
+      <span class="ncPpMDay">${esc(mentionDayLabel(m.date, today))}</span>
+      <span class="ncPpMText">${esc(mentionText(m))}${m.count > 1 ? ` <span class="ncPpMuted">×${m.count}</span>` : ""}</span>
+      ${full ? (m.momentId ? `<span class="ncPpMini ncPpMini--done">📌 en la línea</span>` : `<button class="ncPpMini" data-pp="mention-moment" data-id="${esc(m.id)}" title="Pasar a la línea de tiempo">📌 Momento</button>`) + `<button class="ncPpX" data-pp="mention-remove" data-id="${esc(m.id)}" title="Quitar">✕</button>` : ""}
+    </div>`;
+}
+
+export function renderMentionsBox(p, mentions = loadMentions(), today = todayLocalStr()) {
+  const list = mentionsFor(p.id, mentions);
+  if (!list.length) {
+    return `<div class="ncPpBox ncPpMent"><div class="ncPpBoxT">💭 Lo nombraste</div><div class="ncPpMuted">Cada vez que nombres a ${esc(p.name)} en el chat se anota aquí solo: el día y de qué fue.</div></div>`;
+  }
+  const weeks = weeklyMentionCounts(p.id, { weeks: 8, today, list: mentions });
+  const max = Math.max(1, ...weeks);
+  const open = ppState.mentionsOpen === p.id;
+  let body;
+  if (!open) {
+    body = list.slice(0, 3).map((m) => mentionRow(m, today)).join("");
+  } else {
+    // Esta semana y luego por mes
+    const groups = [];
+    for (const m of list) {
+      const label = daysFrom(m.date, today) < 7 ? "Esta semana" : `${MONTHS_LONG[Number(m.date.slice(5, 7)) - 1]} ${m.date.slice(0, 4) === today.slice(0, 4) ? "" : m.date.slice(0, 4)}`.trim();
+      let g = groups.find((x) => x.label === label);
+      if (!g) groups.push(g = { label, items: [] });
+      g.items.push(m);
+    }
+    body = groups.map((g) => `<div class="ncPpMGroup">${esc(g.label)} · ${g.items.reduce((s, m) => s + (m.count || 1), 0)}</div>${g.items.map((m) => mentionRow(m, today, { full: true })).join("")}`).join("");
+  }
+  const total = list.reduce((s, m) => s + (m.count || 1), 0);
+  return `
+    <div class="ncPpBox ncPpMent">
+      <div class="ncPpBoxT"><span>💭 Lo nombraste</span><span class="ncPpMuted">últimas 8 semanas</span></div>
+      <div class="ncPpSpark" title="Veces por semana">${weeks.map((w) => `<i class="${w ? "" : "z"}" style="height:${w ? Math.max(18, Math.round((w / max) * 100)) : 10}%"></i>`).join("")}</div>
+      ${body}
+      <button class="ncPpMore" data-pp="mentions-toggle" data-id="${esc(p.id)}">${open ? "Ver menos ▴" : `Ver todo · ${list.length} día${list.length === 1 ? "" : "s"}, ${total} ${total === 1 ? "vez" : "veces"} →`}</button>
     </div>`;
 }
 
@@ -469,6 +523,21 @@ export function handleProfileClick(btn, { rerender, root, onGotoPeople } = {}) {
       removeFact(id, btn.dataset.fact);
       rerender?.();
       return true;
+    case "mentions-toggle":
+      ppState.mentionsOpen = ppState.mentionsOpen === id ? null : id;
+      rerender?.();
+      return true;
+    case "mention-moment": {
+      const m = loadMentions().find((x) => x.id === id);
+      const e = m ? mentionToMoment(m) : null;
+      rerender?.();
+      if (e) toastWithUndo(`📌 Pasé a la línea: “${e.what}”`);
+      return true;
+    }
+    case "mention-remove":
+      deleteMention(id);
+      rerender?.();
+      return true;
     case "interview-start":
       startInterview(id, { rerender });
       rerender?.();
@@ -621,6 +690,23 @@ export const PERSON_PROFILE_CSS = `
   .ncPpToast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 90px; z-index: 80; max-width: min(92vw, 480px); display: flex; gap: 12px; align-items: center; background: #17453a; color: #a7f3d0; font-size: 13px; padding: 10px 14px; border-radius: 12px; border: 1px solid rgba(52,211,153,.4); box-shadow: 0 8px 24px rgba(0,0,0,.4); transition: opacity .4s; }
   .ncPpToast button { background: none; border: none; color: #fff; text-decoration: underline; font-weight: 700; cursor: pointer; }
   .ncPpToast--out { opacity: 0; }
+  .ncPpMentionNum { color: #a5b4fc; }
+  .ncPpNudge { font-size: 13px; line-height: 1.45; }
+  .ncPpNudgeBtns { display: flex; gap: 6px; margin-top: 8px; }
+  .ncPpMent { border-color: rgba(165,180,252,.3); background: rgba(99,102,241,.07); }
+  .ncPpMent .ncPpBoxT { display: flex; justify-content: space-between; align-items: baseline; }
+  .ncPpSpark { display: flex; gap: 4px; align-items: flex-end; height: 32px; margin: 2px 0 8px; }
+  .ncPpSpark i { flex: 1; background: #818cf8; border-radius: 3px; opacity: .85; }
+  .ncPpSpark i.z { background: rgba(255,255,255,.08); }
+  .ncPpMRow { display: flex; gap: 8px; align-items: center; font-size: 12.5px; padding: 6px 0; border-top: 1px solid rgba(255,255,255,.06); }
+  .ncPpMRow:first-of-type { border-top: none; }
+  .ncPpMDay { opacity: .55; font-size: 11.5px; min-width: 44px; flex: 0 0 auto; }
+  .ncPpMText { flex: 1; min-width: 0; }
+  .ncPpMGroup { font-size: 11px; font-weight: 700; opacity: .55; margin: 8px 0 2px; text-transform: uppercase; letter-spacing: .3px; }
+  .ncPpMini { flex: 0 0 auto; font-size: 11px; padding: 3px 8px; border-radius: 8px; background: rgba(255,255,255,.07); border: none; color: inherit; cursor: pointer; white-space: nowrap; }
+  .ncPpMini--done { opacity: .55; cursor: default; }
+  .ncPpMore { background: none; border: none; color: #a5b4fc; font-size: 12px; padding: 6px 0 0; cursor: pointer; }
+  .ncMentionTag { color: #c7d2fe; }
   .ncMeetOffer { background: #141a2b; border: 1px solid rgba(124,92,255,.4); border-radius: 13px; padding: 10px 12px; font-size: 13px; margin: 0 0 8px; width: 100%; }
   .ncMeetOffer .ncMeetBtns { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
   .ncMeetOffer button { font-size: 12px; padding: 6px 10px; border-radius: 9px; background: rgba(255,255,255,.07); border: none; color: inherit; cursor: pointer; }

@@ -10,6 +10,7 @@ import { loadPeople, savePeople, closenessOf, upcomingKeyDates, inDaysLabel, nor
 import { addLogEntry, deleteLogEntry, entriesFor, isOpenEntry, lastActivityByPerson, reviewStatus, daysBetween, loadLog } from "./entityLog.js";
 import { todayLocalStr } from "./lifeDates.js";
 import { personDebtSummary } from "./personDebts.js";
+import { loadMentions, mentionCount, updateMention, mentionText } from "./mentionStore.js";
 
 /* ─────────── Ritmo de contacto ─────────── */
 
@@ -276,6 +277,33 @@ export function saveInterviewFindings(personId, findings = [], { layer = "", ans
   return { person: p, logEntries: saved };
 }
 
+/* ─────────── 💭 Menciones ─────────── */
+
+/**
+ * ¿Piensa mucho en alguien y no hablan? 3+ menciones en 7 días y 7+ días sin registro.
+ * @returns {{ count: number, days: number|null, text: string }|null}
+ */
+export function mentionNudge(p, { lastAct = null, today = todayLocalStr(), mentions = loadMentions(), logList = null } = {}) {
+  if (!p?.id) return null;
+  const count = mentionCount(p.id, { days: 7, today, list: mentions });
+  if (count < 3) return null;
+  const act = lastAct || lastActivityByPerson(logList || loadLog());
+  const last = act[p.id] || null;
+  const days = last ? Math.max(0, daysBetween(last, today)) : null;
+  if (days != null && days < 7) return null;
+  return { count, days, text: `Lo has nombrado ${count} veces esta semana${days != null ? ` y hace ${days} días que no hablan` : " y no hay registro de que hayan hablado"}. ¿Le escribes hoy?` };
+}
+
+/** Pasa una mención a 📌 momento de su línea de tiempo. */
+export function mentionToMoment(mention, { today = todayLocalStr() } = {}) {
+  const p = loadPeople().find((x) => x.id === mention?.personId && !x.deleted);
+  if (!p || mention.momentId) return null;
+  const what = mentionText(mention).replace(/…$/, "");
+  const e = addLogEntry({ entity: { type: "person", personId: p.id, name: p.name }, date: mention.date, what, kind: "hecho", source: "user" }, { today });
+  if (e) updateMention(mention.id, { momentId: e.id });
+  return e;
+}
+
 /* ─────────── ✨ Hoy con tu gente ─────────── */
 
 /**
@@ -311,9 +339,18 @@ export function peopleAttention({ people = loadPeople(), logList = loadLog(), to
   }
 
   const act = lastActivityByPerson(logList);
+  let mentions = [];
+  try { mentions = loadMentions(); } catch (_) { mentions = []; }
+  const thinking = new Set();
+  for (const p of live) {
+    const n = mentionNudge(p, { lastAct: act, today, mentions });
+    if (!n) continue;
+    thinking.add(p.id);
+    out.push({ kind: "thinking", icon: "💭", personId: p.id, name: p.name, title: `· lo nombraste ${n.count} veces esta semana`, sub: n.days != null ? `hace ${n.days} días que no hablan` : "sin registro de que hayan hablado" });
+  }
   const waiting = live
     .map((p) => ({ p, st: contactStatus(p, act, today) }))
-    .filter((x) => x.st.level === "bad")
+    .filter((x) => x.st.level === "bad" && !thinking.has(x.p.id))
     .sort((a, b) => closenessOf(b.p) - closenessOf(a.p) || (b.st.days - b.st.cadence) - (a.st.days - a.st.cadence));
   for (const { p, st } of waiting) {
     out.push({ kind: "cadence", icon: "💤", personId: p.id, name: p.name, title: `${st.days} días sin noticias`, sub: `${CLOSENESS_LEVELS[closenessOf(p)]} · querías ${cadenceLabel(st.cadence)}` });

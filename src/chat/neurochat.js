@@ -20,6 +20,8 @@ import { cloudChatToLocal } from "../services/cloudRestore.js";
 import { noteStep } from "./solveMode.js";
 import { undoEntityLogSaves } from "./entityLog.js";
 import { deletePerson } from "./peopleDirectory.js";
+import { recordMentions, mergeMentionSaves } from "./personMentions.js";
+import { deleteMention, restoreMention } from "./mentionStore.js";
 import { deleteCorrection } from "./corrections.js";
 
 const HISTORY_KEY = "memorycarl_neurochat_history";
@@ -244,6 +246,10 @@ export async function sendMessage(userInput, options = {}) {
   // Guardar mensaje del usuario en el día actual
   try { appendToCurrentDay(userMsg); } catch (_e) {}
 
+  // 💭 A quién nombra: se anota solo (sin IA), una mención por persona y día
+  let mentionSaves = [];
+  try { mentionSaves = recordMentions(trimmed, { messageId }); } catch (_e) { mentionSaves = []; }
+
   // ---- Modo API Backend (si está configurado) ----
   // La URL/key del API sirven también para sincronizar con Supabase. El chat por backend
   // (/api/chat) solo habla con Ollama y no recibe credenciales, así que solo se usa si el
@@ -294,6 +300,7 @@ export async function sendMessage(userInput, options = {}) {
         intent: apiIntent,
         neuronsCreated,
         replySource: "api_backend",
+        ...(mentionSaves.length ? { memorySaved: mentionSaves } : {}),
       });
 
       try { appendToCurrentDay(assistantMsg); } catch (_e) {}
@@ -390,7 +397,7 @@ export async function sendMessage(userInput, options = {}) {
     // 🧭 Modo ABC: oferta de plan, paso en curso o plan listo para guardar
     ...(result.solve ? { solve: result.solve } : {}),
     // Personas y correcciones que Carl anotó en este turno
-    ...(result.memorySaved?.length ? { memorySaved: result.memorySaved } : {}),
+    ...((result.memorySaved?.length || mentionSaves.length) ? { memorySaved: mergeMentionSaves(mentionSaves, result.memorySaved || []) } : {}),
   });
 
   // 🧭 El paso del modo ABC en el que quedó la conversación
@@ -499,7 +506,7 @@ export function undoMessageLifeChanges(messageId) {
  * una persona que anotó por primera vez, o una corrección.
  * Nunca borra a una persona (ni una corrección) que ya existía antes de ese mensaje.
  * @param {string} messageId
- * @param {"log"|"logClosed"|"person"|"correction"} kind
+ * @param {"log"|"logClosed"|"person"|"correction"|"mention"} kind
  * @param {string} itemId
  */
 export function undoMessageMemorySave(messageId, kind, itemId) {
@@ -508,6 +515,11 @@ export function undoMessageMemorySave(messageId, kind, itemId) {
   const saved = msg?.memorySaved?.find((s) => sameKind(s) && s.id === itemId && !s.undone);
   if (!saved) return false;
   if (saved.kind === "log" || saved.kind === "logClosed") undoEntityLogSaves([saved]);
+  else if (saved.kind === "mention") {
+    if (saved.created) deleteMention(saved.id);
+    else if (saved.prev) restoreMention(saved.id, saved.prev);
+    else return false;
+  }
   else if (saved.kind === "person") {
     if (saved.created !== true) return false;
     deletePerson(saved.id);

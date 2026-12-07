@@ -356,7 +356,10 @@ function renderMessage(msg, isLastAssistant = false) {
         const lineBtn = (key, text = "Ver línea") => (key ? `<button class="ncLinkBtn ncSavedUndo" data-goto-line="${esc(key)}">${text}</button>` : "");
         let label;
         let actions = "";
-        if (m.kind === "person") {
+        if (m.kind === "mention") {
+          label = `<span class="ncMentionTag">💭 ${esc(m.text)}</span>`;
+          actions = `${lineBtn(m.entityKey, "Ver")}${m.created || m.prev ? undoBtn : ""}`;
+        } else if (m.kind === "person") {
           label = m.created ? `👥 Anoté a ${esc(m.text)}` : `👥 Actualicé a ${esc(m.text)}`;
           actions = `${lineBtn(m.entityKey, "Ver en Ahora")}${m.created && m.id ? undoBtn : ""}`;
         } else if (m.kind === "log" || m.kind === "logClosed") {
