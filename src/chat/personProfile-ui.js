@@ -19,6 +19,7 @@ import {
 import { loadMentions, mentionsFor, lastMentionByPerson, weeklyMentionCounts, mentionText, mentionDayLabel, deleteMention, daysFrom } from "./mentionStore.js";
 import { askInterview, QUESTIONS_PER_SESSION, findingTag, findingIcon } from "./personInterview.js";
 import { resolveAiEngine } from "./entityLogAi.js";
+import { themeStats, solveSuggestion, removePersonTheme, SOLVE_MIN_TIMES } from "./personThemes.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
@@ -28,6 +29,8 @@ export const ppState = {
   contact: null,     // { personId } hoja "✅ Hablé hoy"
   interview: null,   // entrevista en curso (ver startInterview)
   mentionsOpen: null, // personId con todas sus menciones a la vista
+  story: null,       // 📝 Contar algo en curso (ver personStory-ui.js)
+  themeOpen: null,   // id del tema 🔁 abierto en la ficha
 };
 
 /* ─────────── Avatar ─────────── */
@@ -204,10 +207,13 @@ export function renderPersonProfile(p, { logList = loadLog(), metaHtml = "", tim
       </div>
       ${nudge ? `<div class="ncPpBox ncPpKnow ncPpNudge">💡 ${esc(nudge.text)}<div class="ncPpNudgeBtns"><button class="ncPpAttAct ncPpAttAct--pr" data-pp="contact-open" data-id="${esc(p.id)}">✅ Hablé hoy</button></div></div>` : ""}
       <div class="ncPpBtns">
-        <button class="ncPpBtn ncPpBtn--pr" data-pp="contact-open" data-id="${esc(p.id)}">✅ Hablé hoy</button>
+        <button class="ncPpBtn ncPpBtn--pr" data-pp="story-start" data-id="${esc(p.id)}">📝 Contar algo</button>
+        <button class="ncPpBtn" data-pp="contact-open" data-id="${esc(p.id)}">✅ Hablé hoy</button>
         <button class="ncPpBtn" data-log="composer-toggle" data-key="person:${esc(p.id)}">＋ Anotar</button>
-        <button class="ncPpBtn ncPpBtn--wide" data-log="talk" data-key="person:${esc(p.id)}">💬 Hablar con Carl sobre ${esc(p.name)}</button>
+        <button class="ncPpBtn" data-log="talk" data-key="person:${esc(p.id)}">💬 Hablar con Carl</button>
       </div>
+      ${renderSolveBox(p, logList, today)}
+      ${renderThemesBox(p, logList, today)}
       ${renderKnowCard(p, k)}
       ${renderMentionsBox(p, mentions, today)}
       ${renderFactsBox(p)}
@@ -222,6 +228,61 @@ export function renderPersonProfile(p, { logList = loadLog(), metaHtml = "", tim
       ${ppState.contact?.personId === p.id ? renderContactSheet(p) : ""}
     </div>`;
 }
+
+/* ─────────── 🔁 Temas que se repiten ─────────── */
+
+const MONTHS_SHORT = MONTHS;
+const dayLabel = (d, today) => {
+  const n = daysFrom(d, today);
+  if (n === 0) return "hoy";
+  if (n === 1) return "ayer";
+  const [y, m, dd] = d.split("-").map(Number);
+  return `${dd} ${MONTHS_SHORT[m - 1]}${String(y) !== today.slice(0, 4) ? ` ${y}` : ""}`;
+};
+
+function renderSolveBox(p, logList, today) {
+  let s = null;
+  try { s = solveSuggestion(p, logList, today); } catch (_) { s = null; }
+  if (!s) return "";
+  return `
+    <div class="ncPpBox ncPpSolve">
+      🧭 <b>${esc(s.theme.icon)} ${esc(s.theme.label)}</b> salió ${s.recent} veces este mes. ¿Lo vemos con calma? Carl ya sabe lo que pasó cada vez.
+      <div class="ncPpThBtns">
+        <button class="ncPpAttAct ncPpAttAct--pr" data-pp="theme-solve" data-id="${esc(p.id)}" data-theme="${esc(s.theme.id)}">🧭 Resolverlo con Carl</button>
+        <button class="ncPpAttAct" data-pp="theme-toggle" data-id="${esc(p.id)}" data-theme="${esc(s.theme.id)}">Ver las ${s.recent} veces</button>
+      </div>
+    </div>`;
+}
+
+export function renderThemesBox(p, logList = loadLog(), today = todayLocalStr()) {
+  let stats = [];
+  try { stats = themeStats(p, logList, today); } catch (_) { stats = []; }
+  if (!stats.length) return "";
+  return `
+    <div class="ncPpBox ncPpThemes">
+      <div class="ncPpBoxT"><span>🔁 Temas que se repiten</span><span class="ncPpMuted">${stats.length}</span></div>
+      ${stats.map((s) => {
+        const open = ppState.themeOpen === s.theme.id;
+        const hot = s.recent >= SOLVE_MIN_TIMES;
+        return `
+        <button class="ncPpThRow" data-pp="theme-toggle" data-id="${esc(p.id)}" data-theme="${esc(s.theme.id)}">
+          <span class="ncPpThIcon">${esc(s.theme.icon)}</span>
+          <span class="ncPpThBody"><span class="ncPpThName">${esc(s.theme.label)}</span><br><span class="ncPpThSub">último: ${esc(dayLabel(s.last, today))}${s.open ? ` · ${s.open} pendiente${s.open === 1 ? "" : "s"}` : ""}</span></span>
+          <span class="ncPpThCount ${hot ? "ncPpThCount--hot" : ""}">${s.recent ? `${s.recent} en 30 d` : `${s.total} en total`}</span>
+        </button>
+        ${open ? `
+        <div class="ncPpThOpen">
+          ${s.entries.slice(0, 10).map((e) => `<div class="ncPpThEntry"><span>${esc(dayLabel(e.date, today))}</span><span>${LOG_KIND_ICON[e.kind] || "📌"} ${esc(e.what)}${e.status === "open" ? ` <em class="ncPpMuted">· abierto</em>` : ""}</span></div>`).join("")}
+          <div class="ncPpThBtns">
+            <button class="ncPpAttAct ncPpAttAct--pr" data-pp="theme-solve" data-id="${esc(p.id)}" data-theme="${esc(s.theme.id)}">🧭 Resolverlo con Carl</button>
+            <button class="ncPpAttAct" data-pp="theme-remove" data-id="${esc(p.id)}" data-theme="${esc(s.theme.id)}" title="Los momentos se quedan, sin tema">Quitar tema</button>
+          </div>
+        </div>` : ""}`;
+      }).join("")}
+    </div>`;
+}
+
+const LOG_KIND_ICON = { hecho: "📌", favor: "🤝", conflicto: "⚡", promesa: "🗣", vigilar: "👀" };
 
 /* ─────────── 💭 Lo nombraste ─────────── */
 
@@ -429,7 +490,7 @@ export function sendInterviewInput(root, { rerender } = {}) {
 
 /* ─────────── Aviso con "Deshacer" ─────────── */
 
-function toastWithUndo(text, onUndo) {
+export function toastWithUndo(text, onUndo) {
   if (typeof document === "undefined") return;
   document.querySelector(".ncPpToast")?.remove();
   const t = document.createElement("div");
@@ -447,7 +508,7 @@ function toastWithUndo(text, onUndo) {
  * Clics con data-pp. Devuelve true si lo manejó (y ya pidió re-pintar si hacía falta).
  * ctx: { rerender, root, onGotoPeople }
  */
-export function handleProfileClick(btn, { rerender, root, onGotoPeople } = {}) {
+export function handleProfileClick(btn, { rerender, root, onGotoPeople, onSolve } = {}) {
   const act = btn.dataset.pp;
   const id = btn.dataset.id;
   switch (act) {
@@ -461,6 +522,7 @@ export function handleProfileClick(btn, { rerender, root, onGotoPeople } = {}) {
     case "back":
       ppState.profileId = null;
       ppState.contact = null;
+      ppState.themeOpen = null;
       rerender?.();
       return true;
     case "goto-people":
@@ -523,6 +585,25 @@ export function handleProfileClick(btn, { rerender, root, onGotoPeople } = {}) {
       removeFact(id, btn.dataset.fact);
       rerender?.();
       return true;
+    case "theme-toggle":
+      ppState.themeOpen = ppState.themeOpen === btn.dataset.theme ? null : btn.dataset.theme;
+      rerender?.();
+      return true;
+    case "theme-remove": {
+      const p = loadPeople().find((x) => x.id === id);
+      const t = (p?.themes || []).find((x) => x.id === btn.dataset.theme);
+      if (!t || (typeof confirm === "function" && !confirm(`¿Quitar el tema “${t.label}”? Los momentos se quedan, sin tema.`))) return true;
+      removePersonTheme(id, t.id);
+      ppState.themeOpen = null;
+      rerender?.();
+      return true;
+    }
+    case "theme-solve": {
+      const p = loadPeople().find((x) => x.id === id && !x.deleted);
+      const stat = p ? themeStats(p, loadLog(), todayLocalStr()).find((s) => s.theme.id === btn.dataset.theme) : null;
+      if (p && stat) onSolve?.(p, stat);
+      return true;
+    }
     case "mentions-toggle":
       ppState.mentionsOpen = ppState.mentionsOpen === id ? null : id;
       rerender?.();

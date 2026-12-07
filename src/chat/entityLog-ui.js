@@ -35,6 +35,7 @@ import {
   convertThingToPerson,
 } from "./entityLog.js";
 import { loadPeople, closenessOf } from "./peopleDirectory.js";
+import { themeById } from "./personThemes.js";
 import { suggestTimelineWithAi, resolveAiEngine, NO_AI_MESSAGE } from "./entityLogAi.js";
 import { formatShortDate } from "./lifeFacts.js";
 import { todayLocalStr } from "./lifeDates.js";
@@ -282,6 +283,14 @@ function withLine(e, viewKey) {
   return `<div class="ncLogWithTag">${fromOther ? `↪ de la línea de <b>${esc(fromOther)}</b>` : ""}${fromOther && others.length ? " · " : ""}${others.length ? `👥 con: ${esc(others.join(", "))}` : ""}</div>`;
 }
 
+/** 🔁 El tema que se repite al que pertenece este momento (solo personas). */
+function themeTag(e) {
+  if (!e.themeId || !String(e.entityKey).startsWith("person:")) return "";
+  const p = loadPeople().find((x) => `person:${x.id}` === e.entityKey);
+  const t = themeById(p, e.themeId);
+  return t ? `<div class="ncLogThemeTag">${esc(t.icon)} ${esc(t.label)}</div>` : "";
+}
+
 function renderEntry(e, today, viewKey = "") {
   if (logUiState.editingId === e.id) return renderEditForm(e);
   const meta = kindMeta(e.kind);
@@ -301,6 +310,7 @@ function renderEntry(e, today, viewKey = "") {
         ${reviewTag(e, today)}
         <div class="ncLogWhat">${esc(e.what)}</div>
         ${e.meaning ? `<div class="ncLogMeaning">💭 ${esc(e.meaning)}</div>` : ""}
+        ${themeTag(e)}
         ${withLine(e, viewKey)}
         ${outcome}
         ${closer}
@@ -1133,6 +1143,7 @@ export const ENTITY_LOG_CSS = `
   .ncLogMeta b { color: var(--kind); opacity: 1; }
   .ncLogWhat { font-size: 14px; font-weight: 600; line-height: 1.35; margin-top: 2px; word-break: break-word; }
   .ncLogMeaning { font-size: 12px; margin-top: 4px; padding: 4px 8px; border-left: 2px solid rgba(167,139,250,.6); color: #c4b5fd; font-style: italic; }
+  .ncLogThemeTag { display: inline-block; font-size: 11px; margin-top: 5px; padding: 2px 8px; border-radius: 999px; background: rgba(124,92,255,.14); color: #c4b5fd; border: 1px solid rgba(124,92,255,.3); }
   .ncLogOutcome { font-size: 12px; margin-top: 4px; font-weight: 600; }
   .ncLogOutcome--good { color: #34d399; }
   .ncLogOutcome--bad { color: #fb7185; }

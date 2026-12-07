@@ -77,6 +77,8 @@ import { loadPeople, upsertPerson, deletePerson, closenessOf, findMentions, find
 import { loadLog, syncPersonNameInLog, personEntries, mergePersonInto, entriesFor } from "./entityLog.js";
 import { peopleUiState, filterAndSortPeople, renderPersonMeta, renderPeopleToolbar, renderPersonFormExtras, handlePeopleClick, collectPersonExtras, renderUpcomingDatesCard, renderMergePanel, handleMergeSelect, PEOPLE_UI_CSS } from "./people-ui.js";
 import { ppState, renderPersonListRow, listContext, groupHeader, renderAttentionCard, renderPersonProfile, renderInterview, handleProfileClick, sendInterviewInput, startInterview, PERSON_PROFILE_CSS } from "./personProfile-ui.js";
+import { renderStory, handleStoryClick, sendStoryInput, PERSON_STORY_CSS } from "./personStory-ui.js";
+import { solveBrief } from "./personThemes.js";
 import { personDebtSummary } from "./personDebts.js";
 import { renderLogButton, renderEntityTimeline, renderOtherTimelinesSection, handleLogClick, handleLogChange, handleWithSelect, handleAiCheck, talkStarters, showLogToast, logUiState, personLogKey, ENTITY_LOG_CSS, openQuickLogModal, renderRadarView, renderGlobalTimelineView, renderGlobalTimelineList, radarCounts } from "./entityLog-ui.js";
 import { dayDocsAsMemories } from "./carlTools.js";
@@ -1243,7 +1245,7 @@ function buildSolveBarHtml() {
   if (uiState.solveMenuOpen) {
     return `
       <div class="ncSolveBar">
-        <span class="ncSolveBarTxt">🧭 Resolver un problema · ¿con qué intensidad?</span>
+        <span class="ncSolveBarTxt">🧭 ${uiState.solveTheme ? `Resolver con ${esc(uiState.solveTheme.name)}: <b>${esc(uiState.solveTheme.label)}</b>` : "Resolver un problema"} · ¿con qué intensidad?</span>
         <span class="ncSolveBarBtns">
           ${Object.entries(INTENSITIES).map(([k, v]) => `<button class="ncSolveMini ncSolveMini--pick" data-solve-start="${k}" title="${esc(v.hint)}">${v.emoji} ${v.label}</button>`).join("")}
           <button class="ncSolveMini" data-solve-menu>✕</button>
@@ -1287,8 +1289,11 @@ export function computeMeetOffer(text, peopleBefore = loadPeople(), peopleNow = 
   // Los que eran desconocidos antes de enviar (Carl pudo anotarlos mientras respondía)
   const fresh = (peopleBefore || []).filter((p) => !p.deleted && p.source !== "user" && !(p.interviews || []).length && !(p.facts || []).length);
   const candidates = [...(m.unknown || []), ...m.known.filter((p) => fresh.includes(p)).map((p) => p.name)];
+  // Las palabras de un 🔁 tema ("Dinero y responsabilidades") no son personas
+  const themeWords = new Set((peopleBefore || []).flatMap((p) => (p.themes || []).flatMap((t) => normName(t.label).split(/[^a-z0-9ñ]+/))).filter((w) => w.length >= 3));
   for (const name of candidates) {
     if (dismissed.has(normName(name))) continue;
+    if (normName(name).split(/\s+/).every((w) => themeWords.has(w))) continue;
     const p = findPerson(name, peopleNow);
     if (p && ((p.interviews || []).length || (p.facts || []).length)) continue;
     return { name: p?.name || name, personId: p?.id || null };
@@ -1657,6 +1662,7 @@ function renderPeopleListHtml(people, logList) {
 /** Ficha de una persona (o su entrevista, o su formulario de edición). */
 function renderPersonProfileView(p, people, logList) {
   if (ppState.interview?.personId === p.id) return renderInterview(p);
+  if (ppState.story?.personId === p.id) return renderStory(p);
   if (nowState.personEditId === p.id) {
     return `<div class="ncPpTopBar"><button class="ncGhostBtn" data-now="person-cancel">‹ ${esc(p.name)}</button></div>${renderPersonRow(p, 0, null, logList, { people })}`;
   }
@@ -1676,7 +1682,7 @@ function renderPeopleSection() {
   const people = loadPeople().filter((p) => !p.deleted);
   const logList = loadLog();
   const open = ppState.profileId ? people.find((p) => p.id === ppState.profileId) : null;
-  if (ppState.profileId && !open) { ppState.profileId = null; ppState.interview = null; ppState.contact = null; }
+  if (ppState.profileId && !open) { ppState.profileId = null; ppState.interview = null; ppState.story = null; ppState.contact = null; }
   if (open) return `<section class="ncNowSection">${renderPersonProfileView(open, people, logList)}</section>`;
   const composer = nowState.personAddOpen ? `
     <div class="ncNowComposer" data-person-card="new">
@@ -1900,6 +1906,10 @@ function wireNowTabEvents(root) {
   wrap.querySelector("#ncPpInput")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendInterviewInput(wrap, { rerender: ppRerender }); }
   });
+  // 📝 Contar algo: Enter envía (Shift+Enter, salto de línea)
+  wrap.querySelector("#ncPpStoryInput")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendStoryInput(wrap, { rerender: ppRerender }); }
+  });
   // La fila de una persona se abre también con Enter
   wrap.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || !e.target.matches?.(".ncPpRow")) return;
@@ -1948,7 +1958,7 @@ function wireNowTabEvents(root) {
         // Tocar el nombre en Radar o Cronología lleva a su línea en Personas
         logUiState.gotoPeople = false;
         nowState.subTab = "people";
-        if (String(logUiState.openKey || "").startsWith("person:")) { ppState.profileId = logUiState.openKey.slice(7); ppState.interview = null; fullRerender(); window.scrollTo?.({ top: 0 }); return; }
+        if (String(logUiState.openKey || "").startsWith("person:")) { ppState.profileId = logUiState.openKey.slice(7); ppState.interview = null; ppState.story = null; fullRerender(); window.scrollTo?.({ top: 0 }); return; }
         fullRerender();
         scrollToLine(logUiState.openKey);
         return;
@@ -1959,7 +1969,19 @@ function wireNowTabEvents(root) {
     const ppBtn = e.target.closest("[data-pp]");
     if (ppBtn) {
       e.preventDefault();
-      handleProfileClick(ppBtn, { rerender: ppRerender, root, onGotoPeople: () => { nowState.subTab = "people"; nowState.personEditId = null; } });
+      if (handleStoryClick(ppBtn, { rerender: ppRerender, root: wrap })) return;
+      handleProfileClick(ppBtn, {
+        rerender: ppRerender,
+        root,
+        onGotoPeople: () => { nowState.subTab = "people"; nowState.personEditId = null; },
+        // 🧭 Resolver un tema que se repite: al chat, con el menú del ABC abierto y el contexto listo
+        onSolve: (p, stat) => {
+          uiState.solveTheme = { text: solveBrief(p, stat), label: `${stat.theme.icon} ${stat.theme.label}`, name: p.name };
+          uiState.solveMenuOpen = true;
+          uiState.activeTab = "chat";
+          fullRerender();
+        },
+      });
       return;
     }
     const pplBtn = e.target.closest("[data-ppl]");
@@ -2453,7 +2475,7 @@ async function doSend(root, inputEl, textOverride = null) {
 function wireInputBarEvents(root) {
   const bar = root.querySelector(".ncInputBar");
   if (bar) {
-    bar.querySelectorAll("[data-solve-menu]").forEach((b) => bindOnce(b, () => { uiState.solveMenuOpen = !uiState.solveMenuOpen; rerenderInputBar(root); }));
+    bar.querySelectorAll("[data-solve-menu]").forEach((b) => bindOnce(b, () => { uiState.solveMenuOpen = !uiState.solveMenuOpen; if (!uiState.solveMenuOpen) uiState.solveTheme = null; rerenderInputBar(root); }));
     bar.querySelectorAll("[data-solve-start]").forEach((b) => bindOnce(b, () => beginSolve(root, b.getAttribute("data-solve-start"))));
     bar.querySelectorAll("[data-solve-intensity]").forEach((b) => bindOnce(b, () => { setIntensity(b.getAttribute("data-solve-intensity")); rerenderInputBar(root); }));
     bar.querySelectorAll("[data-solve-stop]").forEach((b) => bindOnce(b, () => { stopSolve(); rerenderInputBar(root); rerenderMessages(root); }));
@@ -2536,7 +2558,10 @@ function beginSolve(root, intensity) {
   startSolve(intensity);
   uiState.solveMenuOpen = false;
   const it = INTENSITIES[intensity] || INTENSITIES.medio;
-  doSend(root, null, `🧭 Armemos el ABC (modo ${it.label}).`);
+  // Desde un 🔁 tema que se repite: Carl recibe lo que pasó cada vez
+  const theme = uiState.solveTheme;
+  uiState.solveTheme = null;
+  doSend(root, null, theme ? `${theme.text}\n\n🧭 Armemos el ABC (modo ${it.label}).` : `🧭 Armemos el ABC (modo ${it.label}).`);
 }
 
 function bindOnce(el, fn) {
@@ -2579,6 +2604,7 @@ function openLineInNow(entityKey, editLogId = null) {
   if (String(entityKey).startsWith("person:")) {
     ppState.profileId = entityKey.slice(7);
     ppState.interview = null;
+    ppState.story = null;
     fullRerender();
     window.scrollTo?.({ top: 0 });
     return;
@@ -2595,8 +2621,9 @@ function ppRerender() {
   if (iv) {
     const last = iv.querySelector(".ncPpChat")?.lastElementChild;
     last?.scrollIntoView?.({ block: "nearest" });
-    const input = iv.querySelector("#ncPpInput");
-    if (input && !input.disabled && ppState.interview && !ppState.interview.loading) input.focus({ preventScroll: true });
+    const input = iv.querySelector("#ncPpInput") || iv.querySelector("#ncPpStoryInput");
+    const busy = ppState.interview?.loading || ppState.story?.loading;
+    if (input && !input.disabled && (ppState.interview || ppState.story) && !busy) input.focus({ preventScroll: true });
   }
 }
 
@@ -4144,6 +4171,7 @@ function ncCss() {
 ${ENTITY_LOG_CSS}
 ${PEOPLE_UI_CSS}
 ${PERSON_PROFILE_CSS}
+${PERSON_STORY_CSS}
   .ncNowPills { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 3px; border-radius: 14px; background: rgba(11,15,25,.92); border: 1px solid rgba(255,255,255,.08); backdrop-filter: blur(6px); }
   .ncNowPill { position: relative; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 2px 5px; border: none; border-radius: 11px; background: none; color: #cbd5e1; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; min-width: 0; white-space: nowrap; }
   .ncNowPill:hover { background: rgba(255,255,255,.05); }
