@@ -52,6 +52,17 @@ function prevMonthKey(mk) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
+function nextMonthKey(mk) {
+  const [y, m] = mk.split("-").map(Number);
+  const d = new Date(y, m, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function todayMonthKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
 export function loadQuincenaPlan(mk) {
   return normalizePlan(g().state?.financeMeta?.quincenaPlans?.[mk]);
 }
@@ -281,6 +292,39 @@ function timelineHtml(mk, items) {
     <div class="qpRowSub" style="margin-top:6px">Cada pago se ubica en su día de vencimiento, pero nunca antes del cobro con que lo vas a pagar.</div>`;
 }
 
+function overdueFromPrevHtml(items, prevMk) {
+  if (!items.length) return "";
+  const mName = MONTHS[(Number(prevMk.split("-")[1]) || 1) - 1] || "";
+  return `
+    <div class="qpOverdue">
+      <div class="qpSubTitle">⏰ Atrasado de ${esc(mName)}</div>
+      ${items.map(i => `
+        <div class="qpUn qpUn--overdue">
+          <div class="qpRowInfo">
+            <div class="qpRowLabel">${esc(i.name)}</div>
+            <div class="qpRowSub">Vencía el ${i.dueDay || "?"} de ${esc(mName)} · pendiente S/ ${fmt(i.pendingAmount ?? i.amount)}${i.partialPaid > 0 ? ` · ya pagaste S/ ${fmt(i.partialPaid)}` : ""}</div>
+          </div>
+        </div>`).join("")}
+    </div>`;
+}
+
+function earlyNextHtml(nmk, items) {
+  if (!items.length) return "";
+  const mName = MONTHS[(Number(nmk.split("-")[1]) || 1) - 1] || "";
+  return `
+    <div class="qpEarlyNext">
+      <div class="qpSubTitle">📅 Para inicio de ${esc(mName)}</div>
+      <div class="qpHint">Vencen los primeros días de ${esc(mName)}. Tenlos en cuenta al asignar el cobro del último.</div>
+      ${items.map(i => `
+        <div class="qpUn">
+          <div class="qpRowInfo">
+            <div class="qpRowLabel">${esc(i.name)}</div>
+            <div class="qpRowSub">Día ${i.dueDay || "?"} de ${esc(mName)} · S/ ${fmt(i.amount)}</div>
+          </div>
+        </div>`).join("")}
+    </div>`;
+}
+
 function warningsHtml(mk, c) {
   return c.warnings.map((w) => `<div class="qpWarn qpWarn--${w.level}">${w.level === "bad" ? "🔴" : "🟠"} ${esc(w.text)}${w.itemId ? ` <button type="button" class="qpLink" onclick="qpAssign('${mk}','${esc(w.itemId)}','q15')">→ 15</button><button type="button" class="qpLink" onclick="qpAssign('${mk}','${esc(w.itemId)}','q30')">→ Últ</button>` : ""}</div>`).join("");
 }
@@ -313,6 +357,17 @@ export function renderRoadmapTab() {
   const prevHas = PERIODS.some(({ id }) => prev.periods[id].income || prev.periods[id].fergisIncome || prev.periods[id].rows.length);
   const showFergis = true;
   const card = buildQuincenaPlanCard(plan, items, { monthLabel: monthLabelOf(mk), lastDay: lastDayOf(mk) });
+
+  // Items que vencen los primeros días del mes siguiente (para planificar el cobro del último)
+  const nmk = nextMonthKey(mk);
+  const nextItems = missionItems(nmk);
+  const earlyNextItems = nextItems.filter(i => (i.dueDay || 1) <= 10 && i.status !== "paid");
+
+  // Pagos atrasados del mes anterior — solo cuando se ve el mes actual real
+  const pmk = prevMonthKey(mk);
+  const prevMissionItems = mk === todayMonthKey() ? missionItems(pmk) : [];
+  const overdueItems = prevMissionItems.filter(i => i.status !== "paid");
+
   return `
     <section class="card homeCard homeWide qpWrap qpRoadmap">
       ${css()}
@@ -326,6 +381,7 @@ export function renderRoadmapTab() {
         ${incomePanelHtml(mk, c)}
         ${!c.hasPlan && prevHas ? `<button type="button" class="qpAddBtn" onclick="qpCopyPrev('${mk}')">📋 Copiar el plan del mes pasado</button>` : ""}
         ${warningsHtml(mk, c)}
+        ${overdueItems.length ? overdueFromPrevHtml(overdueItems, pmk) : ""}
         <div class="qpViewTabs">
           <button type="button" class="${ui.view === "plan" ? "on" : ""}" onclick="qpSetView('plan')">🗓️ Por quincena</button>
           <button type="button" class="${ui.view === "timeline" ? "on" : ""}" onclick="qpSetView('timeline')">📅 Caja día a día</button>
@@ -333,6 +389,7 @@ export function renderRoadmapTab() {
         ${ui.view === "timeline" ? timelineHtml(mk, items) : `<div class="qpGrid">${PERIODS.map((d) => periodHtml(mk, c.periods[d.id], c, showFergis)).join("")}</div>`}
         ${unassignedHtml(mk, c)}
         ${totalsHtml(c)}
+        ${earlyNextItems.length ? earlyNextHtml(nmk, earlyNextItems) : ""}
         ${c.hasPlan ? `
           <button type="button" class="qpLink" style="margin-top:8px;align-self:flex-start" onclick="qpToggleCard()">🧾 ${ui.showCard ? "Ocultar" : "Ver"} la tarjeta que usa el copiloto</button>
           ${ui.showCard ? `<pre class="qpCard">${esc(card)}</pre>` : ""}` : ""}
@@ -609,5 +666,11 @@ function css() {
   .qpTlBal.neg { color: #fb7185; font-weight: 800; }
   .qpTlIn { background: rgba(52,211,153,.06); }
   .qpIn { color: #34d399; }
+  .qpOverdue { background: rgba(239,68,68,.08); border: 1px solid rgba(239,68,68,.28); border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .qpOverdue .qpSubTitle { color: #fca5a5; }
+  .qpUn--overdue .qpRowLabel { color: #fca5a5; }
+  .qpUn--overdue .qpRowSub { color: rgba(252,165,165,.65); }
+  .qpEarlyNext { background: rgba(99,102,241,.08); border: 1px solid rgba(99,102,241,.25); border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .qpEarlyNext .qpSubTitle { color: #a5b4fc; }
   </style>`;
 }
