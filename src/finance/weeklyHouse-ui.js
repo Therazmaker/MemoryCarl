@@ -14,6 +14,7 @@ import {
 
 // ─── Module state ─────────────────────────────────────────────────────────────
 let _weekKey = currentWeekKey();
+let _dayEntriesCache = {};   // decorated entries from last render, keyed by dayKey
 let _editingId = null;
 let _confirmDeleteId = null;
 let _expandedDays = new Set([new Date().toISOString().split("T")[0]]);
@@ -592,6 +593,7 @@ export function renderWeeklyHouseTab() {
   const prevKey = prevWeekKey(_weekKey);
 
   const dayEntries = buildDayEntries(_weekKey, state);
+  _dayEntriesCache = dayEntries;   // keep decorated entries for edit form init
   const prevDayEntries = buildDayEntries(prevKey, state);
 
   const grand = Object.values(dayEntries).flat().reduce((s, e) => s + (Number(e.amount) || 0), 0);
@@ -746,12 +748,19 @@ window.weeklyHouseSetEditPerson = function(person) {
 
 window.weeklyHouseEditStart = function(id) {
   _editingId = id; _confirmDeleteId = null;
-  const entry = (state?.financeLedger || []).find(e => e.id === id);
+  // Prefer decorated entry (has _type/_person) over raw ledger entry
+  const decorated = Object.values(_dayEntriesCache).flat().find(e => e.id === id);
+  const raw = (state?.financeLedger || []).find(e => e.id === id);
+  const entry = decorated || raw;
   if (entry) {
-    _editTipo = inferTipoFromEntry(entry);
+    // _type on decorated entry is already computed by the engine — trust it
+    _editTipo = (entry._type && entry._type !== "otro")
+      ? entry._type
+      : inferTipoFromEntry(entry);
     _editLugar = inferLugarFromEntry(entry);
-    _editPerson = ["me","fergis","casa"].includes(entry.paidBy) ? entry.paidBy : "me";
-    // Auto-expand the day that contains this entry
+    _editPerson = (entry._person && ["me","fergis","casa"].includes(entry._person))
+      ? entry._person
+      : (["me","fergis","casa"].includes(entry.paidBy) ? entry.paidBy : "me");
     const dk = String(entry.date || "").split("T")[0];
     if (dk) _expandedDays.add(dk);
   }
