@@ -324,6 +324,53 @@ export function buildWeekSummary(weekKey, state, opts = {}) {
   return result;
 }
 
+// ─── Spending filter ─────────────────────────────────────────────────────────
+
+/** True if the ledger entry is a real day-to-day expense (not a debt/commitment). */
+export function isSpendingEntry(e) {
+  if (!e || e.archived) return false;
+  if (Number(e.amount) <= 0) return false;
+  if (String(e.type || "").toLowerCase() === "income") return false;
+  const src = String(e.source || "").toLowerCase();
+  if (["debt", "commitment", "fiado", "savings", "transfer"].includes(src)) return false;
+  const cat = String(e.category || "").toLowerCase();
+  if (/^deuda\b|^compromiso\b|^fiado\b|^ahorro\b|^pr[eé]stamo/.test(cat)) return false;
+  return true;
+}
+
+/**
+ * Entries grouped by ISO date string for each day of the given week.
+ * Each entry is decorated with _person, _type, _group computed fields.
+ * @returns {{ [isoDate: string]: object[] }} — 7 keys, Mon to Sun
+ */
+export function buildDayEntries(weekKey, state) {
+  const mon = mondayOfWeek(weekKey);
+  const days = {};
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(mon); d.setDate(mon.getDate() + i);
+    days[d.toISOString().split("T")[0]] = [];
+  }
+
+  const classCache = loadClassCache();
+  const ledger = Array.isArray(state.financeLedger) ? state.financeLedger : [];
+
+  for (const e of ledger) {
+    if (!isSpendingEntry(e)) continue;
+    const dt = new Date(e.date);
+    if (isNaN(dt)) continue;
+    const dk = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).toISOString().split("T")[0];
+    if (!(dk in days)) continue;
+    const name = String(e.note || e.category || "");
+    const pg = classifyProductName(name) || classCache[name.toLowerCase()] || null;
+    days[dk].push({ ...e, _person: personDimension(e), _type: typeDimension(e, pg), _group: pg || "Otros" });
+  }
+
+  for (const dk of Object.keys(days)) {
+    days[dk].sort((a, b) => new Date(a.date) - new Date(b.date));
+  }
+  return days;
+}
+
 /** Returns sorted array of distinct ISO week keys that have data in the ledger. */
 export function weeksWithData(state) {
   const ledger = Array.isArray(state.financeLedger) ? state.financeLedger : [];

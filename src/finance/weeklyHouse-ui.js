@@ -1,82 +1,204 @@
 /**
- * weeklyHouse-ui.js — Semana de Casa
+ * weeklyHouse-ui.js — Semana de Casa (UI completa)
  * MemoryCarl · Finanzas
  *
- * Vista semanal de gastos de la casa: quién gastó qué, desglose por comida / mercado /
- * transporte, registro rápido sin precios obligatorios, comparativa semana anterior.
+ * Vista semana completa: lunes a domingo, con timeline por hora, edición inline,
+ * gráfica de barras diarias y desglose por tipo. Sin deudas ni compromisos.
  */
 
 import {
-  buildWeekSummary, currentWeekKey, prevWeekKey, nextWeekKey,
-  weekRangeLabel, mondayOfWeek, isoWeekKey, fmtPen
+  buildWeekSummary, buildDayEntries,
+  currentWeekKey, prevWeekKey, nextWeekKey,
+  weekRangeLabel, mondayOfWeek, sundayOfWeek, isoWeekKey, fmtPen,
 } from "./weeklyHouseEngine.js";
 
-// ─── State (kept in JS, not in app state) ────────────────────────────────────
+// ─── Module state ─────────────────────────────────────────────────────────────
 let _weekKey = currentWeekKey();
+let _editingId = null;
+let _confirmDeleteId = null;
+let _expandedDays = new Set([new Date().toISOString().split("T")[0]]);
+let _registerTipo = "otro";
 
-// ─── Styles (injected once) ───────────────────────────────────────────────────
+// ─── Constants ────────────────────────────────────────────────────────────────
+const DAY_NAMES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
+const DAY_NAMES_FULL = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
+const MONTHS_SHORT = ["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"];
+
+const TIPO_OPTIONS = [
+  { id: "desayuno",   emoji: "🌅", label: "Desayuno"  },
+  { id: "almuerzo",   emoji: "🍛", label: "Almuerzo"  },
+  { id: "cena",       emoji: "🍗", label: "Cena"      },
+  { id: "mercado",    emoji: "🛒", label: "Mercado"   },
+  { id: "transporte", emoji: "🚌", label: "Transporte"},
+  { id: "mascota",    emoji: "🐾", label: "Mascota"   },
+  { id: "otro",       emoji: "📦", label: "Otro"      },
+];
+const TIPO_MAP = new Map(TIPO_OPTIONS.map(t => [t.id, t]));
+
+const PERSON_CFG = {
+  me:     { label: "Yo",     color: "#7c5cff", bg: "rgba(124,92,255,.18)"  },
+  fergis: { label: "Fergis", color: "#f59e0b", bg: "rgba(245,158,11,.18)"  },
+  casa:   { label: "Casa",   color: "#10b981", bg: "rgba(16,185,129,.18)"  },
+};
+
+// ─── Styles ───────────────────────────────────────────────────────────────────
 let _stylesInjected = false;
 function ensureStyles() {
   if (_stylesInjected) return;
   _stylesInjected = true;
   const css = `
-.wh-wrap { padding: 12px; max-width: 480px; margin: 0 auto; }
-.wh-nav { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; gap: 8px; }
-.wh-nav-btn { background: rgba(124,92,255,.15); border: 1px solid rgba(124,92,255,.3); color: #a78bfa; border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer; flex-shrink: 0; }
-.wh-nav-btn:hover { background: rgba(124,92,255,.25); }
-.wh-nav-label { text-align: center; flex: 1; }
-.wh-nav-title { font-size: 13px; font-weight: 700; color: #e2e8f0; }
-.wh-nav-sub { font-size: 11px; color: #64748b; }
-.wh-grand { background: linear-gradient(135deg,rgba(124,92,255,.18),rgba(99,102,241,.12)); border: 1px solid rgba(124,92,255,.3); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; }
-.wh-grand-amt { font-size: 22px; font-weight: 800; color: #a78bfa; }
-.wh-grand-label { font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: .04em; }
-.wh-grand-delta { font-size: 12px; padding: 3px 8px; border-radius: 20px; font-weight: 600; }
-.wh-delta-down { background: rgba(16,185,129,.12); color: #10b981; }
-.wh-delta-up { background: rgba(239,68,68,.12); color: #ef4444; }
-.wh-delta-eq { background: rgba(100,116,139,.1); color: #94a3b8; }
-.wh-persons { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 14px; }
-.wh-person-card { background: rgba(15,23,42,1); border: 1px solid #1e293b; border-radius: 12px; padding: 12px 10px; text-align: center; }
-.wh-person-title { font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 4px; }
-.wh-person-amt { font-size: 16px; font-weight: 700; color: #e2e8f0; }
-.wh-person-pct { font-size: 10px; color: #94a3b8; margin-top: 2px; }
-.wh-section { background: rgba(15,23,42,1); border: 1px solid #1e293b; border-radius: 12px; padding: 14px; margin-bottom: 10px; }
-.wh-section-title { font-size: 12px; font-weight: 700; color: #94a3b8; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 10px; }
-.wh-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid rgba(30,41,59,.5); }
-.wh-row:last-child { border-bottom: none; }
-.wh-row-emoji { width: 24px; text-align: center; font-size: 15px; }
-.wh-row-label { flex: 1; font-size: 13px; color: #cbd5e1; }
-.wh-row-bar { flex: 2; height: 6px; background: #1e293b; border-radius: 3px; overflow: hidden; }
-.wh-row-bar-fill { height: 100%; background: #7c5cff; border-radius: 3px; }
-.wh-row-amt { font-size: 12px; font-weight: 600; color: #a78bfa; min-width: 56px; text-align: right; }
-.wh-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
-.wh-compare-col { background: rgba(15,23,42,1); border: 1px solid #1e293b; border-radius: 10px; padding: 10px 12px; }
-.wh-compare-wk { font-size: 10px; color: #64748b; margin-bottom: 6px; }
-.wh-compare-row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; padding: 2px 0; }
-.wh-compare-key { color: #94a3b8; }
-.wh-compare-val { color: #e2e8f0; font-weight: 600; }
-.wh-register { background: rgba(124,92,255,.07); border: 1px solid rgba(124,92,255,.2); border-radius: 12px; padding: 14px; margin-bottom: 10px; }
-.wh-register-title { font-size: 13px; font-weight: 700; color: #a78bfa; margin-bottom: 10px; }
-.wh-register-row { display: flex; gap: 8px; margin-bottom: 8px; }
-.wh-input { flex: 1; background: rgba(15,23,42,.8); border: 1px solid #1e293b; border-radius: 8px; padding: 8px 10px; color: #e2e8f0; font-size: 13px; outline: none; }
-.wh-input::placeholder { color: #334155; }
-.wh-input:focus { border-color: rgba(124,92,255,.5); }
-.wh-input-sm { width: 90px; flex: none; }
-.wh-select { background: rgba(15,23,42,.8); border: 1px solid #1e293b; border-radius: 8px; padding: 7px 8px; color: #e2e8f0; font-size: 13px; }
-.wh-btn-add { background: #7c5cff; color: #fff; border: none; border-radius: 8px; padding: 8px 14px; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; }
-.wh-btn-add:hover { background: #6d4fe0; }
-.wh-empty { text-align: center; padding: 24px 16px; color: #475569; font-size: 13px; }
+.wh { padding: 12px 10px 80px; max-width: 500px; margin: 0 auto; }
+
+/* Nav */
+.wh-nav { display:flex; align-items:center; gap:8px; margin-bottom:12px; }
+.wh-nav-btn { background:rgba(124,92,255,.15); border:1px solid rgba(124,92,255,.3); color:#a78bfa; border-radius:8px; padding:6px 14px; font-size:13px; font-weight:700; cursor:pointer; flex-shrink:0; }
+.wh-nav-btn:hover { background:rgba(124,92,255,.28); }
+.wh-nav-btn:disabled { opacity:.35; cursor:not-allowed; }
+.wh-nav-label { flex:1; text-align:center; }
+.wh-nav-title { font-size:15px; font-weight:800; color:#e2e8f0; }
+.wh-nav-sub { font-size:11px; color:#64748b; margin-top:1px; }
+
+/* Chart */
+.wh-chart { background:rgba(15,23,42,1); border:1px solid #1e293b; border-radius:12px; padding:14px 10px 8px; margin-bottom:10px; }
+.wh-chart-title { font-size:11px; color:#64748b; text-transform:uppercase; letter-spacing:.06em; margin-bottom:8px; }
+.wh-chart-legend { display:flex; gap:12px; margin-top:8px; }
+.wh-chart-legend-item { display:flex; align-items:center; gap:4px; font-size:10px; color:#94a3b8; }
+.wh-chart-legend-dot { width:8px; height:8px; border-radius:50%; }
+
+/* Grand total */
+.wh-grand { display:flex; align-items:center; justify-content:space-between; background:rgba(124,92,255,.1); border:1px solid rgba(124,92,255,.25); border-radius:12px; padding:12px 16px; margin-bottom:10px; }
+.wh-grand-left {}
+.wh-grand-label { font-size:10px; color:#64748b; text-transform:uppercase; letter-spacing:.05em; }
+.wh-grand-amt { font-size:24px; font-weight:900; color:#a78bfa; }
+.wh-grand-delta { font-size:12px; padding:4px 10px; border-radius:20px; font-weight:700; }
+.wh-delta-down { background:rgba(16,185,129,.15); color:#10b981; }
+.wh-delta-up   { background:rgba(239,68,68,.12);  color:#ef4444; }
+.wh-delta-eq   { background:rgba(100,116,139,.1); color:#94a3b8; }
+
+/* Person chips in grand total */
+.wh-person-chips { display:flex; gap:6px; margin-top:6px; flex-wrap:wrap; }
+.wh-person-chip { font-size:11px; font-weight:700; padding:3px 8px; border-radius:20px; }
+
+/* Type breakdown */
+.wh-breakdown { background:rgba(15,23,42,1); border:1px solid #1e293b; border-radius:12px; padding:14px; margin-bottom:10px; }
+.wh-breakdown-title { font-size:11px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:.06em; margin-bottom:10px; }
+.wh-brow { display:flex; align-items:center; gap:8px; padding:5px 0; }
+.wh-brow-emoji { width:20px; text-align:center; font-size:14px; }
+.wh-brow-label { font-size:12px; color:#94a3b8; min-width:80px; }
+.wh-brow-bar { flex:1; height:8px; background:#0f172a; border-radius:4px; overflow:hidden; }
+.wh-brow-fill { height:100%; border-radius:4px; background:#7c5cff; }
+.wh-brow-amt { font-size:12px; font-weight:700; color:#e2e8f0; min-width:60px; text-align:right; }
+
+/* Days accordion */
+.wh-day { background:rgba(15,23,42,1); border:1px solid #1e293b; border-radius:12px; margin-bottom:8px; overflow:hidden; }
+.wh-day-today { border-color:rgba(124,92,255,.4); }
+.wh-day-header { display:flex; align-items:center; justify-content:space-between; padding:12px 14px; cursor:pointer; user-select:none; }
+.wh-day-header:hover { background:rgba(255,255,255,.02); }
+.wh-day-name-block {}
+.wh-day-name { font-size:14px; font-weight:700; color:#e2e8f0; }
+.wh-day-name.wh-today { color:#a78bfa; }
+.wh-day-date { font-size:11px; color:#475569; margin-top:1px; }
+.wh-day-right { display:flex; align-items:center; gap:10px; }
+.wh-day-total { font-size:14px; font-weight:700; color:#a78bfa; }
+.wh-day-count { font-size:10px; color:#475569; }
+.wh-day-toggle { font-size:12px; color:#475569; transition:transform .2s; }
+.wh-day-toggle.open { transform:rotate(180deg); }
+.wh-day-body { padding:0 12px 12px; }
+
+/* Timeline */
+.wh-timeline { margin-bottom:10px; }
+.wh-entry { display:flex; align-items:center; gap:8px; padding:7px 6px; border-radius:8px; border:1px solid transparent; }
+.wh-entry:hover { background:rgba(255,255,255,.02); border-color:#1e293b; }
+.wh-entry-time { font-size:11px; color:#475569; min-width:36px; font-variant-numeric:tabular-nums; }
+.wh-entry-emoji { font-size:16px; min-width:22px; text-align:center; }
+.wh-entry-info { flex:1; min-width:0; }
+.wh-entry-label { font-size:13px; color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.wh-entry-person { display:inline-block; font-size:10px; font-weight:700; padding:1px 6px; border-radius:10px; margin-top:2px; }
+.wh-entry-amt { font-size:13px; font-weight:700; color:#a78bfa; min-width:52px; text-align:right; }
+.wh-entry-amt.wh-amt-zero { color:#334155; }
+.wh-entry-actions { display:flex; gap:4px; opacity:0; transition:opacity .15s; }
+.wh-entry:hover .wh-entry-actions { opacity:1; }
+.wh-act-btn { background:none; border:1px solid #1e293b; color:#64748b; border-radius:6px; padding:3px 7px; font-size:11px; cursor:pointer; }
+.wh-act-btn:hover { border-color:#334155; color:#94a3b8; }
+.wh-act-del { border-color:rgba(239,68,68,.2); color:#ef4444; }
+.wh-act-del:hover { background:rgba(239,68,68,.1); }
+.wh-confirm-del { display:flex; align-items:center; gap:6px; padding:4px 6px; }
+.wh-confirm-del-txt { font-size:11px; color:#ef4444; }
+.wh-confirm-del-yes { background:#ef4444; color:#fff; border:none; border-radius:6px; padding:3px 10px; font-size:11px; cursor:pointer; font-weight:700; }
+.wh-confirm-del-no  { background:none; border:1px solid #334155; color:#94a3b8; border-radius:6px; padding:3px 10px; font-size:11px; cursor:pointer; }
+
+/* Inline edit form */
+.wh-entry-edit { background:rgba(124,92,255,.07); border:1px solid rgba(124,92,255,.2); border-radius:10px; padding:10px; margin:4px 0; }
+.wh-edit-row { display:flex; gap:6px; margin-bottom:6px; flex-wrap:wrap; }
+.wh-edit-input { background:#0f172a; border:1px solid #1e293b; border-radius:7px; padding:7px 10px; color:#e2e8f0; font-size:12px; outline:none; min-width:0; }
+.wh-edit-input:focus { border-color:rgba(124,92,255,.5); }
+.wh-edit-input-desc { flex:1; min-width:120px; }
+.wh-edit-input-amt  { width:72px; }
+.wh-edit-input-time { width:72px; }
+.wh-edit-select { background:#0f172a; border:1px solid #1e293b; border-radius:7px; padding:6px 8px; color:#e2e8f0; font-size:12px; }
+.wh-edit-actions { display:flex; gap:6px; }
+.wh-edit-save { background:#7c5cff; color:#fff; border:none; border-radius:7px; padding:6px 14px; font-size:12px; font-weight:700; cursor:pointer; }
+.wh-edit-cancel { background:none; border:1px solid #334155; color:#94a3b8; border-radius:7px; padding:6px 10px; font-size:12px; cursor:pointer; }
+.wh-edit-delete { background:none; border:1px solid rgba(239,68,68,.3); color:#ef4444; border-radius:7px; padding:6px 10px; font-size:12px; cursor:pointer; margin-left:auto; }
+
+/* Day quick-add */
+.wh-day-add { border-top:1px solid #0f172a; padding-top:10px; }
+.wh-day-add-row { display:flex; gap:6px; }
+.wh-day-add-input { flex:1; background:#0f172a; border:1px solid #1e293b; border-radius:8px; padding:7px 10px; color:#e2e8f0; font-size:12px; outline:none; }
+.wh-day-add-input::placeholder { color:#334155; }
+.wh-day-add-input:focus { border-color:rgba(124,92,255,.4); }
+.wh-day-add-amt { width:70px; }
+.wh-day-add-btn { background:rgba(124,92,255,.2); border:1px solid rgba(124,92,255,.35); color:#a78bfa; border-radius:8px; padding:7px 12px; font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap; }
+.wh-day-add-btn:hover { background:rgba(124,92,255,.35); }
+
+/* Register form */
+.wh-register { background:rgba(15,23,42,1); border:1px solid rgba(124,92,255,.2); border-radius:14px; padding:16px; margin-top:14px; }
+.wh-register-title { font-size:13px; font-weight:700; color:#a78bfa; margin-bottom:12px; }
+.wh-tipo-row { display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap; }
+.wh-tipo-btn { display:flex; flex-direction:column; align-items:center; gap:2px; background:#0f172a; border:1px solid #1e293b; border-radius:9px; padding:6px 10px; font-size:10px; color:#64748b; cursor:pointer; min-width:42px; }
+.wh-tipo-btn span { font-size:17px; }
+.wh-tipo-btn.active { background:rgba(124,92,255,.18); border-color:rgba(124,92,255,.5); color:#a78bfa; }
+.wh-reg-row { display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; }
+.wh-reg-input { flex:1; min-width:0; background:#0f172a; border:1px solid #1e293b; border-radius:9px; padding:9px 12px; color:#e2e8f0; font-size:13px; outline:none; }
+.wh-reg-input::placeholder { color:#334155; }
+.wh-reg-input:focus { border-color:rgba(124,92,255,.5); }
+.wh-reg-sm { width:78px; flex:none; }
+.wh-reg-select { background:#0f172a; border:1px solid #1e293b; border-radius:9px; padding:8px 10px; color:#e2e8f0; font-size:12px; }
+.wh-reg-add { background:#7c5cff; color:#fff; border:none; border-radius:9px; padding:9px 18px; font-size:13px; font-weight:800; cursor:pointer; white-space:nowrap; }
+.wh-reg-add:hover { background:#6d4fe0; }
+
+.wh-empty { text-align:center; padding:20px; color:#334155; font-size:12px; }
 `;
   const el = document.createElement("style");
-  el.id = "wh-styles";
+  el.id = "wh-styles-v2";
   document.head.appendChild(el);
   el.textContent = css;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function pct(part, total) {
-  if (!total) return 0;
-  return Math.round((part / total) * 100);
+function timeStr(e) {
+  const s = String(e.date || "");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return "";
+  const d = new Date(s);
+  if (isNaN(d)) return "";
+  return `${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
+}
+
+function dayLabel(isoDate) {
+  const d = new Date(isoDate + "T12:00:00");
+  const dow = (d.getDay() + 6) % 7; // 0=Mon
+  return { full: DAY_NAMES_FULL[dow], short: DAY_NAMES[dow], date: d.getDate(), month: MONTHS_SHORT[d.getMonth()] };
+}
+
+function tipoForEntry(e) {
+  const t = String(e._type || "otro");
+  return TIPO_MAP.get(t) || TIPO_MAP.get("otro");
+}
+
+function personChip(person) {
+  const cfg = PERSON_CFG[person] || PERSON_CFG.me;
+  return `<span class="wh-entry-person" style="background:${cfg.bg};color:${cfg.color};">${cfg.label}</span>`;
 }
 
 function deltaHtml(curr, prev) {
@@ -87,213 +209,431 @@ function deltaHtml(curr, prev) {
   return `<span class="wh-grand-delta ${cls}">${sign}${fmtPen(Math.abs(diff))}</span>`;
 }
 
-const TYPE_EMOJI = {
-  desayuno: "🌅", almuerzo: "🍛", cena: "🍗", mercado: "🛒",
-  transporte: "🚌", mascota: "🐾", casa_otros: "🧽", otro: "📦",
-};
-const TYPE_LABEL = {
-  desayuno: "Desayuno", almuerzo: "Almuerzo", cena: "Cena / noche",
-  mercado: "Mercado", transporte: "Transporte", mascota: "Mascotas",
-  casa_otros: "Casa / limpieza", otro: "Otros",
-};
-const PERSON_LABEL = { me: "Tú", fergis: "Fergis", casa: "Casa" };
-const PERSON_EMOJI = { me: "👤", fergis: "👩", casa: "🏠" };
+// ─── SVG bar chart ────────────────────────────────────────────────────────────
 
-// ─── Render ───────────────────────────────────────────────────────────────────
+function renderBarChart(dayEntries, weekKey) {
+  const mon = mondayOfWeek(weekKey);
+  const today = new Date().toISOString().split("T")[0];
+  const W = 294, CH = 60, LH = 20, H = CH + LH;
+  const barW = 28, gap = 14, x0 = 7;
 
-function renderPersonCards(summary) {
-  const persons = ["me", "fergis", "casa"];
-  return `<div class="wh-persons">` + persons.map((p) => {
-    const totals = summary[p];
-    const pctVal = pct(totals.total, summary.grand);
-    return `
-      <div class="wh-person-card">
-        <div class="wh-person-title">${PERSON_EMOJI[p]} ${PERSON_LABEL[p]}</div>
-        <div class="wh-person-amt">${fmtPen(totals.total)}</div>
-        <div class="wh-person-pct">${pctVal}%</div>
-      </div>`;
-  }).join("") + `</div>`;
-}
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(mon); d.setDate(mon.getDate() + i);
+    return d.toISOString().split("T")[0];
+  });
 
-function renderTypeBreakdown(summary, person) {
-  const totals = summary[person];
-  const types = ["desayuno", "almuerzo", "cena", "mercado", "transporte", "mascota", "casa_otros", "otro"];
-  const rows = types.filter((t) => (totals[t] || 0) > 0);
-  if (!rows.length) return "";
-  const maxAmt = Math.max(...rows.map((t) => totals[t]));
-  return `
-    <div class="wh-section">
-      <div class="wh-section-title">${PERSON_EMOJI[person]} ${PERSON_LABEL[person]}</div>
-      ${rows.map((t) => `
-        <div class="wh-row">
-          <div class="wh-row-emoji">${TYPE_EMOJI[t] || "📦"}</div>
-          <div class="wh-row-label">${TYPE_LABEL[t] || t}</div>
-          <div class="wh-row-bar"><div class="wh-row-bar-fill" style="width:${pct(totals[t], maxAmt)}%"></div></div>
-          <div class="wh-row-amt">${fmtPen(totals[t])}</div>
-        </div>`).join("")}
-    </div>`;
-}
+  const totals = days.map((dk) => {
+    const entries = dayEntries[dk] || [];
+    return { me: 0, fergis: 0, casa: 0, total: 0, entries: entries.map(e => ({ p: e._person, amt: Number(e.amount) || 0 })) };
+  });
+  totals.forEach((t, i) => {
+    for (const e of t.entries) {
+      t[e.p] = (t[e.p] || 0) + e.amt;
+      t.total += e.amt;
+    }
+  });
 
-function renderCompare(currSummary, prevSummary) {
-  if (!prevSummary) return "";
-  const curr = weekRangeLabel(_weekKey);
-  const prev = weekRangeLabel(prevWeekKey(_weekKey));
-  const persons = ["me", "fergis", "casa"];
+  const maxT = Math.max(...totals.map(t => t.total), 1);
 
-  function col(summary, label) {
-    return `
-      <div class="wh-compare-col">
-        <div class="wh-compare-wk">${label}</div>
-        ${persons.map((p) => `
-          <div class="wh-compare-row">
-            <span class="wh-compare-key">${PERSON_EMOJI[p]} ${PERSON_LABEL[p]}</span>
-            <span class="wh-compare-val">${fmtPen(summary[p].total)}</span>
-          </div>`).join("")}
-        <div class="wh-compare-row" style="margin-top:4px;border-top:1px solid #1e293b;padding-top:4px;">
-          <span class="wh-compare-key">Total</span>
-          <span class="wh-compare-val">${fmtPen(summary.grand)}</span>
-        </div>
-      </div>`;
-  }
+  const bars = days.map((dk, i) => {
+    const x = x0 + i * (barW + gap);
+    const t = totals[i];
+    const isToday = dk === today;
+    const lbl = dayLabel(dk);
+    const textFill = isToday ? "#a78bfa" : "#475569";
+
+    let barsEl = "";
+    if (t.total > 0) {
+      const totalH = Math.max(5, Math.round((t.total / maxT) * CH));
+      let curY = CH;
+      const parts = [
+        { key: "me",     color: "#7c5cff" },
+        { key: "casa",   color: "#10b981" },
+        { key: "fergis", color: "#f59e0b" },
+      ];
+      for (const { key, color } of parts) {
+        const h = t[key] > 0 ? Math.max(2, Math.round((t[key] / t.total) * totalH)) : 0;
+        if (h > 0) { curY -= h; barsEl += `<rect x="${x}" y="${curY}" width="${barW}" height="${h}" fill="${color}" rx="3"/>`; }
+      }
+      // Amount label above bar
+      if (totalH > 10) {
+        const labelY = CH - totalH - 3;
+        if (labelY > 2) {
+          const amtStr = t.total >= 100 ? `${Math.round(t.total)}` : t.total.toFixed(0);
+          barsEl += `<text x="${x + barW/2}" y="${labelY}" text-anchor="middle" font-size="8" fill="#94a3b8" font-family="system-ui">${amtStr}</text>`;
+        }
+      }
+    } else {
+      barsEl += `<rect x="${x}" y="${CH - 2}" width="${barW}" height="2" fill="#1e293b" rx="1"/>`;
+    }
+    // Today indicator dot
+    const dotEl = isToday ? `<circle cx="${x + barW/2}" cy="${CH + 13}" r="2.5" fill="#7c5cff"/>` : "";
+    const labelEl = `<text x="${x + barW/2}" y="${CH + (isToday ? 11 : 14)}" text-anchor="middle" font-size="${isToday ? 10 : 9}" fill="${textFill}" font-weight="${isToday ? 700 : 400}" font-family="system-ui">${lbl.short}</text>`;
+    return barsEl + dotEl + labelEl;
+  });
 
   return `
-    <div class="wh-section">
-      <div class="wh-section-title">📊 Comparativa</div>
-      <div class="wh-compare">
-        ${col(prevSummary, prev)}
-        ${col(currSummary, curr)}
+    <div class="wh-chart">
+      <div class="wh-chart-title">Gasto diario</div>
+      <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;">${bars.join("")}</svg>
+      <div class="wh-chart-legend">
+        <div class="wh-chart-legend-item"><div class="wh-chart-legend-dot" style="background:#7c5cff"></div>Yo</div>
+        <div class="wh-chart-legend-item"><div class="wh-chart-legend-dot" style="background:#10b981"></div>Casa</div>
+        <div class="wh-chart-legend-item"><div class="wh-chart-legend-dot" style="background:#f59e0b"></div>Fergis</div>
       </div>
     </div>`;
 }
 
-function renderQuickRegister() {
+// ─── Type breakdown ───────────────────────────────────────────────────────────
+
+function renderTypeBreakdown(dayEntries) {
+  const totals = {};
+  for (const entries of Object.values(dayEntries)) {
+    for (const e of entries) {
+      const t = e._type || "otro";
+      totals[t] = (totals[t] || 0) + (Number(e.amount) || 0);
+    }
+  }
+  const rows = Object.entries(totals).filter(([, v]) => v > 0).sort(([, a], [, b]) => b - a);
+  if (!rows.length) return "";
+  const maxAmt = rows[0][1];
+  return `
+    <div class="wh-breakdown">
+      <div class="wh-breakdown-title">Por tipo</div>
+      ${rows.map(([t, amt]) => {
+        const cfg = TIPO_MAP.get(t) || TIPO_MAP.get("otro");
+        return `
+          <div class="wh-brow">
+            <div class="wh-brow-emoji">${cfg.emoji}</div>
+            <div class="wh-brow-label">${cfg.label}</div>
+            <div class="wh-brow-bar"><div class="wh-brow-fill" style="width:${Math.round((amt/maxAmt)*100)}%"></div></div>
+            <div class="wh-brow-amt">${fmtPen(amt)}</div>
+          </div>`;
+      }).join("")}
+    </div>`;
+}
+
+// ─── Single entry ─────────────────────────────────────────────────────────────
+
+function renderEntry(e, dayKey) {
+  if (_editingId === e.id) return renderEntryEdit(e, dayKey);
+  if (_confirmDeleteId === e.id) return renderConfirmDelete(e);
+
+  const t = timeStr(e);
+  const tipo = tipoForEntry(e);
+  const amt = Number(e.amount) || 0;
+  const label = String(e.note || e.category || "—");
+
+  return `
+    <div class="wh-entry" data-entry-id="${e.id}">
+      <div class="wh-entry-time">${t || "——"}</div>
+      <div class="wh-entry-emoji">${tipo.emoji}</div>
+      <div class="wh-entry-info">
+        <div class="wh-entry-label">${escapeHtml(label)}</div>
+        ${personChip(e._person || "me")}
+      </div>
+      <div class="wh-entry-amt ${amt === 0 ? "wh-amt-zero" : ""}">${amt > 0 ? fmtPen(amt) : "s/p"}</div>
+      <div class="wh-entry-actions">
+        <button class="wh-act-btn" onclick="weeklyHouseEditStart('${e.id}')">✏️</button>
+        <button class="wh-act-btn wh-act-del" onclick="weeklyHouseDeleteConfirm('${e.id}')">×</button>
+      </div>
+    </div>`;
+}
+
+function renderEntryEdit(e, dayKey) {
+  const t = timeStr(e);
+  const amt = Number(e.amount) || 0;
+  const label = String(e.note || e.category || "");
+  const person = e._person || "me";
+
+  return `
+    <div class="wh-entry-edit">
+      <div class="wh-edit-row">
+        <input class="wh-edit-input wh-edit-input-desc" id="wh-ei-desc" value="${escapeHtml(label)}" placeholder="Descripción" />
+        <input class="wh-edit-input wh-edit-input-amt" id="wh-ei-amt" type="number" value="${amt > 0 ? amt : ""}" placeholder="S/" min="0" step="0.5" />
+        <input class="wh-edit-input wh-edit-input-time" id="wh-ei-time" type="time" value="${t || ""}" />
+      </div>
+      <div class="wh-edit-row">
+        <select class="wh-edit-select" id="wh-ei-person">
+          <option value="me"     ${person==="me"?"selected":""}>👤 Yo</option>
+          <option value="fergis" ${person==="fergis"?"selected":""}>👩 Fergis</option>
+          <option value="casa"   ${person==="casa"?"selected":""}>🏠 Casa</option>
+        </select>
+        <div class="wh-edit-actions">
+          <button class="wh-edit-save"   onclick="weeklyHouseSaveEdit('${e.id}','${dayKey}')">✓ Guardar</button>
+          <button class="wh-edit-cancel" onclick="weeklyHouseEditCancel()">Cancelar</button>
+          <button class="wh-edit-delete" onclick="weeklyHouseDeleteConfirm('${e.id}')">🗑</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderConfirmDelete(e) {
+  return `
+    <div class="wh-confirm-del">
+      <span class="wh-confirm-del-txt">¿Eliminar "${escapeHtml(String(e.note || e.category || "").substring(0,24))}"?</span>
+      <button class="wh-confirm-del-yes" onclick="weeklyHouseDeleteDo('${e.id}')">Eliminar</button>
+      <button class="wh-confirm-del-no"  onclick="weeklyHouseEditCancel()">No</button>
+    </div>`;
+}
+
+// ─── Day accordion ────────────────────────────────────────────────────────────
+
+function renderDay(dayKey, entries) {
+  const lbl = dayLabel(dayKey);
+  const today = new Date().toISOString().split("T")[0];
+  const isToday = dayKey === today;
+  const isOpen = _expandedDays.has(dayKey);
+  const dayTotal = entries.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const countTxt = entries.length > 0 ? `${entries.length} gasto${entries.length > 1 ? "s" : ""}` : "";
+
+  return `
+    <div class="wh-day ${isToday ? "wh-day-today" : ""}">
+      <div class="wh-day-header" onclick="weeklyHouseToggleDay('${dayKey}')">
+        <div class="wh-day-name-block">
+          <div class="wh-day-name ${isToday ? "wh-today" : ""}">${lbl.full}${isToday ? " · hoy" : ""}</div>
+          <div class="wh-day-date">${lbl.date} ${lbl.month}</div>
+        </div>
+        <div class="wh-day-right">
+          ${dayTotal > 0 ? `<div class="wh-day-total">${fmtPen(dayTotal)}</div>` : ""}
+          ${countTxt ? `<div class="wh-day-count">${countTxt}</div>` : ""}
+          <div class="wh-day-toggle ${isOpen ? "open" : ""}">▾</div>
+        </div>
+      </div>
+      ${isOpen ? `
+        <div class="wh-day-body">
+          <div class="wh-timeline">
+            ${entries.length
+              ? entries.map(e => renderEntry(e, dayKey)).join("")
+              : `<div class="wh-empty">Sin gastos este día</div>`}
+          </div>
+          <div class="wh-day-add">
+            <div class="wh-day-add-row">
+              <input class="wh-day-add-input" id="wh-quick-desc-${dayKey}" placeholder="¿Qué?" />
+              <input class="wh-day-add-input wh-day-add-amt" id="wh-quick-amt-${dayKey}" type="number" min="0" step="0.5" placeholder="S/" />
+              <button class="wh-day-add-btn" onclick="weeklyHouseQuickAdd('${dayKey}')">+ Agregar</button>
+            </div>
+          </div>
+        </div>
+      ` : ""}
+    </div>`;
+}
+
+// ─── Register form ────────────────────────────────────────────────────────────
+
+function renderRegister() {
   const mon = mondayOfWeek(_weekKey);
+  const sun = sundayOfWeek(_weekKey);
   const minDate = mon.toISOString().split("T")[0];
-  const sun = new Date(mon); sun.setDate(mon.getDate() + 6);
   const maxDate = sun.toISOString().split("T")[0];
   const todayStr = new Date().toISOString().split("T")[0];
-  const defaultDate = todayStr >= minDate && todayStr <= maxDate ? todayStr : maxDate;
+  const def = todayStr >= minDate && todayStr <= maxDate ? todayStr : maxDate;
+  const nowTime = new Date().toTimeString().slice(0, 5);
+
+  const tipoBtns = TIPO_OPTIONS.map(t => `
+    <button class="wh-tipo-btn ${_registerTipo === t.id ? "active" : ""}" onclick="weeklyHouseSetTipo('${t.id}')">
+      <span>${t.emoji}</span>${t.label}
+    </button>`).join("");
 
   return `
     <div class="wh-register">
       <div class="wh-register-title">✏️ Registrar gasto</div>
-      <div class="wh-register-row">
-        <input id="wh-desc" class="wh-input" placeholder="¿Qué compraste?" autocomplete="off" />
+      <div class="wh-tipo-row">${tipoBtns}</div>
+      <div class="wh-reg-row">
+        <input id="wh-reg-desc" class="wh-reg-input" placeholder="¿Qué compraste / pagaste?" autocomplete="off" />
       </div>
-      <div class="wh-register-row">
-        <input id="wh-amt" class="wh-input wh-input-sm" type="number" min="0" step="0.5" placeholder="S/ (opcional)" />
-        <select id="wh-person" class="wh-select">
+      <div class="wh-reg-row">
+        <input id="wh-reg-amt"    class="wh-reg-input wh-reg-sm" type="number" min="0" step="0.5" placeholder="S/" />
+        <input id="wh-reg-time"   class="wh-reg-input wh-reg-sm" type="time" value="${nowTime}" />
+        <input id="wh-reg-date"   class="wh-reg-input wh-reg-sm" type="date" value="${def}" min="${minDate}" max="${maxDate}" />
+        <select id="wh-reg-person" class="wh-reg-select">
           <option value="me">👤 Yo</option>
           <option value="fergis">👩 Fergis</option>
           <option value="casa">🏠 Casa</option>
         </select>
-        <input id="wh-date" class="wh-input wh-input-sm" type="date" value="${defaultDate}" min="${minDate}" max="${maxDate}" />
-        <button class="wh-btn-add" onclick="weeklyHouseAddEntry()">+ Agregar</button>
+        <button class="wh-reg-add" onclick="weeklyHouseRegister()">Agregar</button>
       </div>
     </div>`;
 }
 
-// ─── Public render entry point ────────────────────────────────────────────────
+// ─── Main render ──────────────────────────────────────────────────────────────
 
 export function renderWeeklyHouseTab() {
   ensureStyles();
 
   if (typeof state === "undefined") return `<div class="wh-empty">Estado no disponible.</div>`;
 
-  const summary = buildWeekSummary(_weekKey, state, {
-    triggerAiClassify: true,
-    onClassified: () => {
-      try { if (typeof renderFinance === "function") renderFinance(); } catch {}
-    },
-  });
-
-  const prevKey = prevWeekKey(_weekKey);
-  const prevSummary = buildWeekSummary(prevKey, state);
-
   const isCurrentWeek = _weekKey === currentWeekKey();
-  const nextDisabled = isCurrentWeek ? 'disabled style="opacity:.4;cursor:not-allowed;"' : "";
+  const prevKey = prevWeekKey(_weekKey);
 
-  const html = `
-    <div class="wh-wrap">
+  const dayEntries = buildDayEntries(_weekKey, state);
+  const prevDayEntries = buildDayEntries(prevKey, state);
+
+  const grand = Object.values(dayEntries).flat().reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const prevGrand = Object.values(prevDayEntries).flat().reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+  // Person totals
+  const personTotals = { me: 0, fergis: 0, casa: 0 };
+  for (const entries of Object.values(dayEntries)) for (const e of entries) personTotals[e._person || "me"] += Number(e.amount) || 0;
+
+  const mon = mondayOfWeek(_weekKey);
+  const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(mon); d.setDate(mon.getDate() + i); return d.toISOString().split("T")[0]; });
+
+  const personChips = Object.entries(personTotals).filter(([,v]) => v > 0).map(([p, v]) => {
+    const cfg = PERSON_CFG[p];
+    return `<span class="wh-person-chip" style="background:${cfg.bg};color:${cfg.color};">${cfg.label} ${fmtPen(v)}</span>`;
+  }).join("");
+
+  return `
+    <div class="wh">
       <div class="wh-nav">
         <button class="wh-nav-btn" onclick="weeklyHouseNav('prev')">← Ant.</button>
         <div class="wh-nav-label">
           <div class="wh-nav-title">🏠 Semana de Casa</div>
           <div class="wh-nav-sub">${weekRangeLabel(_weekKey)}</div>
         </div>
-        <button class="wh-nav-btn" onclick="weeklyHouseNav('next')" ${nextDisabled}>Sig. →</button>
+        <button class="wh-nav-btn" onclick="weeklyHouseNav('next')" ${isCurrentWeek ? "disabled" : ""}>Sig. →</button>
       </div>
+
+      ${renderBarChart(dayEntries, _weekKey)}
 
       <div class="wh-grand">
-        <div>
-          <div class="wh-grand-label">Total de la semana</div>
-          <div class="wh-grand-amt">${fmtPen(summary.grand)}</div>
+        <div class="wh-grand-left">
+          <div class="wh-grand-label">Total semana</div>
+          <div class="wh-grand-amt">${fmtPen(grand)}</div>
+          <div class="wh-person-chips">${personChips}</div>
         </div>
-        ${deltaHtml(summary.grand, prevSummary.grand)}
+        ${deltaHtml(grand, prevGrand)}
       </div>
 
-      ${summary.grand === 0
-        ? `<div class="wh-empty">No hay gastos registrados esta semana.<br>Usa el formulario de abajo para agregar.</div>`
-        : `
-          ${renderPersonCards(summary)}
-          ${["me", "fergis", "casa"].map((p) => renderTypeBreakdown(summary, p)).join("")}
-          ${renderCompare(summary, prevSummary)}
-        `}
+      ${renderTypeBreakdown(dayEntries)}
 
-      ${renderQuickRegister()}
+      ${days.map(dk => renderDay(dk, dayEntries[dk] || [])).join("")}
+
+      ${renderRegister()}
     </div>`;
-
-  return html;
 }
 
-// ─── Global handlers (called from onclick) ───────────────────────────────────
+// ─── Global handlers ──────────────────────────────────────────────────────────
 
-window.weeklyHouseNav = function (dir) {
+function rerender() { try { if (typeof renderFinance === "function") renderFinance(); } catch {} }
+
+window.weeklyHouseNav = function(dir) {
   if (dir === "prev") _weekKey = prevWeekKey(_weekKey);
-  else if (dir === "next") {
-    const nk = nextWeekKey ? nextWeekKey(_weekKey) : _weekKey;
-    if (nk > currentWeekKey()) return;
-    _weekKey = nk;
-  }
-  try { if (typeof renderFinance === "function") renderFinance(); } catch {}
+  else if (dir === "next" && _weekKey < currentWeekKey()) _weekKey = nextWeekKey(_weekKey);
+  _editingId = null; _confirmDeleteId = null;
+  rerender();
 };
 
-window.weeklyHouseAddEntry = function () {
-  const desc = (document.getElementById("wh-desc")?.value || "").trim();
-  if (!desc) { document.getElementById("wh-desc")?.focus(); return; }
+window.weeklyHouseToggleDay = function(dayKey) {
+  if (_expandedDays.has(dayKey)) _expandedDays.delete(dayKey);
+  else _expandedDays.add(dayKey);
+  rerender();
+};
 
-  const amtRaw = parseFloat(document.getElementById("wh-amt")?.value || "0");
-  const amount = isNaN(amtRaw) ? 0 : amtRaw;
-  const paidBy = document.getElementById("wh-person")?.value || "me";
-  const dateVal = document.getElementById("wh-date")?.value || new Date().toISOString().split("T")[0];
+window.weeklyHouseSetTipo = function(tipo) {
+  _registerTipo = tipo;
+  // Just update the button styles without full re-render
+  document.querySelectorAll(".wh-tipo-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("onclick")?.includes(`'${tipo}'`));
+  });
+};
 
-  if (typeof state === "undefined") return;
+window.weeklyHouseEditStart = function(id) {
+  _editingId = id; _confirmDeleteId = null; rerender();
+};
 
-  const id = `wh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const entry = {
-    id,
+window.weeklyHouseEditCancel = function() {
+  _editingId = null; _confirmDeleteId = null; rerender();
+};
+
+window.weeklyHouseSaveEdit = function(id, dayKey) {
+  if (!Array.isArray(state?.financeLedger)) return;
+  const idx = state.financeLedger.findIndex(e => e.id === id);
+  if (idx < 0) return;
+
+  const desc  = document.getElementById("wh-ei-desc")?.value.trim() || "";
+  const amt   = parseFloat(document.getElementById("wh-ei-amt")?.value || "0") || 0;
+  const tVal  = document.getElementById("wh-ei-time")?.value || "";
+  const paidBy = document.getElementById("wh-ei-person")?.value || "me";
+
+  let dateStr = dayKey;
+  if (tVal) dateStr = `${dayKey}T${tVal}:00`;
+
+  state.financeLedger[idx] = { ...state.financeLedger[idx], note: desc, amount: amt, paidBy, date: dateStr };
+  try { localStorage.setItem("memorycarl_v2_finance_ledger", JSON.stringify(state.financeLedger)); } catch {}
+  _editingId = null;
+  rerender();
+};
+
+window.weeklyHouseDeleteConfirm = function(id) {
+  _confirmDeleteId = id; _editingId = null; rerender();
+};
+
+window.weeklyHouseDeleteDo = function(id) {
+  if (!Array.isArray(state?.financeLedger)) return;
+  state.financeLedger = state.financeLedger.filter(e => e.id !== id);
+  try { localStorage.setItem("memorycarl_v2_finance_ledger", JSON.stringify(state.financeLedger)); } catch {}
+  _confirmDeleteId = null;
+  rerender();
+};
+
+window.weeklyHouseQuickAdd = function(dayKey) {
+  const descEl = document.getElementById(`wh-quick-desc-${dayKey}`);
+  const amtEl  = document.getElementById(`wh-quick-amt-${dayKey}`);
+  const desc   = descEl?.value.trim() || "";
+  if (!desc) { descEl?.focus(); return; }
+
+  const amt = parseFloat(amtEl?.value || "0") || 0;
+  _saveEntry({ desc, amt, dayKey, time: "", person: "me", tipo: "otro" });
+  if (descEl) descEl.value = "";
+  if (amtEl)  amtEl.value = "";
+  if (!_expandedDays.has(dayKey)) _expandedDays.add(dayKey);
+  rerender();
+};
+
+window.weeklyHouseRegister = function() {
+  const desc   = document.getElementById("wh-reg-desc")?.value.trim() || "";
+  if (!desc) { document.getElementById("wh-reg-desc")?.focus(); return; }
+
+  const amt    = parseFloat(document.getElementById("wh-reg-amt")?.value || "0") || 0;
+  const time   = document.getElementById("wh-reg-time")?.value || "";
+  const date   = document.getElementById("wh-reg-date")?.value || new Date().toISOString().split("T")[0];
+  const person = document.getElementById("wh-reg-person")?.value || "me";
+
+  _saveEntry({ desc, amt, dayKey: date, time, person, tipo: _registerTipo });
+
+  document.getElementById("wh-reg-desc").value = "";
+  document.getElementById("wh-reg-amt").value = "";
+  if (!_expandedDays.has(date)) _expandedDays.add(date);
+  rerender();
+};
+
+function _tipoToCategory(tipo) {
+  if (tipo === "desayuno")   return { category: "Comida en la calle", note: (d) => `🍽️ Desayuno · ${d}` };
+  if (tipo === "almuerzo")   return { category: "Comida en la calle", note: (d) => `🍽️ Almuerzo · ${d}` };
+  if (tipo === "cena")       return { category: "Comida en la calle", note: (d) => `🍽️ Cena · ${d}` };
+  if (tipo === "mercado")    return { category: "Mercado",    note: (d) => d };
+  if (tipo === "transporte") return { category: "Transporte", note: (d) => d };
+  if (tipo === "mascota")    return { category: "Mascotas",   note: (d) => d };
+  return                            { category: "Semana de Casa", note: (d) => d };
+}
+
+function _saveEntry({ desc, amt, dayKey, time, person, tipo }) {
+  if (!Array.isArray(state?.financeLedger)) state.financeLedger = [];
+  const { category, note } = _tipoToCategory(tipo || "otro");
+  const dateStr = time ? `${dayKey}T${time}:00` : dayKey;
+  state.financeLedger.push({
+    id: `wh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     type: "expense",
-    category: "Semana de Casa",
-    date: dateVal,
-    amount: amount || 0,
-    note: desc,
+    category,
+    date: dateStr,
+    amount: amt,
+    note: note(desc),
     accountId: state.financePrimaryAccountId || "",
     source: "weekly_house",
-    paidBy,
+    paidBy: person,
     archived: false,
-  };
-
-  if (!Array.isArray(state.financeLedger)) state.financeLedger = [];
-  state.financeLedger.push(entry);
-
-  // Persist
+  });
   try { localStorage.setItem("memorycarl_v2_finance_ledger", JSON.stringify(state.financeLedger)); } catch {}
-
-  // Clear form
-  const descEl = document.getElementById("wh-desc");
-  const amtEl = document.getElementById("wh-amt");
-  if (descEl) descEl.value = "";
-  if (amtEl) amtEl.value = "";
-
-  try { if (typeof renderFinance === "function") renderFinance(); } catch {}
-};
+}
