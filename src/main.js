@@ -378,6 +378,7 @@ import { getTransitSwissSignals, swissTransitsAvailable, getSwissDailyCached, sw
 import "./finance/neuron_financiera.js";
 import { checkMovementAnomaly } from "./finance/finance_habits.js";
 import { renderQuincenaPlanSection, quincenaPlanCardFor, renderRoadmapTab } from "./finance/finance_quincena_ui.js";
+import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js";
 import { computeQuincenaPlan } from "./finance/finance_quincena_plan.js";
 import { commitmentCardSpark, ensureCommitmentSparkStyles } from "./finance/finance_commitment_profile_ui.js";
 import "./sleep_radial_chart.js";
@@ -24324,6 +24325,7 @@ function viewFinance(){
       <button class="finTopTab ${state.financeSubTab==="commitments"?"active":""}" onclick="setFinanceSubTab('commitments')">Compromisos</button>
       <button class="finTopTab ${state.financeSubTab==="roadmap"?"active":""}" onclick="setFinanceSubTab('roadmap')">🗺️ Hoja de Ruta</button>
       <button class="finTopTab ${state.financeSubTab==="neuronal"?"active":""}" onclick="setFinanceSubTab('neuronal')">🧠 Mapa Neuronal</button>
+      <button class="finTopTab ${state.financeSubTab==="semana"?"active":""}" onclick="setFinanceSubTab('semana')">🏠 Semana</button>
     </div>
   `;
 
@@ -24599,6 +24601,7 @@ function viewFinance(){
   const missionHtml = renderFinanceMissionControl();
 
   const roadmapHtml = (typeof renderFinanceRoadmapTab === 'function') ? renderFinanceRoadmapTab() : '';
+  const semanaHtml = state.financeSubTab === "semana" ? renderWeeklyHouseTab() : '';
 
   const neuronalHtml = (typeof renderMapaNeuronal === 'function') ? renderMapaNeuronal() : '';
 
@@ -24617,8 +24620,9 @@ function viewFinance(){
             : (state.financeSubTab==="mission" ? missionHtml
               : (state.financeSubTab==="roadmap" ? roadmapHtml
                 : (state.financeSubTab==="neuronal" ? neuronalHtml
-                  : (state.financeSubTab==="stats" ? statsHtml
-                    : (state.financeSubTab==="crypto" ? cryptoHtml : principalHtml)))))))));
+                  : (state.financeSubTab==="semana" ? semanaHtml
+                    : (state.financeSubTab==="stats" ? statsHtml
+                      : (state.financeSubTab==="crypto" ? cryptoHtml : principalHtml))))))))));
 
   return `
     ${topTabs}

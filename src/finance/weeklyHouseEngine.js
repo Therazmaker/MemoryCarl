@@ -1,0 +1,338 @@
+/**
+ * weeklyHouseEngine.js — Motor de la Semana de Casa
+ * MemoryCarl · Finanzas
+ *
+ * Agrega gastos e ítems de canasta por semana ISO (lunes–domingo),
+ * clasifica cada ítem en dimensiones de persona (tú / fergis / casa)
+ * y tipo de gasto (desayuno / almuerzo / cena / mercado / transporte / mascota / otro),
+ * con clasificación local primero y haiku como fallback para cosas no reconocidas.
+ */
+
+import { classifyProductName } from "../shopping/productGroups.js";
+import { STREET_CATEGORY, mealTypeOf } from "./streetFood.js";
+import { claudeCallParams, claudeReplyText } from "../services/claudeModels.js";
+import { getClaudeSettings } from "../services/claudeClient.js";
+
+const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
+
+// ─── ISO week helpers ─────────────────────────────────────────────────────────
+
+/** Returns "YYYY-WNN" for a date string or Date. */
+export function isoWeekKey(date) {
+  const d = date instanceof Date ? date : new Date(date);
+  if (isNaN(d)) return null;
+  // Thursday of the week (ISO week belongs to the year of its Thursday)
+  const thu = new Date(d);
+  thu.setDate(d.getDate() - ((d.getDay() + 6) % 7) + 3);
+  const year = thu.getFullYear();
+  const jan4 = new Date(year, 0, 4);
+  const weekNum = Math.round(((thu - jan4) / 86400000 + ((jan4.getDay() + 6) % 7)) / 7) + 1;
+  return `${year}-W${String(weekNum).padStart(2, "0")}`;
+}
+
+/** Monday of the ISO week given its key. */
+export function mondayOfWeek(wk) {
+  const [yearStr, wStr] = wk.split("-W");
+  const year = parseInt(yearStr, 10);
+  const week = parseInt(wStr, 10);
+  // Jan 4 is always in week 1
+  const jan4 = new Date(year, 0, 4);
+  const monday = new Date(jan4);
+  monday.setDate(jan4.getDate() - ((jan4.getDay() + 6) % 7) + (week - 1) * 7);
+  return monday;
+}
+
+/** Sunday of the ISO week. */
+export function sundayOfWeek(wk) {
+  const mon = mondayOfWeek(wk);
+  const sun = new Date(mon);
+  sun.setDate(mon.getDate() + 6);
+  return sun;
+}
+
+/** Format "YYYY-WNN" to "12 – 18 Dic 2025". */
+export function weekRangeLabel(wk) {
+  if (!wk) return "";
+  const mon = mondayOfWeek(wk);
+  const sun = sundayOfWeek(wk);
+  const months = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+  const dEnd = sun.getDate();
+  const mEnd = months[sun.getMonth()];
+  const yEnd = sun.getFullYear();
+  const dSta = mon.getDate();
+  const mSta = months[mon.getMonth()];
+  if (mSta === mEnd && mon.getFullYear() === yEnd) return `${dSta} – ${dEnd} ${mEnd} ${yEnd}`;
+  if (mon.getFullYear() === yEnd) return `${dSta} ${mSta} – ${dEnd} ${mEnd} ${yEnd}`;
+  return `${dSta} ${mSta} ${mon.getFullYear()} – ${dEnd} ${mEnd} ${yEnd}`;
+}
+
+/** Today's ISO week key. */
+export function currentWeekKey() {
+  return isoWeekKey(new Date());
+}
+
+/** Prev / next week key. */
+export function prevWeekKey(wk) {
+  const mon = mondayOfWeek(wk);
+  const prev = new Date(mon);
+  prev.setDate(mon.getDate() - 7);
+  return isoWeekKey(prev);
+}
+export function nextWeekKey(wk) {
+  const mon = mondayOfWeek(wk);
+  const nxt = new Date(mon);
+  nxt.setDate(mon.getDate() + 7);
+  return isoWeekKey(nxt);
+}
+
+// ─── Classification logic ─────────────────────────────────────────────────────
+
+/**
+ * Spending dimension: who it belongs to.
+ * "me" | "fergis" | "casa"
+ */
+function personDimension(entry) {
+  const paid = String(entry.paidBy || "").toLowerCase();
+  if (paid === "fergis") return "fergis";
+
+  // If it's a shopping basket entry we check the category
+  const cat = String(entry.category || "").toLowerCase();
+  const note = String(entry.note || "").toLowerCase();
+
+  if (cat.includes("limpieza") || cat.includes("higiene") || cat.includes("mascotas") ||
+      cat.includes("bebé") || cat.includes("bebe") || note.includes("casa") ||
+      entry.source === "shopping") {
+    // Mercado items are "casa" unless paidBy fergis
+    return "casa";
+  }
+  return "me";
+}
+
+/**
+ * Spending type: what kind of expense.
+ * "desayuno" | "almuerzo" | "cena" | "mercado" | "transporte" | "mascota" | "otro"
+ */
+function typeDimension(entry, productGroup) {
+  const cat = String(entry.category || "").toLowerCase();
+  const note = String(entry.note || "").toLowerCase();
+
+  // Street food — use existing meal classification
+  if (cat.includes("comida en la calle") || cat === STREET_CATEGORY.toLowerCase()) {
+    const mt = mealTypeOf(entry);
+    if (mt === "desayuno") return "desayuno";
+    if (mt === "almuerzo") return "almuerzo";
+    if (mt === "cena") return "cena";
+    return "cena"; // snack/otro → cena bucket for now
+  }
+
+  // Transport
+  if (cat.includes("transporte") || note.includes("metro") || note.includes("bus") ||
+      note.includes("taxi") || note.includes("uber") || note.includes("metropolitano")) {
+    return "transporte";
+  }
+
+  // Pets
+  if (cat.includes("mascotas") || productGroup === "Mascotas") return "mascota";
+
+  // Shopping / mercado
+  if (entry.source === "shopping") {
+    if (!productGroup) return "mercado";
+    if (["Panadería", "Lácteos y huevos", "Bebidas"].includes(productGroup)) return "desayuno";
+    if (["Carnes", "Pollo", "Pescados y mariscos", "Verduras", "Frutas", "Abarrotes",
+         "Comida preparada"].includes(productGroup)) return "almuerzo";
+    if (["Snacks y dulces", "Embutidos"].includes(productGroup)) return "cena";
+    if (["Limpieza", "Higiene personal", "Bebé y niños"].includes(productGroup)) return "casa_otros";
+    return "mercado";
+  }
+
+  // Finance ledger categories
+  if (cat.includes("mercado") || cat.includes("supermercado") || cat.includes("canasta")) return "mercado";
+  if (cat.includes("comida") || cat.includes("restaurante") || cat.includes("almuerzo")) return "almuerzo";
+  if (cat.includes("desayuno")) return "desayuno";
+  if (cat.includes("cena")) return "cena";
+
+  return "otro";
+}
+
+// ─── AI classification cache ──────────────────────────────────────────────────
+
+const CACHE_KEY = "memorycarl_week_class_dict";
+
+function loadClassCache() {
+  try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "{}"); } catch { return {}; }
+}
+function saveClassCache(dict) {
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify(dict)); } catch {}
+}
+
+/** Classify unknown product names with haiku. Returns updated cache dict. */
+async function classifyWithAI(names) {
+  if (!names.length) return {};
+  const settings = getClaudeSettings();
+  if (!settings.apiKey) return {};
+
+  const model = "claude-haiku-5-5";
+  const { body, timeoutMs } = claudeCallParams(model, { maxTokens: 512, effort: "low" });
+
+  const groups = ["Panadería", "Lácteos y huevos", "Bebidas", "Carnes", "Pollo",
+    "Pescados y mariscos", "Verduras", "Frutas", "Abarrotes", "Embutidos",
+    "Snacks y dulces", "Comida preparada", "Limpieza", "Higiene personal",
+    "Bebé y niños", "Mascotas", "Otros"];
+
+  const prompt = `Clasifica estos productos en uno de los grupos: ${groups.join(", ")}.
+Responde solo con JSON: {"nombre exacto": "Grupo"}.
+Productos: ${names.map((n) => `"${n}"`).join(", ")}`;
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const resp = await fetch(ANTHROPIC_API_URL, {
+      method: "POST",
+      signal: ctrl.signal,
+      headers: { "content-type": "application/json", "x-api-key": settings.apiKey, "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({ model, ...body, messages: [{ role: "user", content: prompt }] }),
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return {};
+    const data = await resp.json();
+    const text = claudeReplyText(data);
+    const match = text.match(/\{[\s\S]*\}/);
+    if (!match) return {};
+    return JSON.parse(match[0]);
+  } catch {
+    return {};
+  }
+}
+
+// ─── Main aggregation ─────────────────────────────────────────────────────────
+
+/**
+ * Line item in the weekly breakdown.
+ * @typedef {{ label: string, amount: number, group: string, person: string, type: string, source: string, date: string }} WeekLine
+ */
+
+/**
+ * Weekly summary totals for a person / type dimension.
+ * @typedef {{ total: number, desayuno: number, almuerzo: number, cena: number, mercado: number, transporte: number, mascota: number, otro: number }} TypeTotals
+ */
+
+/**
+ * Full weekly aggregation result.
+ * @typedef {{ weekKey: string, me: TypeTotals, fergis: TypeTotals, casa: TypeTotals, grand: number, lines: WeekLine[] }} WeekSummary
+ */
+
+function emptyTotals() {
+  return { total: 0, desayuno: 0, almuerzo: 0, cena: 0, mercado: 0, transporte: 0, mascota: 0, casa_otros: 0, otro: 0 };
+}
+
+function addToTotals(totals, type, amount) {
+  const t = type in totals ? type : "otro";
+  totals[t] = (totals[t] || 0) + amount;
+  totals.total = (totals.total || 0) + amount;
+}
+
+/**
+ * Builds the weekly summary from state.financeLedger + state.inventoryLots.
+ * Returns synchronously from the rule-based classifier; call with `triggerAiClassify` to
+ * also kick off a background AI pass for unknowns (updates the cache and re-renders).
+ *
+ * @param {string} weekKey - ISO week key e.g. "2025-W50"
+ * @param {object} state - app state
+ * @param {{ triggerAiClassify?: boolean, onClassified?: () => void }} [opts]
+ * @returns {WeekSummary}
+ */
+export function buildWeekSummary(weekKey, state, opts = {}) {
+  const mon = mondayOfWeek(weekKey);
+  const sun = sundayOfWeek(weekKey);
+  const inWeek = (d) => { const dt = d instanceof Date ? d : new Date(d); return dt >= mon && dt <= sun; };
+
+  const classCache = loadClassCache();
+  const result = { weekKey, me: emptyTotals(), fergis: emptyTotals(), casa: emptyTotals(), grand: 0, lines: [] };
+
+  const unknowns = new Set();
+
+  // ─── Finance ledger entries ─────────────────────────────────────────────────
+  const ledger = Array.isArray(state.financeLedger) ? state.financeLedger : [];
+  for (const e of ledger) {
+    if (e.archived) continue;
+    const amount = Number(e.amount) || 0;
+    if (amount <= 0) continue;
+    if (!inWeek(e.date)) continue;
+
+    const name = String(e.note || e.category || "");
+    const pg = classifyProductName(name) || classCache[name.toLowerCase()] || null;
+    if (!pg && name && !classifyProductName(name)) unknowns.add(name.toLowerCase());
+
+    const person = personDimension(e);
+    const type = typeDimension(e, pg);
+    const bucket = result[person] || result.me;
+    addToTotals(bucket, type, amount);
+    result.grand += amount;
+    result.lines.push({ label: name || e.category, amount, group: pg || "Otros", person, type, source: "ledger", date: e.date });
+  }
+
+  // ─── Inventory lots (basket items) ─────────────────────────────────────────
+  const lots = Array.isArray(state.inventoryLots) ? state.inventoryLots : [];
+  // Lots don't carry amount directly, group by sourceListId → find ledger entry for price
+  // Build a map: sourceListId → ledger entry amount
+  const listAmountMap = new Map();
+  for (const e of ledger) {
+    if (e.source === "shopping" && e.sourceListId) {
+      listAmountMap.set(e.sourceListId, (listAmountMap.get(e.sourceListId) || 0) + (Number(e.amount) || 0));
+    }
+  }
+
+  // Build a count map per sourceListId to split amount equally
+  const listCountMap = new Map();
+  for (const lot of lots) {
+    if (lot.sourceListId) listCountMap.set(lot.sourceListId, (listCountMap.get(lot.sourceListId) || 0) + 1);
+  }
+
+  for (const lot of lots) {
+    if (!inWeek(lot.boughtAt)) continue;
+    const name = String(lot.name || "");
+    const pg = classifyProductName(name) || lot.category || classCache[name.toLowerCase()] || null;
+    if (!pg && name) unknowns.add(name.toLowerCase());
+
+    // Approximate per-item amount
+    const totalListAmt = listAmountMap.get(lot.sourceListId) || 0;
+    const listCount = listCountMap.get(lot.sourceListId) || 1;
+    const amount = totalListAmt > 0 ? Math.round((totalListAmt / listCount) * 100) / 100 : 0;
+
+    const mockEntry = { paidBy: "me", category: pg || lot.category || "", source: "shopping", note: name, sourceListId: lot.sourceListId };
+    const person = personDimension(mockEntry);
+    const type = typeDimension(mockEntry, pg);
+    const bucket = result[person] || result.me;
+    addToTotals(bucket, type, amount);
+    result.grand += amount;
+    result.lines.push({ label: name, amount, group: pg || lot.category || "Otros", person, type, source: "basket", date: lot.boughtAt });
+  }
+
+  // ─── Kick off AI classification for unknowns ────────────────────────────────
+  if (opts.triggerAiClassify && unknowns.size > 0 && opts.onClassified) {
+    const newUnknowns = [...unknowns].filter((n) => !(n in classCache));
+    if (newUnknowns.length > 0) {
+      classifyWithAI(newUnknowns.slice(0, 20)).then((aiResult) => {
+        const updated = { ...classCache };
+        for (const [k, v] of Object.entries(aiResult)) updated[k.toLowerCase()] = v;
+        saveClassCache(updated);
+        opts.onClassified();
+      });
+    }
+  }
+
+  return result;
+}
+
+/** Returns sorted array of distinct ISO week keys that have data in the ledger. */
+export function weeksWithData(state) {
+  const ledger = Array.isArray(state.financeLedger) ? state.financeLedger : [];
+  const lots = Array.isArray(state.inventoryLots) ? state.inventoryLots : [];
+  const keys = new Set();
+  for (const e of ledger) { const wk = isoWeekKey(e.date); if (wk) keys.add(wk); }
+  for (const lot of lots) { const wk = isoWeekKey(lot.boughtAt); if (wk) keys.add(wk); }
+  return [...keys].sort((a, b) => (a < b ? 1 : -1)); // newest first
+}
+
+/** Format currency. */
+export const fmtPen = (n) => `S/ ${(Number(n) || 0).toFixed(2)}`;
