@@ -471,7 +471,10 @@ export function renderWeeklyHouseTab() {
   const prevDayEntries = buildDayEntries(prevKey, state);
 
   const grand = Object.values(dayEntries).flat().reduce((s, e) => s + (Number(e.amount) || 0), 0);
-  const prevGrand = Object.values(prevDayEntries).flat().reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const prevAllEntries = Object.values(prevDayEntries).flat();
+  // Solo comparar si la semana anterior tiene entradas registradas desde esta vista
+  const prevHasWhData = prevAllEntries.some(e => e.source === "weekly_house");
+  const prevGrand = prevHasWhData ? prevAllEntries.reduce((s, e) => s + (Number(e.amount) || 0), 0) : 0;
 
   // Person totals
   const personTotals = { me: 0, fergis: 0, casa: 0 };
