@@ -10,7 +10,7 @@ import {
   buildWeekSummary, buildDayEntries,
   currentWeekKey, prevWeekKey, nextWeekKey,
   weekRangeLabel, mondayOfWeek, sundayOfWeek, isoWeekKey, fmtPen,
-} from "./weeklyHouseEngine.js";
+} from "./weeklyHouseEngine.js?v=2103";
 
 // ─── Module state ─────────────────────────────────────────────────────────────
 let _weekKey = currentWeekKey();
@@ -674,7 +674,7 @@ function rerender() {
   try {
     if (typeof window.renderApp === "function") window.renderApp();
     else if (typeof renderFinance === "function") renderFinance();
-  } catch {}
+  } catch(e) { console.error("[weeklyHouse] rerender failed:", e); }
 }
 
 window.weeklyHouseNav = function(dir) {
@@ -798,7 +798,9 @@ window.weeklyHouseSaveEdit = function(id, dayKey) {
     pending_price: amt > 0 ? undefined : (wasRaw.pending_price || undefined),
   };
   try { localStorage.setItem("memorycarl_v2_finance_ledger", JSON.stringify(state.financeLedger)); } catch {}
+  console.log("[weeklyHouse] saved entry:", { id, _editTipo, _editLugar, _editPerson, amt, desc, category, note: state.financeLedger[idx].note });
   _editingId = null;
+  try { window.__MC_WEEK_CTX__?.toast?.("✓ Guardado", "ok"); } catch(_e) {}
   rerender();
 };
 
