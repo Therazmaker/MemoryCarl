@@ -3468,7 +3468,7 @@ function bottomNav(){
   `;
 
   const mkMore = () => `
-    <button class="bn ${(["reminders","calendar","learn","settings"].includes(state.tab) || state.moreOpen) ? "active" : ""}" data-more="1" aria-label="Más">
+    <button class="bn ${(["reminders","calendar","learn","settings","house"].includes(state.tab) || state.moreOpen) ? "active" : ""}" data-more="1" aria-label="Más">
       <div class="bnIcon">⋯</div>
       <div class="bnLabel">Más</div>
     </button>
@@ -3479,7 +3479,7 @@ function bottomNav(){
       ${mk("home","🏠","Home")}
       ${mk("neurochat","🧠","NeuroChat")}
       ${/* mk("semana","🍽️","Semana") — comentado para dar paso a NeuroChat */ ""}
-      ${mk("house","🧹","Casa")}
+      ${mk("weekhouse","🏠","Semana")}
       ${mk("agenda","🗓️","Mi Día")}
       ${mk("shopping","🛒","Compras")}
       ${mk("finance","💰","Finanzas")}
@@ -3511,6 +3511,7 @@ function renderMoreModal(){
         </div>
 
         <div class="list" style="margin-top:12px;">
+          ${mk("house","🧹","Casa","Limpieza y zonas del hogar")}
           ${mk("reminders","✨","Magic ToDo","Tareas que se desarman en pasos")}
           ${mk("routines","📝","Rutinas","Tus rutinas con hora (salen en Mi Día)")}
           ${mk("calendar","📅","Calendario","Dibuja X, notas")}
@@ -3549,6 +3550,7 @@ function view(){
         ${state.tab==="shopping" ? viewShopping() : ""}
         ${state.tab==="reminders" ? viewReminders() : ""}
         ${state.tab==="house" ? viewHouse() : ""}
+        ${state.tab==="weekhouse" ? renderWeeklyHouseTab() : ""}
         ${state.tab==="calendar" ? viewCalendar() : ""}
         ${state.tab==="learn" ? viewLearn() : ""}
         ${state.tab==="insights" ? viewInsights() : ""}
@@ -4986,7 +4988,7 @@ function openLiquidityTrainingModal() {
   // FAB action per tab (disabled on Learn)
   const fab = root.querySelector("#fab");
   if(fab){
-    fab.style.display = (state.tab==="learn" || state.tab==="settings" || state.tab==="neurochat" || state.tab==="dayengine" || state.tab==="semana" || state.tab==="reminders" || state.tab==="agenda") ? "none" : "flex";
+    fab.style.display = (state.tab==="learn" || state.tab==="settings" || state.tab==="neurochat" || state.tab==="dayengine" || state.tab==="semana" || state.tab==="weekhouse" || state.tab==="reminders" || state.tab==="agenda") ? "none" : "flex";
     fab.addEventListener("click", ()=>{
     if(state.tab==="home") openMusicModal();
     if(state.tab==="routines") openRoutineModal();
@@ -24325,7 +24327,6 @@ function viewFinance(){
       <button class="finTopTab ${state.financeSubTab==="commitments"?"active":""}" onclick="setFinanceSubTab('commitments')">Compromisos</button>
       <button class="finTopTab ${state.financeSubTab==="roadmap"?"active":""}" onclick="setFinanceSubTab('roadmap')">🗺️ Hoja de Ruta</button>
       <button class="finTopTab ${state.financeSubTab==="neuronal"?"active":""}" onclick="setFinanceSubTab('neuronal')">🧠 Mapa Neuronal</button>
-      <button class="finTopTab ${state.financeSubTab==="semana"?"active":""}" onclick="setFinanceSubTab('semana')">🏠 Semana</button>
     </div>
   `;
 
@@ -24601,7 +24602,6 @@ function viewFinance(){
   const missionHtml = renderFinanceMissionControl();
 
   const roadmapHtml = (typeof renderFinanceRoadmapTab === 'function') ? renderFinanceRoadmapTab() : '';
-  const semanaHtml = state.financeSubTab === "semana" ? renderWeeklyHouseTab() : '';
 
   const neuronalHtml = (typeof renderMapaNeuronal === 'function') ? renderMapaNeuronal() : '';
 
@@ -24620,9 +24620,8 @@ function viewFinance(){
             : (state.financeSubTab==="mission" ? missionHtml
               : (state.financeSubTab==="roadmap" ? roadmapHtml
                 : (state.financeSubTab==="neuronal" ? neuronalHtml
-                  : (state.financeSubTab==="semana" ? semanaHtml
-                    : (state.financeSubTab==="stats" ? statsHtml
-                      : (state.financeSubTab==="crypto" ? cryptoHtml : principalHtml))))))))));
+                  : (state.financeSubTab==="stats" ? statsHtml
+                    : (state.financeSubTab==="crypto" ? cryptoHtml : principalHtml)))))))));
 
   return `
     ${topTabs}
