@@ -517,7 +517,12 @@ export function renderWeeklyHouseTab() {
 
 // ─── Global handlers ──────────────────────────────────────────────────────────
 
-function rerender() { try { if (typeof renderFinance === "function") renderFinance(); } catch {} }
+function rerender() {
+  try {
+    if (typeof window.renderApp === "function") window.renderApp();
+    else if (typeof renderFinance === "function") renderFinance();
+  } catch {}
+}
 
 window.weeklyHouseNav = function(dir) {
   if (dir === "prev") _weekKey = prevWeekKey(_weekKey);
