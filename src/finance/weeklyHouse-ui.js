@@ -20,6 +20,7 @@ let _expandedDays = new Set([new Date().toISOString().split("T")[0]]);
 let _registerTipo = "otro";
 let _registerLugar = "calle";
 let _registerPerson = "me";
+let _registerSinPrecio = false;
 // Estado del formulario de edición inline
 let _editTipo = "otro";
 let _editLugar = "calle";
@@ -190,7 +191,28 @@ function ensureStyles() {
 .wh-person-btn.active-casa   { background:rgba(16,185,129,.15); border-color:rgba(16,185,129,.4); color:#10b981; }
 
 .wh-empty { text-align:center; padding:20px; color:#334155; font-size:12px; }
+
+/* Sin precio */
+.wh-entry-pending { border-color:rgba(245,158,11,.35) !important; background:rgba(245,158,11,.04); }
+.wh-pending-badge { display:inline-flex; align-items:center; gap:3px; font-size:10px; font-weight:700; padding:2px 7px; border-radius:10px; background:rgba(245,158,11,.2); color:#f59e0b; border:1px solid rgba(245,158,11,.3); margin-top:2px; }
+.wh-pending-amt { font-size:18px; color:#f59e0b; font-weight:900; min-width:22px; text-align:right; }
+.wh-pending-banner { display:flex; align-items:center; justify-content:space-between; background:rgba(245,158,11,.1); border:1px solid rgba(245,158,11,.3); border-radius:10px; padding:10px 12px; margin-bottom:10px; }
+.wh-pending-banner.urgent { background:rgba(239,68,68,.07); border-color:rgba(239,68,68,.3); }
+.wh-pending-banner-left { display:flex; align-items:center; gap:8px; }
+.wh-pending-dot { width:8px; height:8px; border-radius:50%; background:#f59e0b; flex-shrink:0; }
+.wh-pending-dot.urgent { background:#ef4444; }
+.wh-pending-title { font-size:12px; color:#fcd34d; font-weight:600; }
+.wh-pending-title.urgent { color:#fca5a5; }
+.wh-pending-sub { font-size:10px; color:#92400e; margin-top:1px; }
+.wh-pending-sub.urgent { color:#7f1d1d; }
+.wh-pending-cta { font-size:11px; font-weight:700; color:#f59e0b; background:rgba(245,158,11,.2); border:1px solid rgba(245,158,11,.4); border-radius:8px; padding:5px 10px; cursor:pointer; white-space:nowrap; }
+.wh-sin-precio-toggle { width:100%; display:flex; align-items:center; justify-content:center; gap:6px; background:#0f172a; border:1px solid #1e293b; border-radius:9px; padding:9px 12px; font-size:12px; color:#64748b; cursor:pointer; margin-bottom:8px; }
+.wh-sin-precio-toggle.active { background:rgba(245,158,11,.12); border-color:rgba(245,158,11,.4); color:#f59e0b; }
+.wh-reg-add-sp { background:rgba(245,158,11,.2); color:#f59e0b; border:1px solid rgba(245,158,11,.4); border-radius:9px; padding:9px 18px; font-size:13px; font-weight:800; cursor:pointer; white-space:nowrap; }
+.wh-edit-amt-hint { font-size:10px; color:#f59e0b; margin-bottom:4px; display:flex; align-items:center; gap:4px; }
+.wh-edit-input-amt-pending { border-color:rgba(245,158,11,.5) !important; background:rgba(245,158,11,.08) !important; color:#fcd34d !important; }
 `;
+
   const el = document.createElement("style");
   el.id = "wh-styles-v2";
   document.head.appendChild(el);
@@ -345,16 +367,21 @@ function renderEntry(e, dayKey) {
   const tipo = tipoForEntry(e);
   const amt = Number(e.amount) || 0;
   const label = String(e.note || e.category || "—");
+  const isPending = !!e.pending_price;
 
   return `
-    <div class="wh-entry" data-entry-id="${e.id}">
+    <div class="wh-entry ${isPending ? "wh-entry-pending" : ""}" data-entry-id="${e.id}">
       <div class="wh-entry-time">${t || "——"}</div>
       <div class="wh-entry-emoji">${tipo.emoji}</div>
       <div class="wh-entry-info">
         <div class="wh-entry-label">${escapeHtml(label)}</div>
-        ${personChip(e._person || "me")}
+        ${isPending
+          ? `<span class="wh-pending-badge">💰 Sin precio</span>`
+          : personChip(e._person || "me")}
       </div>
-      <div class="wh-entry-amt ${amt === 0 ? "wh-amt-zero" : ""}">${amt > 0 ? fmtPen(amt) : "s/p"}</div>
+      ${isPending
+        ? `<div class="wh-pending-amt" onclick="weeklyHouseEditStart('${e.id}')">?</div>`
+        : `<div class="wh-entry-amt">${amt > 0 ? fmtPen(amt) : "s/p"}</div>`}
       <div class="wh-entry-actions">
         <button class="wh-act-btn" onclick="weeklyHouseEditStart('${e.id}')">✏️</button>
         <button class="wh-act-btn wh-act-del" onclick="weeklyHouseDeleteConfirm('${e.id}')">×</button>
@@ -413,14 +440,17 @@ function renderEntryEdit(e, dayKey) {
       ${p.emoji} ${p.label}
     </button>`).join("");
 
+  const isPending = !!e.pending_price;
+
   return `
     <div class="wh-entry-edit">
       <div class="wh-tipo-row">${tipoBtns}</div>
       <div class="wh-lugar-row">${lugarBtns}</div>
       <div class="wh-person-row" style="margin-bottom:10px;">${personBtns}</div>
+      ${isPending ? `<div class="wh-edit-amt-hint">💰 Falta el precio — ¿cuánto costó?</div>` : ""}
       <div class="wh-edit-row">
         <input class="wh-edit-input wh-edit-input-desc" id="wh-ei-desc" value="${escapeHtml(label)}" placeholder="Descripción" />
-        <input class="wh-edit-input wh-edit-input-amt" id="wh-ei-amt" type="number" value="${amt > 0 ? amt : ""}" placeholder="S/" min="0" step="0.5" />
+        <input class="wh-edit-input wh-edit-input-amt ${isPending ? "wh-edit-input-amt-pending" : ""}" id="wh-ei-amt" type="number" value="${amt > 0 ? amt : ""}" placeholder="S/" min="0" step="0.5" />
         <input class="wh-edit-input wh-edit-input-time" id="wh-ei-time" type="time" value="${t || ""}" />
       </div>
       <div class="wh-edit-row">
@@ -523,11 +553,14 @@ function renderRegister() {
       <div class="wh-reg-row">
         <input id="wh-reg-desc" class="wh-reg-input" placeholder="¿Qué compraste / pagaste?" autocomplete="off" />
       </div>
-      <div class="wh-reg-row">
+      <button id="wh-sin-precio-btn" class="wh-sin-precio-toggle ${_registerSinPrecio ? "active" : ""}" onclick="weeklyHouseToggleSinPrecio()">
+        💰 No tengo el precio ahora
+      </button>
+      <div class="wh-reg-row" id="wh-reg-amt-row" style="${_registerSinPrecio ? "opacity:0.3;pointer-events:none;" : ""}">
         <input id="wh-reg-amt"  class="wh-reg-input wh-reg-sm" type="number" min="0" step="0.5" placeholder="S/" />
         <input id="wh-reg-time" class="wh-reg-input wh-reg-sm" type="time" value="${nowTime}" />
         <input id="wh-reg-date" class="wh-reg-input wh-reg-sm" type="date" value="${def}" min="${minDate}" max="${maxDate}" />
-        <button class="wh-reg-add" onclick="weeklyHouseRegister()">Agregar</button>
+        <button id="wh-reg-add-btn" class="${_registerSinPrecio ? "wh-reg-add-sp" : "wh-reg-add"}" onclick="weeklyHouseRegister()">${_registerSinPrecio ? "📌 Guardar sin precio" : "Agregar"}</button>
       </div>
     </div>`;
 }
@@ -563,6 +596,29 @@ export function renderWeeklyHouseTab() {
     return `<span class="wh-person-chip" style="background:${cfg.bg};color:${cfg.color};">${cfg.label} ${fmtPen(v)}</span>`;
   }).join("");
 
+  // Pending price banner
+  const allEntries = Object.values(dayEntries).flat();
+  const pendingEntries = allEntries.filter(e => e.pending_price);
+  const pendingBanner = pendingEntries.length > 0 ? (() => {
+    // Oldest pending — if more than 2h ago, go urgent
+    const oldest = pendingEntries.reduce((a, b) => new Date(a.date) < new Date(b.date) ? a : b);
+    const ageH = (Date.now() - new Date(oldest.date)) / 3600000;
+    const urgent = ageH > 2;
+    const countTxt = pendingEntries.length === 1 ? "1 gasto sin precio" : `${pendingEntries.length} gastos sin precio`;
+    const subTxt = urgent ? `Hace ${Math.round(ageH)}h · Completa antes de olvidar` : "Toca para completar el precio";
+    return `
+      <div class="wh-pending-banner ${urgent ? "urgent" : ""}">
+        <div class="wh-pending-banner-left">
+          <div class="wh-pending-dot ${urgent ? "urgent" : ""}"></div>
+          <div>
+            <div class="wh-pending-title ${urgent ? "urgent" : ""}">${countTxt}</div>
+            <div class="wh-pending-sub ${urgent ? "urgent" : ""}">${subTxt}</div>
+          </div>
+        </div>
+        <button class="wh-pending-cta" onclick="weeklyHouseEditStart('${pendingEntries[0].id}')">💰 Completar</button>
+      </div>`;
+  })() : "";
+
   return `
     <div class="wh">
       <div class="wh-nav">
@@ -574,6 +630,7 @@ export function renderWeeklyHouseTab() {
         <button class="wh-nav-btn" onclick="weeklyHouseNav('next')" ${isCurrentWeek ? "disabled" : ""}>Sig. →</button>
       </div>
 
+      ${pendingBanner}
       ${renderBarChart(dayEntries, _weekKey)}
 
       <div class="wh-grand">
@@ -636,6 +693,20 @@ window.weeklyHouseSetPerson = function(person) {
   });
 };
 
+window.weeklyHouseToggleSinPrecio = function() {
+  _registerSinPrecio = !_registerSinPrecio;
+  const btn = document.getElementById("wh-sin-precio-btn");
+  const amtRow = document.getElementById("wh-reg-amt-row");
+  const addBtn = document.getElementById("wh-reg-add-btn");
+  if (btn) btn.classList.toggle("active", _registerSinPrecio);
+  if (amtRow) amtRow.style.opacity = _registerSinPrecio ? "0.3" : "1";
+  if (amtRow) amtRow.style.pointerEvents = _registerSinPrecio ? "none" : "";
+  if (addBtn) {
+    addBtn.textContent = _registerSinPrecio ? "📌 Guardar sin precio" : "Agregar";
+    addBtn.className = _registerSinPrecio ? "wh-reg-add-sp" : "wh-reg-add";
+  }
+};
+
 window.weeklyHouseSetEditTipo = function(tipo) {
   _editTipo = tipo;
   document.querySelectorAll("[data-edit-tipo]").forEach(btn => {
@@ -664,6 +735,9 @@ window.weeklyHouseEditStart = function(id) {
     _editTipo = inferTipoFromEntry(entry);
     _editLugar = inferLugarFromEntry(entry);
     _editPerson = ["me","fergis","casa"].includes(entry.paidBy) ? entry.paidBy : "me";
+    // Auto-expand the day that contains this entry
+    const dk = String(entry.date || "").split("T")[0];
+    if (dk) _expandedDays.add(dk);
   }
   rerender();
 };
@@ -686,14 +760,17 @@ window.weeklyHouseSaveEdit = function(id, dayKey) {
 
   const { category, note } = _tipoToCategory(_editTipo, _editLugar);
 
+  const wasRaw = state.financeLedger[idx];
   state.financeLedger[idx] = {
-    ...state.financeLedger[idx],
+    ...wasRaw,
     note: typeof note === "function" ? note(desc) : desc,
     amount: amt,
     paidBy: _editPerson,
     category,
     date: dateStr,
     source: "weekly_house",
+    // Clear pending flag once a price is provided
+    pending_price: amt > 0 ? undefined : (wasRaw.pending_price || undefined),
   };
   try { localStorage.setItem("memorycarl_v2_finance_ledger", JSON.stringify(state.financeLedger)); } catch {}
   _editingId = null;
@@ -730,14 +807,15 @@ window.weeklyHouseRegister = function() {
   const desc = document.getElementById("wh-reg-desc")?.value.trim() || "";
   if (!desc) { document.getElementById("wh-reg-desc")?.focus(); return; }
 
-  const amt  = parseFloat(document.getElementById("wh-reg-amt")?.value || "0") || 0;
+  const amt  = _registerSinPrecio ? 0 : (parseFloat(document.getElementById("wh-reg-amt")?.value || "0") || 0);
   const time = document.getElementById("wh-reg-time")?.value || "";
   const date = document.getElementById("wh-reg-date")?.value || new Date().toISOString().split("T")[0];
 
-  _saveEntry({ desc, amt, dayKey: date, time, person: _registerPerson, tipo: _registerTipo, lugar: _registerLugar });
+  _saveEntry({ desc, amt, dayKey: date, time, person: _registerPerson, tipo: _registerTipo, lugar: _registerLugar, sinPrecio: _registerSinPrecio });
 
   document.getElementById("wh-reg-desc").value = "";
-  document.getElementById("wh-reg-amt").value = "";
+  if (!_registerSinPrecio) { const a = document.getElementById("wh-reg-amt"); if (a) a.value = ""; }
+  _registerSinPrecio = false;
   if (!_expandedDays.has(date)) _expandedDays.add(date);
   rerender();
 };
@@ -766,21 +844,23 @@ function _tipoToCategory(tipo, lugar = "calle") {
   return { category: "Semana de Casa", note: (d) => d };
 }
 
-function _saveEntry({ desc, amt, dayKey, time, person, tipo, lugar }) {
+function _saveEntry({ desc, amt, dayKey, time, person, tipo, lugar, sinPrecio }) {
   if (!Array.isArray(state?.financeLedger)) state.financeLedger = [];
   const { category, note } = _tipoToCategory(tipo || "otro", lugar || "calle");
   const dateStr = time ? `${dayKey}T${time}:00` : dayKey;
-  state.financeLedger.push({
+  const entry = {
     id: `wh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     type: "expense",
     category,
     date: dateStr,
-    amount: amt,
+    amount: sinPrecio ? 0 : amt,
     note: note(desc),
     accountId: state.financePrimaryAccountId || "",
     source: "weekly_house",
     paidBy: person,
     archived: false,
-  });
+  };
+  if (sinPrecio) entry.pending_price = true;
+  state.financeLedger.push(entry);
   try { localStorage.setItem("memorycarl_v2_finance_ledger", JSON.stringify(state.financeLedger)); } catch {}
 }

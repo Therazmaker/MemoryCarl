@@ -93,16 +93,17 @@ export function nextWeekKey(wk) {
  */
 function personDimension(entry) {
   const paid = String(entry.paidBy || "").toLowerCase();
+  // Explicit paidBy wins — no heuristics
   if (paid === "fergis") return "fergis";
+  if (paid === "casa")   return "casa";
+  if (paid === "me")     return "me";
 
-  // If it's a shopping basket entry we check the category
+  // Legacy entries without paidBy: infer from category/source
   const cat = String(entry.category || "").toLowerCase();
   const note = String(entry.note || "").toLowerCase();
-
   if (cat.includes("limpieza") || cat.includes("higiene") || cat.includes("mascotas") ||
       cat.includes("bebé") || cat.includes("bebe") || note.includes("casa") ||
       entry.source === "shopping") {
-    // Mercado items are "casa" unless paidBy fergis
     return "casa";
   }
   return "me";
@@ -340,7 +341,8 @@ export function buildWeekSummary(weekKey, state, opts = {}) {
 /** True if the ledger entry is a real day-to-day expense (not a debt/commitment). */
 export function isSpendingEntry(e) {
   if (!e || e.archived) return false;
-  if (Number(e.amount) <= 0) return false;
+  // Allow pending_price entries even with amount=0
+  if (Number(e.amount) <= 0 && !e.pending_price) return false;
   if (String(e.type || "").toLowerCase() === "income") return false;
   const src = String(e.source || "").toLowerCase();
   if (["debt", "commitment", "fiado", "savings", "transfer"].includes(src)) return false;
