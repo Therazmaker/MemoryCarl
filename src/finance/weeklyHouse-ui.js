@@ -30,6 +30,7 @@ const TIPO_OPTIONS = [
   { id: "cena",       emoji: "🍗", label: "Cena"      },
   { id: "mercado",    emoji: "🛒", label: "Mercado"   },
   { id: "transporte", emoji: "🚌", label: "Transporte"},
+  { id: "trabajo",    emoji: "💼", label: "Trabajo"   },
   { id: "mascota",    emoji: "🐾", label: "Mascota"   },
   { id: "otro",       emoji: "📦", label: "Otro"      },
 ];
@@ -615,6 +616,7 @@ function _tipoToCategory(tipo) {
   if (tipo === "cena")       return { category: "Comida en la calle", note: (d) => `🍽️ Cena · ${d}` };
   if (tipo === "mercado")    return { category: "Mercado",    note: (d) => d };
   if (tipo === "transporte") return { category: "Transporte", note: (d) => d };
+  if (tipo === "trabajo")    return { category: "Trabajo",    note: (d) => d };
   if (tipo === "mascota")    return { category: "Mascotas",   note: (d) => d };
   return                            { category: "Semana de Casa", note: (d) => d };
 }

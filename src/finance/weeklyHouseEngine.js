@@ -131,6 +131,12 @@ function typeDimension(entry, productGroup) {
     return "transporte";
   }
 
+  // Work expenses
+  if (cat.includes("trabajo") || note.includes("trabajo") || note.includes("oficina") ||
+      note.includes("chamba") || note.includes("almuerzo trabajo") || note.includes("snack trabajo")) {
+    return "trabajo";
+  }
+
   // Pets
   if (cat.includes("mascotas") || productGroup === "Mascotas") return "mascota";
 
