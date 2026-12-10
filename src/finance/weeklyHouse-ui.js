@@ -191,6 +191,8 @@ function ensureStyles() {
 .wh-person-btn.active-casa   { background:rgba(16,185,129,.15); border-color:rgba(16,185,129,.4); color:#10b981; }
 
 .wh-empty { text-align:center; padding:20px; color:#334155; font-size:12px; }
+.wh-entry-chips { display:flex; gap:4px; flex-wrap:wrap; margin-top:3px; }
+.wh-cat-chip { display:inline-block; font-size:10px; font-weight:600; padding:1px 6px; border-radius:10px; background:rgba(100,116,139,.15); color:#64748b; border:1px solid rgba(100,116,139,.2); }
 
 /* Sin precio */
 .wh-entry-pending { border-color:rgba(245,158,11,.35) !important; background:rgba(245,158,11,.04); }
@@ -243,6 +245,20 @@ function tipoForEntry(e) {
 function personChip(person) {
   const cfg = PERSON_CFG[person] || PERSON_CFG.me;
   return `<span class="wh-entry-person" style="background:${cfg.bg};color:${cfg.color};">${cfg.label}</span>`;
+}
+
+function categoryPill(e) {
+  const tipo = TIPO_MAP.get(e._type || "otro") || TIPO_MAP.get("otro");
+  const cat = String(e.category || "").toLowerCase();
+  // Infer lugar from category
+  let lugarLabel = "";
+  const isFoodTipo = ["desayuno","almuerzo","cena"].includes(tipo.id);
+  if (isFoodTipo) {
+    if (cat.includes("en casa"))    lugarLabel = "· Casa";
+    else if (cat === "trabajo")     lugarLabel = "· Trabajo";
+    else                            lugarLabel = "· Calle";
+  }
+  return `<span class="wh-cat-chip">${tipo.emoji} ${tipo.label}${lugarLabel}</span>`;
 }
 
 function deltaHtml(curr, prev) {
@@ -377,7 +393,7 @@ function renderEntry(e, dayKey) {
         <div class="wh-entry-label">${escapeHtml(label)}</div>
         ${isPending
           ? `<span class="wh-pending-badge">💰 Sin precio</span>`
-          : personChip(e._person || "me")}
+          : `<div class="wh-entry-chips">${personChip(e._person || "me")}${categoryPill(e)}</div>`}
       </div>
       ${isPending
         ? `<div class="wh-pending-amt" onclick="weeklyHouseEditStart('${e.id}')">?</div>`
