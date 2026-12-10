@@ -20,6 +20,10 @@ let _expandedDays = new Set([new Date().toISOString().split("T")[0]]);
 let _registerTipo = "otro";
 let _registerLugar = "calle";
 let _registerPerson = "me";
+// Estado del formulario de edición inline
+let _editTipo = "otro";
+let _editLugar = "calle";
+let _editPerson = "me";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const DAY_NAMES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
@@ -358,25 +362,68 @@ function renderEntry(e, dayKey) {
     </div>`;
 }
 
+function inferTipoFromEntry(e) {
+  if (e._type && e._type !== "otro") return e._type;
+  const note = String(e.note || "");
+  if (/🍽️\s*Desayuno/i.test(note)) return "desayuno";
+  if (/🍽️\s*Almuerzo/i.test(note)) return "almuerzo";
+  if (/🍽️\s*Cena/i.test(note)) return "cena";
+  const cat = String(e.category || "").toLowerCase();
+  if (cat.includes("desayuno")) return "desayuno";
+  if (cat.includes("almuerzo")) return "almuerzo";
+  if (cat.includes("cena")) return "cena";
+  if (cat.includes("mercado")) return "mercado";
+  if (cat === "transporte" || cat.includes("transporte")) return "transporte";
+  if (cat === "trabajo") return "trabajo";
+  if (cat.includes("mascota")) return "mascota";
+  return e._type || "otro";
+}
+
+function inferLugarFromEntry(e) {
+  const cat = String(e.category || "").toLowerCase();
+  if (cat === "trabajo") return "trabajo";
+  if (cat.includes("en casa")) return "casa";
+  if (cat === "mercado" || cat.includes("mercado")) return "tienda";
+  return "calle";
+}
+
 function renderEntryEdit(e, dayKey) {
   const t = timeStr(e);
   const amt = Number(e.amount) || 0;
-  const label = String(e.note || e.category || "");
-  const person = e._person || "me";
+  const rawLabel = String(e.note || e.category || "");
+  // Strip meal prefix like "🍽️ Desayuno · " from description
+  const label = rawLabel.replace(/^🍽️\s*\w+\s*·\s*/, "").trim();
+
+  const tipoBtns = TIPO_OPTIONS.map(opt => `
+    <button class="wh-tipo-btn ${_editTipo === opt.id ? "active" : ""}" data-edit-tipo="${opt.id}" onclick="weeklyHouseSetEditTipo('${opt.id}')">
+      <span>${opt.emoji}</span>${opt.label}
+    </button>`).join("");
+
+  const lugarBtns = LUGAR_OPTIONS.map(l => `
+    <button class="wh-lugar-btn ${_editLugar === l.id ? "active" : ""}" data-edit-l="${l.id}" onclick="weeklyHouseSetEditLugar('${l.id}')">
+      <span>${l.emoji}</span>${l.label}
+    </button>`).join("");
+
+  const personBtns = [
+    { id: "me",     emoji: "👤", label: "Yo"    },
+    { id: "fergis", emoji: "👩", label: "Fergis" },
+    { id: "casa",   emoji: "🏠", label: "Casa"   },
+  ].map(p => `
+    <button class="wh-person-btn ${_editPerson === p.id ? `active-${p.id}` : ""}" data-edit-p="${p.id}" onclick="weeklyHouseSetEditPerson('${p.id}')">
+      ${p.emoji} ${p.label}
+    </button>`).join("");
 
   return `
     <div class="wh-entry-edit">
+      <div class="wh-tipo-row">${tipoBtns}</div>
+      <div class="wh-lugar-row">${lugarBtns}</div>
+      <div class="wh-person-row" style="margin-bottom:10px;">${personBtns}</div>
       <div class="wh-edit-row">
         <input class="wh-edit-input wh-edit-input-desc" id="wh-ei-desc" value="${escapeHtml(label)}" placeholder="Descripción" />
         <input class="wh-edit-input wh-edit-input-amt" id="wh-ei-amt" type="number" value="${amt > 0 ? amt : ""}" placeholder="S/" min="0" step="0.5" />
         <input class="wh-edit-input wh-edit-input-time" id="wh-ei-time" type="time" value="${t || ""}" />
       </div>
       <div class="wh-edit-row">
-        <select class="wh-edit-select" id="wh-ei-person">
-          <option value="me"     ${person==="me"?"selected":""}>👤 Yo</option>
-          <option value="fergis" ${person==="fergis"?"selected":""}>👩 Fergis</option>
-          <option value="casa"   ${person==="casa"?"selected":""}>🏠 Casa</option>
-        </select>
         <div class="wh-edit-actions">
           <button class="wh-edit-save"   onclick="weeklyHouseSaveEdit('${e.id}','${dayKey}')">✓ Guardar</button>
           <button class="wh-edit-cancel" onclick="weeklyHouseEditCancel()">Cancelar</button>
@@ -589,8 +636,36 @@ window.weeklyHouseSetPerson = function(person) {
   });
 };
 
+window.weeklyHouseSetEditTipo = function(tipo) {
+  _editTipo = tipo;
+  document.querySelectorAll("[data-edit-tipo]").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.editTipo === tipo);
+  });
+};
+
+window.weeklyHouseSetEditLugar = function(lugar) {
+  _editLugar = lugar;
+  document.querySelectorAll("[data-edit-l]").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.editL === lugar);
+  });
+};
+
+window.weeklyHouseSetEditPerson = function(person) {
+  _editPerson = person;
+  document.querySelectorAll("[data-edit-p]").forEach(btn => {
+    btn.className = `wh-person-btn${btn.dataset.editP === person ? ` active-${person}` : ""}`;
+  });
+};
+
 window.weeklyHouseEditStart = function(id) {
-  _editingId = id; _confirmDeleteId = null; rerender();
+  _editingId = id; _confirmDeleteId = null;
+  const entry = (state?.financeLedger || []).find(e => e.id === id);
+  if (entry) {
+    _editTipo = inferTipoFromEntry(entry);
+    _editLugar = inferLugarFromEntry(entry);
+    _editPerson = ["me","fergis","casa"].includes(entry.paidBy) ? entry.paidBy : "me";
+  }
+  rerender();
 };
 
 window.weeklyHouseEditCancel = function() {
@@ -602,15 +677,24 @@ window.weeklyHouseSaveEdit = function(id, dayKey) {
   const idx = state.financeLedger.findIndex(e => e.id === id);
   if (idx < 0) return;
 
-  const desc  = document.getElementById("wh-ei-desc")?.value.trim() || "";
-  const amt   = parseFloat(document.getElementById("wh-ei-amt")?.value || "0") || 0;
-  const tVal  = document.getElementById("wh-ei-time")?.value || "";
-  const paidBy = document.getElementById("wh-ei-person")?.value || "me";
+  const desc = document.getElementById("wh-ei-desc")?.value.trim() || "";
+  const amt  = parseFloat(document.getElementById("wh-ei-amt")?.value || "0") || 0;
+  const tVal = document.getElementById("wh-ei-time")?.value || "";
 
   let dateStr = dayKey;
   if (tVal) dateStr = `${dayKey}T${tVal}:00`;
 
-  state.financeLedger[idx] = { ...state.financeLedger[idx], note: desc, amount: amt, paidBy, date: dateStr };
+  const { category, note } = _tipoToCategory(_editTipo, _editLugar);
+
+  state.financeLedger[idx] = {
+    ...state.financeLedger[idx],
+    note: typeof note === "function" ? note(desc) : desc,
+    amount: amt,
+    paidBy: _editPerson,
+    category,
+    date: dateStr,
+    source: "weekly_house",
+  };
   try { localStorage.setItem("memorycarl_v2_finance_ledger", JSON.stringify(state.financeLedger)); } catch {}
   _editingId = null;
   rerender();
