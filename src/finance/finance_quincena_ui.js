@@ -118,6 +118,21 @@ function migrateOldRoadmap(mk, items) {
   savePlan(mk, plan, "trajo los ingresos de la Hoja de Ruta anterior");
 }
 
+/**
+ * Al abrir por primera vez un mes (sin filas en ninguna quincena), ubica automáticamente
+ * todos los pendientes —deudas, compromisos, etc.— según su fecha de vencimiento.
+ * Solo corre una vez por mes: en cuanto hay alguna fila, no vuelve a tocar el plan.
+ */
+function autoSeedNewMonth(mk, items) {
+  const plan = loadQuincenaPlan(mk);
+  const hasRows = PERIODS.some(({ id }) => plan.periods[id].rows.length > 0);
+  if (hasRows) return;
+  const c = computeQuincenaPlan(plan, items, { lastDay: lastDayOf(mk) });
+  if (!c.unassigned.length) return;
+  const { plan: seeded, count } = autoAssignUnassigned(plan, items, { payer: "me", lastDay: lastDayOf(mk), newId });
+  if (count > 0) savePlan(mk, seeded, `auto-ubicó ${count} pago${count === 1 ? "" : "s"} al abrir el mes`);
+}
+
 // ---------------------------------------------------------------- Piezas
 
 function rowHtml(mk, periodId, r, idx, count) {
@@ -291,6 +306,7 @@ export function renderRoadmapTab() {
   const mk = currentPlanMonthKey();
   const items = missionItems(mk);
   migrateOldRoadmap(mk, items);
+  autoSeedNewMonth(mk, items);
   const plan = loadQuincenaPlan(mk);
   const c = computeQuincenaPlan(plan, items, { lastDay: lastDayOf(mk) });
   const prev = normalizePlan(g().state?.financeMeta?.quincenaPlans?.[prevMonthKey(mk)]);
