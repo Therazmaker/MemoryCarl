@@ -18,11 +18,20 @@ let _editingId = null;
 let _confirmDeleteId = null;
 let _expandedDays = new Set([new Date().toISOString().split("T")[0]]);
 let _registerTipo = "otro";
+let _registerLugar = "calle";
+let _registerPerson = "me";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const DAY_NAMES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const DAY_NAMES_FULL = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
 const MONTHS_SHORT = ["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"];
+
+const LUGAR_OPTIONS = [
+  { id: "calle",   emoji: "🌆", label: "Calle"   },
+  { id: "trabajo", emoji: "💼", label: "Trabajo"  },
+  { id: "casa",    emoji: "🏠", label: "En casa"  },
+  { id: "tienda",  emoji: "🛒", label: "Tienda"   },
+];
 
 const TIPO_OPTIONS = [
   { id: "desayuno",   emoji: "🌅", label: "Desayuno"  },
@@ -164,9 +173,17 @@ function ensureStyles() {
 .wh-reg-input::placeholder { color:#334155; }
 .wh-reg-input:focus { border-color:rgba(124,92,255,.5); }
 .wh-reg-sm { width:78px; flex:none; }
-.wh-reg-select { background:#0f172a; border:1px solid #1e293b; border-radius:9px; padding:8px 10px; color:#e2e8f0; font-size:12px; }
 .wh-reg-add { background:#7c5cff; color:#fff; border:none; border-radius:9px; padding:9px 18px; font-size:13px; font-weight:800; cursor:pointer; white-space:nowrap; }
 .wh-reg-add:hover { background:#6d4fe0; }
+.wh-lugar-row { display:flex; gap:6px; margin-bottom:8px; }
+.wh-lugar-btn { flex:1; display:flex; flex-direction:column; align-items:center; gap:2px; background:#0f172a; border:1px solid #1e293b; border-radius:9px; padding:6px 4px; font-size:10px; color:#64748b; cursor:pointer; }
+.wh-lugar-btn span { font-size:16px; }
+.wh-lugar-btn.active { background:rgba(99,102,241,.18); border-color:rgba(99,102,241,.5); color:#818cf8; }
+.wh-person-row { display:flex; gap:6px; margin-bottom:8px; }
+.wh-person-btn { flex:1; display:flex; align-items:center; justify-content:center; gap:5px; background:#0f172a; border:1px solid #1e293b; border-radius:9px; padding:8px 6px; font-size:12px; font-weight:600; color:#64748b; cursor:pointer; }
+.wh-person-btn.active-me     { background:rgba(124,92,255,.18); border-color:rgba(124,92,255,.5); color:#a78bfa; }
+.wh-person-btn.active-fergis { background:rgba(245,158,11,.15); border-color:rgba(245,158,11,.4); color:#f59e0b; }
+.wh-person-btn.active-casa   { background:rgba(16,185,129,.15); border-color:rgba(16,185,129,.4); color:#10b981; }
 
 .wh-empty { text-align:center; padding:20px; color:#334155; font-size:12px; }
 `;
@@ -432,26 +449,37 @@ function renderRegister() {
   const nowTime = new Date().toTimeString().slice(0, 5);
 
   const tipoBtns = TIPO_OPTIONS.map(t => `
-    <button class="wh-tipo-btn ${_registerTipo === t.id ? "active" : ""}" onclick="weeklyHouseSetTipo('${t.id}')">
+    <button class="wh-tipo-btn ${_registerTipo === t.id ? "active" : ""}" data-tipo="${t.id}" onclick="weeklyHouseSetTipo('${t.id}')">
       <span>${t.emoji}</span>${t.label}
+    </button>`).join("");
+
+  const lugarBtns = LUGAR_OPTIONS.map(l => `
+    <button class="wh-lugar-btn ${_registerLugar === l.id ? "active" : ""}" data-l="${l.id}" onclick="weeklyHouseSetLugar('${l.id}')">
+      <span>${l.emoji}</span>${l.label}
+    </button>`).join("");
+
+  const personBtns = [
+    { id: "me",     emoji: "👤", label: "Yo"    },
+    { id: "fergis", emoji: "👩", label: "Fergis" },
+    { id: "casa",   emoji: "🏠", label: "Casa"   },
+  ].map(p => `
+    <button class="wh-person-btn ${_registerPerson === p.id ? `active-${p.id}` : ""}" data-p="${p.id}" onclick="weeklyHouseSetPerson('${p.id}')">
+      ${p.emoji} ${p.label}
     </button>`).join("");
 
   return `
     <div class="wh-register">
       <div class="wh-register-title">✏️ Registrar gasto</div>
       <div class="wh-tipo-row">${tipoBtns}</div>
+      <div class="wh-lugar-row">${lugarBtns}</div>
+      <div class="wh-person-row">${personBtns}</div>
       <div class="wh-reg-row">
         <input id="wh-reg-desc" class="wh-reg-input" placeholder="¿Qué compraste / pagaste?" autocomplete="off" />
       </div>
       <div class="wh-reg-row">
-        <input id="wh-reg-amt"    class="wh-reg-input wh-reg-sm" type="number" min="0" step="0.5" placeholder="S/" />
-        <input id="wh-reg-time"   class="wh-reg-input wh-reg-sm" type="time" value="${nowTime}" />
-        <input id="wh-reg-date"   class="wh-reg-input wh-reg-sm" type="date" value="${def}" min="${minDate}" max="${maxDate}" />
-        <select id="wh-reg-person" class="wh-reg-select">
-          <option value="me">👤 Yo</option>
-          <option value="fergis">👩 Fergis</option>
-          <option value="casa">🏠 Casa</option>
-        </select>
+        <input id="wh-reg-amt"  class="wh-reg-input wh-reg-sm" type="number" min="0" step="0.5" placeholder="S/" />
+        <input id="wh-reg-time" class="wh-reg-input wh-reg-sm" type="time" value="${nowTime}" />
+        <input id="wh-reg-date" class="wh-reg-input wh-reg-sm" type="date" value="${def}" min="${minDate}" max="${maxDate}" />
         <button class="wh-reg-add" onclick="weeklyHouseRegister()">Agregar</button>
       </div>
     </div>`;
@@ -542,9 +570,22 @@ window.weeklyHouseToggleDay = function(dayKey) {
 
 window.weeklyHouseSetTipo = function(tipo) {
   _registerTipo = tipo;
-  // Just update the button styles without full re-render
   document.querySelectorAll(".wh-tipo-btn").forEach(btn => {
-    btn.classList.toggle("active", btn.getAttribute("onclick")?.includes(`'${tipo}'`));
+    btn.classList.toggle("active", btn.dataset.tipo === tipo);
+  });
+};
+
+window.weeklyHouseSetLugar = function(lugar) {
+  _registerLugar = lugar;
+  document.querySelectorAll(".wh-lugar-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.l === lugar);
+  });
+};
+
+window.weeklyHouseSetPerson = function(person) {
+  _registerPerson = person;
+  document.querySelectorAll(".wh-person-btn").forEach(btn => {
+    btn.className = `wh-person-btn${btn.dataset.p === person ? ` active-${person}` : ""}`;
   });
 };
 
@@ -602,15 +643,14 @@ window.weeklyHouseQuickAdd = function(dayKey) {
 };
 
 window.weeklyHouseRegister = function() {
-  const desc   = document.getElementById("wh-reg-desc")?.value.trim() || "";
+  const desc = document.getElementById("wh-reg-desc")?.value.trim() || "";
   if (!desc) { document.getElementById("wh-reg-desc")?.focus(); return; }
 
-  const amt    = parseFloat(document.getElementById("wh-reg-amt")?.value || "0") || 0;
-  const time   = document.getElementById("wh-reg-time")?.value || "";
-  const date   = document.getElementById("wh-reg-date")?.value || new Date().toISOString().split("T")[0];
-  const person = document.getElementById("wh-reg-person")?.value || "me";
+  const amt  = parseFloat(document.getElementById("wh-reg-amt")?.value || "0") || 0;
+  const time = document.getElementById("wh-reg-time")?.value || "";
+  const date = document.getElementById("wh-reg-date")?.value || new Date().toISOString().split("T")[0];
 
-  _saveEntry({ desc, amt, dayKey: date, time, person, tipo: _registerTipo });
+  _saveEntry({ desc, amt, dayKey: date, time, person: _registerPerson, tipo: _registerTipo, lugar: _registerLugar });
 
   document.getElementById("wh-reg-desc").value = "";
   document.getElementById("wh-reg-amt").value = "";
@@ -618,20 +658,33 @@ window.weeklyHouseRegister = function() {
   rerender();
 };
 
-function _tipoToCategory(tipo) {
-  if (tipo === "desayuno")   return { category: "Comida en la calle", note: (d) => `🍽️ Desayuno · ${d}` };
-  if (tipo === "almuerzo")   return { category: "Comida en la calle", note: (d) => `🍽️ Almuerzo · ${d}` };
-  if (tipo === "cena")       return { category: "Comida en la calle", note: (d) => `🍽️ Cena · ${d}` };
+function _tipoToCategory(tipo, lugar = "calle") {
+  // Comidas: si es en la calle o trabajo → "Comida en la calle" con emoji
+  // Si es en casa o tienda → categoría de casa
+  const enCalle = lugar === "calle" || lugar === "trabajo";
+
+  if (tipo === "desayuno") {
+    if (enCalle) return { category: "Comida en la calle", note: (d) => `🍽️ Desayuno · ${d}` };
+    return { category: "Desayuno en casa", note: (d) => d };
+  }
+  if (tipo === "almuerzo") {
+    if (enCalle) return { category: "Comida en la calle", note: (d) => `🍽️ Almuerzo · ${d}` };
+    return { category: "Almuerzo en casa", note: (d) => d };
+  }
+  if (tipo === "cena") {
+    if (enCalle) return { category: "Comida en la calle", note: (d) => `🍽️ Cena · ${d}` };
+    return { category: "Cena en casa", note: (d) => d };
+  }
   if (tipo === "mercado")    return { category: "Mercado",    note: (d) => d };
   if (tipo === "transporte") return { category: "Transporte", note: (d) => d };
   if (tipo === "trabajo")    return { category: "Trabajo",    note: (d) => d };
   if (tipo === "mascota")    return { category: "Mascotas",   note: (d) => d };
-  return                            { category: "Semana de Casa", note: (d) => d };
+  return { category: "Semana de Casa", note: (d) => d };
 }
 
-function _saveEntry({ desc, amt, dayKey, time, person, tipo }) {
+function _saveEntry({ desc, amt, dayKey, time, person, tipo, lugar }) {
   if (!Array.isArray(state?.financeLedger)) state.financeLedger = [];
-  const { category, note } = _tipoToCategory(tipo || "otro");
+  const { category, note } = _tipoToCategory(tipo || "otro", lugar || "calle");
   const dateStr = time ? `${dayKey}T${time}:00` : dayKey;
   state.financeLedger.push({
     id: `wh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,

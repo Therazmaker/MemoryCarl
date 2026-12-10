@@ -140,6 +140,11 @@ function typeDimension(entry, productGroup) {
   // Pets
   if (cat.includes("mascotas") || productGroup === "Mascotas") return "mascota";
 
+  // Comidas en casa (registradas desde Semana de Casa con lugar=casa/tienda)
+  if (cat.includes("desayuno en casa")) return "desayuno";
+  if (cat.includes("almuerzo en casa")) return "almuerzo";
+  if (cat.includes("cena en casa"))     return "cena";
+
   // Shopping / mercado
   if (entry.source === "shopping") {
     if (!productGroup) return "mercado";
