@@ -65,3 +65,27 @@ test("tendencia contra el promedio; semanas vacías no cuentan", () => {
   assert.match(b.insights[0], /Mercado/);
   assert.ok(b.insights.some((t) => t.startsWith("▼")));
 });
+
+test("lo registrado aparte se reconoce por su nota aunque la categoría sea otra", () => {
+  const h = [{ sourceListId: "basket_2", date: "2026-12-07", items: [
+    { name: "Arroz", qty: 1, price: 10 }, { name: "Detergente Ariel", qty: 1, price: 14 },
+  ], financeParts: [{ key: "main", amount: 10 }, { key: "Hogar", category: "Hogar", amount: 14 }] }];
+  const wk = { "2026-12-07": [
+    { id: "m", amount: 10, source: "shopping", sourceListId: "basket_2", _type: "mercado", note: "🧺 Arroz" },
+    { id: "s", amount: 14, source: "shopping", sourceListId: "basket_2__Hogar", _type: "otro", category: "Hogar", note: "➜ Detergente Ariel · Tottus" },
+  ] };
+  const b = buildWeekBreakdown(wk, [], { history: h });
+  const mercado = b.cats.find((c) => c.id === "mercado");
+  assert.deepEqual(mercado.groups.map((g) => g.id), ["Abarrotes"]);
+  assert.equal(mercado.total, 10);
+});
+
+test("el tipo elegido a mano para una compra manda sobre Mercado", () => {
+  const h = [{ sourceListId: "basket_3", date: "2026-12-07", items: [{ name: "Ricocan", qty: 1, price: 40 }] }];
+  const wk = { "2026-12-07": [
+    { id: "p", amount: 40, source: "shopping", sourceListId: "basket_3", weekType: "mascota", _type: "mascota", note: "🧺 Ricocan" },
+  ] };
+  const b = buildWeekBreakdown(wk, [], { history: h });
+  assert.deepEqual(b.cats.map((c) => c.id), ["mascota"]);
+  assert.equal(b.cats[0].groups[0].id, "Mascotas");
+});

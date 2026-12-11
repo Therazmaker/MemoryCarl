@@ -54,9 +54,17 @@ export function itemGroup(it, products = [], classCache = {}) {
  * Si la compra se partió (una parte "aparte" en otra categoría), se quitan esas cosas;
  * después se reparte el monto del gasto en proporción, así el árbol siempre suma lo pagado.
  */
-function purchaseLines(e, hist, products, classCache) {
+function purchaseLines(e, hist, products, classCache, apartNotes = []) {
   let items = hist.items.map((it) => ({ it, group: itemGroup(it, products, classCache), amt: lineAmount(it) }));
-  const apart = (hist.financeParts || []).filter((p) => p && p.key !== "main");
+  // Lo que se registró aparte: su gasto lleva los nombres de esas cosas en la nota ("➜ Detergente · Tottus")
+  const notes = apartNotes.map((n) => norm(n)).filter(Boolean);
+  let matched = false;
+  if (notes.length) {
+    const rest = items.filter((x) => { const n = norm(x.it.name); return !(n && notes.some((t) => t.includes(n))); });
+    if (rest.length && rest.length < items.length) { items = rest; matched = true; }
+  }
+  // Si no se reconocen por la nota (o no están esos gastos), se adivina por la categoría de cada parte
+  const apart = matched ? [] : (hist.financeParts || []).filter((p) => p && p.key !== "main");
   for (const p of apart) {
     const k = norm(p.key || p.category);
     const rest = items.filter((x) => !(norm(x.group) === k || norm(x.it.category) === k));
@@ -110,14 +118,23 @@ function groupLabel(id) {
  */
 export function classifyLines(dayEntries, { history = [], products = [], classCache = {} } = {}) {
   const out = [];
+  // Notas de los gastos "aparte" de cada compra (sourceListId "basket_x__Categoria")
+  const apartNotes = new Map();
+  for (const entries of Object.values(dayEntries || {})) for (const e of entries || []) {
+    const sid = String(e?.sourceListId || "");
+    const i = sid.indexOf("__");
+    if (i > 0) { const base = sid.slice(0, i); apartNotes.set(base, [...(apartNotes.get(base) || []), e.note || ""]); }
+  }
   for (const [day, entries] of Object.entries(dayEntries || {})) {
     for (const e of entries || []) {
       const amount = Number(e.amount) || 0;
       if (amount <= 0) continue;
       const hist = purchaseForEntry(e, history);
       if (hist) {
-        purchaseLines(e, hist, products, classCache).forEach((l, i) =>
-          out.push({ day, top: "mercado", group: l.group, name: l.name, amount: l.amount, qty: l.qty, entryId: e.id, first: i === 0 }));
+        // Si en Semana le cambiaste el tipo a la compra (Mascota, Trabajo…), ese tipo manda
+        const top = e.weekType && e.weekType !== "mercado" ? placeEntry(e, classCache).top : "mercado";
+        purchaseLines(e, hist, products, classCache, apartNotes.get(e.sourceListId) || []).forEach((l, i) =>
+          out.push({ day, top, group: l.group, name: l.name, amount: l.amount, qty: l.qty, entryId: e.id, first: i === 0 }));
         continue;
       }
       const { top, group } = placeEntry(e, classCache);
