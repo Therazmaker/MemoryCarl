@@ -306,6 +306,7 @@ export function buildWeekSummary(weekKey, state, opts = {}) {
   const ledger = Array.isArray(state.financeLedger) ? state.financeLedger : [];
   for (const e of ledger) {
     if (e.archived) continue;
+    if (isWeekExcluded(e)) continue;
     const amount = Number(e.amount) || 0;
     if (amount <= 0) continue;
     if (!inWeek(e.date)) continue;
@@ -327,7 +328,9 @@ export function buildWeekSummary(weekKey, state, opts = {}) {
   // Lots don't carry amount directly, group by sourceListId → find ledger entry for price
   // Build a map: sourceListId → ledger entry amount
   const listAmountMap = new Map();
+  const excludedLists = new Set();   // compras marcadas «no contar»: sus productos tampoco cuentan
   for (const e of ledger) {
+    if (e.source === "shopping" && e.sourceListId && isWeekExcluded(e)) { excludedLists.add(e.sourceListId); continue; }
     if (e.source === "shopping" && e.sourceListId) {
       listAmountMap.set(e.sourceListId, (listAmountMap.get(e.sourceListId) || 0) + (Number(e.amount) || 0));
     }
@@ -341,6 +344,7 @@ export function buildWeekSummary(weekKey, state, opts = {}) {
 
   for (const lot of lots) {
     if (!inWeek(lot.boughtAt)) continue;
+    if (lot.sourceListId && excludedLists.has(lot.sourceListId) && !listAmountMap.has(lot.sourceListId)) continue;
     const name = String(lot.name || "");
     const pg = classifyProductName(name) || lot.category || classCache[name.toLowerCase()] || null;
     if (!pg && name) unknowns.add(name.toLowerCase());
@@ -388,9 +392,15 @@ export function isCommitmentEntry(e) {
   return /^compromisos? ·/i.test(note) || /^\[mission control\] pago (de|cuota)\b/i.test(note);
 }
 
+/** Marcado a mano en Semana como «no contar» (p. ej. suscripciones): sigue en Finanzas, pero no en la semana. */
+export function isWeekExcluded(e) {
+  return !!(e && e.weekExcluded);
+}
+
 /** True if the ledger entry is a real day-to-day expense (not a debt/commitment). */
 export function isSpendingEntry(e) {
   if (!e || e.archived) return false;
+  if (isWeekExcluded(e)) return false;
   // Allow pending_price entries even with amount=0
   if (Number(e.amount) <= 0 && !e.pending_price) return false;
   const type = String(e.type || "").toLowerCase();
@@ -434,6 +444,24 @@ export function buildDayEntries(weekKey, state) {
     days[dk].sort((a, b) => parseLocalDate(a.date) - parseLocalDate(b.date));
   }
   return days;
+}
+
+/**
+ * Gastos de la semana marcados «no contar»: no suman en nada, pero se listan
+ * aparte para poder volver a contarlos.
+ */
+export function buildExcludedEntries(weekKey, state) {
+  const mon = mondayOfWeek(weekKey);
+  const sun = sundayOfWeek(weekKey);
+  sun.setHours(23, 59, 59, 999);
+  const ledger = Array.isArray(state.financeLedger) ? state.financeLedger : [];
+  return ledger
+    .filter((e) => {
+      if (!isWeekExcluded(e) || e.archived) return false;
+      const dt = parseLocalDate(e.date);
+      return !isNaN(dt) && dt >= mon && dt <= sun;
+    })
+    .sort((a, b) => parseLocalDate(a.date) - parseLocalDate(b.date));
 }
 
 /** Returns sorted array of distinct ISO week keys that have data in the ledger. */

@@ -205,3 +205,50 @@ test("los pagos de Compromisos y cuotas no cuentan en Semana", async () => {
   const html = renderWeeklyHouseTab();
   assert.ok(!/Alquiler/.test(html));
 });
+
+test("«no contar» saca un gasto de Semana sin borrarlo, y se puede volver a contar", async () => {
+  const { buildExcludedEntries, buildWeekSummary } = await import("../src/finance/weeklyHouseEngine.js");
+  const at = "2026-12-09T10:00:00";
+  const wk = isoWeekKey(new Date(2026, 11, 9));
+  movements.push({ id: "sub1", type: "expense", amount: 37.9, date: at, category: "Suscripciones", note: "Netflix" });
+  const dayIds = () => buildDayEntries(wk, state)["2026-12-09"].map((e) => e.id);
+  assert.ok(dayIds().includes("sub1"));
+  const before = buildWeekSummary(wk, state).grand;
+
+  window.weeklyHouseSetExcluded("sub1", true);
+  assert.ok(movements.some((m) => m.id === "sub1"), "sigue en Finanzas");
+  assert.equal(movements.find((m) => m.id === "sub1").weekExcluded, true);
+  assert.ok(!dayIds().includes("sub1"));
+  assert.ok(Math.abs(buildWeekSummary(wk, state).grand - (before - 37.9)) < 1e-9);
+  assert.deepEqual(buildExcludedEntries(wk, state).map((e) => e.id), ["sub1"]);
+  window.weeklyHouseToggleExcluded();
+  const html = renderWeeklyHouseTab();
+  assert.match(html, /No cuentan en la semana · 1/);
+  assert.match(html, /weeklyHouseSetExcluded\('sub1',false\)/);
+
+  window.weeklyHouseSetExcluded("sub1", false);
+  assert.ok(dayIds().includes("sub1"));
+  assert.equal(buildExcludedEntries(wk, state).length, 0);
+});
+
+test("borrar desde Semana avisa que borra del todo y ofrece solo no contar", () => {
+  window.weeklyHouseDeleteConfirm("sub1");
+  const html = renderWeeklyHouseTab();
+  assert.match(html, /del todo\? También se borra de Finanzas/);
+  assert.match(html, /Solo no contar/);
+  window.weeklyHouseEditCancel();
+});
+
+test("una compra de La Canasta marcada «no contar» no suma por sus productos", async () => {
+  const { buildWeekSummary } = await import("../src/finance/weeklyHouseEngine.js");
+  const wk = isoWeekKey(new Date(2026, 11, 9));
+  movements.push({ id: "cana1", type: "expense", amount: 50, date: "2026-12-09T09:00:00", category: "Alimentos", note: "Compra", source: "shopping", sourceListId: "L-ex" });
+  state.inventoryLots = [{ name: "Arroz", boughtAt: "2026-12-09T09:00:00", sourceListId: "L-ex" }, { name: "Aceite", boughtAt: "2026-12-09T09:00:00", sourceListId: "L-ex" }];
+  const before = buildWeekSummary(wk, state).grand;
+  window.weeklyHouseSetExcluded("cana1", true);
+  const after = buildWeekSummary(wk, state);
+  assert.ok(Math.abs(after.grand - (before - 100)) < 1e-9, `${before} → ${after.grand}`);
+  assert.ok(!after.lines.some((l) => l.label === "Arroz"));
+  window.weeklyHouseSetExcluded("cana1", false);
+  delete state.inventoryLots;
+});
