@@ -242,7 +242,12 @@ window.FINANCE = (function(){
     paidBy,
     source,
     sourceListId,
-    store
+    store,
+    kind,
+    commitmentId,
+    commitmentInstanceId,
+    debtId,
+    paymentSourceId
   }){
 
     const acc = getAccount(accountId);
@@ -283,7 +288,13 @@ window.FINANCE = (function(){
       // De dónde viene (p. ej. una compra de La Canasta) para poder corregirlo o borrarlo junto con ella
       ...(source ? { source } : {}),
       ...(sourceListId ? { sourceListId } : {}),
-      ...(store ? { store } : {})
+      ...(store ? { store } : {}),
+      // Origen de pagos de Compromisos y cuotas (Semana no los cuenta como gasto del día)
+      ...(kind ? { kind } : {}),
+      ...(commitmentId ? { commitmentId } : {}),
+      ...(commitmentInstanceId ? { commitmentInstanceId } : {}),
+      ...(debtId ? { debtId } : {}),
+      ...(paymentSourceId ? { paymentSourceId } : {})
     };
 
     const isNoDebit = !!noAccountDebit || !!isExternalPayment || accountId === "ext_fergis" || accountId === "ext_historical";

@@ -188,3 +188,20 @@ test("cómo se arma tu semana: bloques y cambiar una etiqueta a mano", () => {
   const manual = JSON.parse(localStorage.getItem("memorycarl_week_vital_manual_v1"));
   assert.equal(manual[m[1]], "util");
 });
+
+test("los pagos de Compromisos y cuotas no cuentan en Semana", async () => {
+  const { isSpendingEntry } = await import("../src/finance/weeklyHouseEngine.js");
+  const at = new Date(2026, 11, 8, 12, 21).toISOString();
+  movements.push(
+    { id: "c1", type: "expense", amount: 1000, date: at, category: "Servicios", note: "Compromisos · Alquiler" },
+    { id: "c2", type: "expense", amount: 55, date: at, category: "Servicios", note: "Internet", kind: "commitment_payment", commitmentId: "t1" },
+    { id: "c3", type: "expense", amount: 139, date: at, category: "Deudas", note: "[Mission Control] Pago cuota: Tarjeta" },
+    { id: "h1", type: "expense", amount: 4.8, date: at, category: "Hogar", note: "Hogar" },
+  );
+  const day = buildDayEntries(isoWeekKey(new Date(2026, 11, 8)), state)["2026-12-08"].map((e) => e.id);
+  assert.ok(day.includes("h1"));
+  for (const id of ["c1", "c2", "c3"]) assert.ok(!day.includes(id), id);
+  assert.equal(isSpendingEntry({ amount: 10, category: "Compromisos" }), false);
+  const html = renderWeeklyHouseTab();
+  assert.ok(!/Alquiler/.test(html));
+});

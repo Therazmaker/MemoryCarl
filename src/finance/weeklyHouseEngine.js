@@ -377,16 +377,29 @@ export function buildWeekSummary(weekKey, state, opts = {}) {
 
 // ─── Spending filter ─────────────────────────────────────────────────────────
 
+/** Pagos de Compromisos o cuotas de deudas: son gastos fijos, no del día a día. */
+export function isCommitmentEntry(e) {
+  if (!e) return false;
+  const kind = String(e.kind || "").toLowerCase();
+  if (["commitment_payment", "debt_payment"].includes(kind)) return true;
+  if (e.commitmentId || e.commitmentInstanceId || e.debtId) return true;
+  // Movimientos guardados antes de que se guardara el origen: solo queda la nota que pone la app
+  const note = String(e.note || "").trim();
+  return /^compromisos? ·/i.test(note) || /^\[mission control\] pago (de|cuota)\b/i.test(note);
+}
+
 /** True if the ledger entry is a real day-to-day expense (not a debt/commitment). */
 export function isSpendingEntry(e) {
   if (!e || e.archived) return false;
   // Allow pending_price entries even with amount=0
   if (Number(e.amount) <= 0 && !e.pending_price) return false;
-  if (String(e.type || "").toLowerCase() === "income") return false;
+  const type = String(e.type || "").toLowerCase();
+  if (type === "income" || type === "transfer") return false;
   const src = String(e.source || "").toLowerCase();
   if (["debt", "commitment", "fiado", "savings", "transfer"].includes(src)) return false;
+  if (isCommitmentEntry(e)) return false;
   const cat = String(e.category || "").toLowerCase();
-  if (/^deuda\b|^compromiso\b|^fiado\b|^ahorro\b|^pr[eé]stamo/.test(cat)) return false;
+  if (/^(deudas?|compromisos?|fiados?|ahorros?|pr[eé]stamos?)\b/.test(cat)) return false;
   return true;
 }
 
