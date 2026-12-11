@@ -11,7 +11,8 @@ import {
   currentWeekKey, prevWeekKey, nextWeekKey,
   weekRangeLabel, mondayOfWeek, sundayOfWeek, isoWeekKey, fmtPen,
   localDateKey, parseLocalDate,
-} from "./weeklyHouseEngine.js?v=2106";
+} from "./weeklyHouseEngine.js?v=2107";
+import { buildWeekBreakdown } from "./weekBreakdown.js?v=2107";
 
 // ─── Module state ─────────────────────────────────────────────────────────────
 let _weekKey = currentWeekKey();
@@ -20,7 +21,10 @@ let _editingId = null;
 let _confirmDeleteId = null;
 let _expandedDays = new Set([localDateKey(new Date())]);
 let _expandedItems = new Set();  // ids de gastos de compra con la lista de productos abierta
-let _editingItem = null;         // "entryId:idx" del producto que se está editando
+let _editingItem = null;
+let _openCats = new Set();       // categorías abiertas en el clasificador
+let _openGroups = new Set();     // "cat|grupo" abiertos (muestran productos)
+let _renderedGroups = {};        // cat → ids de grupo en el orden dibujado (para los clics)         // "entryId:idx" del producto que se está editando
 let _registerTipo = "otro";
 let _registerLugar = "calle";
 let _registerPerson = "me";
@@ -98,6 +102,32 @@ function ensureStyles() {
 /* Person chips in grand total */
 .wh-person-chips { display:flex; gap:6px; margin-top:6px; flex-wrap:wrap; }
 .wh-person-chip { font-size:11px; font-weight:700; padding:3px 8px; border-radius:20px; }
+
+/* Clasificador */
+.wh-cls { background:rgba(15,23,42,1); border:1px solid #1e293b; border-radius:12px; padding:14px; margin-bottom:10px; }
+.wh-cls-head { display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:8px; }
+.wh-cls-sub { font-size:10px; color:#64748b; text-align:right; }
+.wh-ins { list-style:none; margin:0 0 12px; padding:10px 12px; background:rgba(124,92,255,.08); border-radius:10px; }
+.wh-ins li { font-size:12px; color:#cbd5e1; padding:3px 0; line-height:1.35; }
+.wh-cat { border-top:1px solid #1e293b; }
+.wh-cat:first-of-type { border-top:none; }
+.wh-cat-row, .wh-grp-row { display:flex; align-items:center; gap:8px; padding:8px 0; cursor:pointer; }
+.wh-cat-name { flex:1; font-size:13px; font-weight:700; color:#e2e8f0; }
+.wh-cat-meta { font-size:10px; color:#64748b; font-weight:500; margin-top:1px; }
+.wh-cat-bar { height:4px; background:#0f172a; border-radius:2px; overflow:hidden; margin-top:4px; }
+.wh-cat-fill { height:100%; background:#7c5cff; border-radius:2px; }
+.wh-cat-amt { font-size:13px; font-weight:800; color:#e2e8f0; text-align:right; min-width:64px; }
+.wh-tr { font-size:10px; font-weight:700; display:block; text-align:right; }
+.wh-tr-up { color:#f87171; } .wh-tr-down { color:#34d399; } .wh-tr-eq { color:#64748b; } .wh-tr-new { color:#fbbf24; }
+.wh-grps { padding:0 0 6px 22px; }
+.wh-grp-row { padding:6px 0; }
+.wh-grp-name { flex:1; font-size:12px; color:#cbd5e1; }
+.wh-grp-amt { font-size:12px; font-weight:700; color:#e2e8f0; text-align:right; min-width:60px; }
+.wh-its { padding:0 0 6px 14px; }
+.wh-it { display:flex; gap:8px; font-size:11px; color:#94a3b8; padding:3px 0; }
+.wh-it-name { flex:1; }
+.wh-it-amt { color:#cbd5e1; min-width:56px; text-align:right; }
+.wh-tw { font-size:10px; color:#64748b; width:10px; }
 
 /* Type breakdown */
 .wh-breakdown { background:rgba(15,23,42,1); border:1px solid #1e293b; border-radius:12px; padding:14px; margin-bottom:10px; }
@@ -365,36 +395,75 @@ function renderBarChart(dayEntries, weekKey) {
     </div>`;
 }
 
-// ─── Type breakdown ───────────────────────────────────────────────────────────
+// ─── Clasificador de la semana ────────────────────────────────────────────────
 
-function renderTypeBreakdown(dayEntries) {
-  const totals = {};
-  for (const entries of Object.values(dayEntries)) {
-    for (const e of entries) {
-      const t = e._type || "otro";
-      totals[t] = (totals[t] || 0) + (Number(e.amount) || 0);
-    }
-  }
-  const rows = Object.entries(totals).filter(([, v]) => v > 0).sort(([, a], [, b]) => b - a);
-  if (!rows.length) return "";
-  const maxAmt = rows[0][1];
+function trendHtml(t) {
+  if (!t) return "";
+  if (t.dir === "new") return `<span class="wh-tr wh-tr-new">nuevo</span>`;
+  if (t.dir === "eq") return `<span class="wh-tr wh-tr-eq">= normal</span>`;
+  const up = t.dir === "up";
+  return `<span class="wh-tr ${up ? "wh-tr-up" : "wh-tr-down"}">${up ? "▲" : "▼"} ${fmtPen(Math.abs(t.delta))}</span>`;
+}
+
+function loadWeekClassCache() {
+  try { return JSON.parse(localStorage.getItem("memorycarl_week_class_dict") || "{}") || {}; } catch { return {}; }
+}
+
+/** Árbol categoría → grupo → producto, con tendencia contra las 4 semanas anteriores. */
+function renderClassifier(dayEntries) {
+  const previous = [];
+  let wk = _weekKey;
+  for (let i = 0; i < 4; i++) { wk = prevWeekKey(wk); previous.push(buildDayEntries(wk, state)); }
+  const b = buildWeekBreakdown(dayEntries, previous, {
+    history: state.shoppingHistory || [],
+    products: state.products || [],
+    classCache: loadWeekClassCache(),
+  });
+  if (!b.cats.length) return "";
+  const maxCat = b.cats[0].total || 1;
+  const sub = b.weeksCompared
+    ? `vs promedio de ${b.weeksCompared} semana${b.weeksCompared > 1 ? "s" : ""} (${fmtPen(b.avg)})`
+    : "Aún no hay semanas anteriores para comparar";
+  const qtyTxt = (it) => (it.count > 1 ? ` ×${it.count}` : "");
   return `
-    <div class="wh-breakdown">
-      <div class="wh-breakdown-title">Por tipo</div>
-      ${rows.map(([t, amt]) => {
-        const cfg = TIPO_MAP.get(t) || TIPO_MAP.get("otro");
+    <div class="wh-cls">
+      <div class="wh-cls-head">
+        <div class="wh-breakdown-title" style="margin:0">🔎 Dónde se fue la plata</div>
+        <div class="wh-cls-sub">${sub}</div>
+      </div>
+      ${b.insights.length ? `<ul class="wh-ins">${b.insights.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>` : ""}
+      ${b.cats.map((c) => {
+        _renderedGroups[c.id] = c.groups.map((g) => g.id);
+        const open = _openCats.has(c.id);
         return `
-          <div class="wh-brow">
-            <div class="wh-brow-emoji">${cfg.emoji}</div>
-            <div class="wh-brow-label">${cfg.label}</div>
-            <div class="wh-brow-bar"><div class="wh-brow-fill" style="width:${Math.round((amt/maxAmt)*100)}%"></div></div>
-            <div class="wh-brow-amt">${fmtPen(amt)}</div>
+          <div class="wh-cat">
+            <div class="wh-cat-row" onclick="weeklyHouseToggleCat('${c.id}')">
+              <span class="wh-tw">${open ? "▾" : "▸"}</span>
+              <span style="font-size:16px">${c.emoji}</span>
+              <div class="wh-cat-name">${escapeHtml(c.label)}
+                <div class="wh-cat-meta">${c.count} ${c.count === 1 ? "gasto" : "gastos"} · ${Math.round(c.share * 100)}%</div>
+                <div class="wh-cat-bar"><div class="wh-cat-fill" style="width:${Math.round((c.total / maxCat) * 100)}%"></div></div>
+              </div>
+              <div class="wh-cat-amt">${fmtPen(c.total)}${trendHtml(c.trend)}</div>
+            </div>
+            ${open ? `<div class="wh-grps">${c.groups.map((g, gi) => {
+              const gOpen = _openGroups.has(`${c.id}|${g.id}`);
+              return `
+                <div class="wh-grp-row" onclick="weeklyHouseToggleGroup('${c.id}', ${gi})">
+                  <span class="wh-tw">${gOpen ? "▾" : "▸"}</span>
+                  <div class="wh-grp-name">${escapeHtml(g.label)} <span class="wh-cat-meta">· ${g.items.length} ${g.items.length === 1 ? "cosa" : "cosas"}</span></div>
+                  <div class="wh-grp-amt">${fmtPen(g.total)}${trendHtml(g.trend)}</div>
+                </div>
+                ${gOpen ? `<div class="wh-its">${g.items.map((it) => `
+                  <div class="wh-it"><span class="wh-it-name">${escapeHtml(it.name)}${qtyTxt(it)}</span><span class="wh-it-amt">${fmtPen(it.total)}</span></div>`).join("")}</div>` : ""}`;
+            }).join("")}</div>` : ""}
           </div>`;
       }).join("")}
     </div>`;
 }
 
 // ─── Single entry ─────────────────────────────────────────────────────────────
+
 
 function renderEntry(e, dayKey) {
   if (_editingId === e.id) return renderEntryEdit(e, dayKey);
@@ -744,7 +813,7 @@ export function renderWeeklyHouseTab() {
         ${deltaHtml(grand, prevGrand)}
       </div>
 
-      ${renderTypeBreakdown(dayEntries)}
+      ${renderClassifier(dayEntries)}
 
       ${days.map(dk => renderDay(dk, dayEntries[dk] || [])).join("")}
 
@@ -765,6 +834,19 @@ window.weeklyHouseNav = function(dir) {
   if (dir === "prev") _weekKey = prevWeekKey(_weekKey);
   else if (dir === "next" && _weekKey < currentWeekKey()) _weekKey = nextWeekKey(_weekKey);
   _editingId = null; _confirmDeleteId = null;
+  rerender();
+};
+
+window.weeklyHouseToggleCat = function(id) {
+  if (_openCats.has(id)) _openCats.delete(id); else _openCats.add(id);
+  rerender();
+};
+
+window.weeklyHouseToggleGroup = function(catId, idx) {
+  const gid = (_renderedGroups[catId] || [])[idx];
+  if (gid == null) return;
+  const key = `${catId}|${gid}`;
+  if (_openGroups.has(key)) _openGroups.delete(key); else _openGroups.add(key);
   rerender();
 };
 

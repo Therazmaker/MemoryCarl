@@ -156,3 +156,21 @@ test("pasar una compra de Fergis a Casa se mantiene", () => {
   assert.equal(buildDayEntries(wk, state)["2026-12-10"].find((e) => e.id === "fg")._person, "casa");
   window.__MC_WEEK_CTX__.recomputeBalances = () => {};
 });
+
+test("clasificador: la compra se abre en grupos y productos al tocar", () => {
+  movements.push({ id: "cl1", type: "expense", amount: 20, date: new Date(2026, 11, 9, 10, 0).toISOString(), category: "Mercado", note: "Varios", source: "shopping", sourceListId: "basket_cl" });
+  state.shoppingHistory.push({ id: "sh_cl", date: "2026-12-09", sourceListId: "basket_cl", items: [
+    { name: "Pechuga de pollo", price: 15, qty: 1 }, { name: "Tomate", price: 5, qty: 1 },
+  ] });
+  let html = renderWeeklyHouseTab();
+  assert.match(html, /Dónde se fue la plata/);
+  assert.match(html, /Mercado y compras/);
+  window.weeklyHouseToggleCat("mercado");
+  html = renderWeeklyHouseTab();
+  assert.match(html, /🍗 Pollo/);
+  const idx = [...html.matchAll(/weeklyHouseToggleGroup\('mercado', (\d+)\)/g)].length;
+  assert.ok(idx > 0);
+  for (let i = 0; i < idx; i++) window.weeklyHouseToggleGroup("mercado", i);
+  html = renderWeeklyHouseTab();
+  assert.match(html, /Pechuga de pollo/);
+});
