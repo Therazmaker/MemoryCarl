@@ -1,4 +1,4 @@
-import './finance/finance_core_v2.js?v=2051';
+import './finance/finance_core_v2.js?v=2109';
 import { buildPools, expensePoolId, expensesWithoutPool, resolvePoolRootId, poolExpiryOf, suggestPoolExpiry, stalePools, localDay } from './finance/finance_pools.js';
 // Si se llega aquí, todos los módulos cargaron bien (lo revisa el vigilante de index.html)
 window.__mcBooted = true;
@@ -378,7 +378,7 @@ import { getTransitSwissSignals, swissTransitsAvailable, getSwissDailyCached, sw
 import "./finance/neuron_financiera.js";
 import { checkMovementAnomaly } from "./finance/finance_habits.js";
 import { renderQuincenaPlanSection, quincenaPlanCardFor, renderRoadmapTab } from "./finance/finance_quincena_ui.js";
-import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js?v=2108";
+import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js?v=2109";
 import { computeQuincenaPlan } from "./finance/finance_quincena_plan.js";
 import { commitmentCardSpark, ensureCommitmentSparkStyles } from "./finance/finance_commitment_profile_ui.js";
 import "./sleep_radial_chart.js";
@@ -19322,7 +19322,13 @@ function addFinanceEntry(payload){
     sourceMovementId: payload.sourceMovementId || null,
     ...(payload.source ? { source: payload.source } : {}),
     ...(payload.sourceListId ? { sourceListId: payload.sourceListId } : {}),
-    ...(payload.store ? { store: payload.store } : {})
+    ...(payload.store ? { store: payload.store } : {}),
+    // Origen de pagos de Compromisos y cuotas (Semana no los cuenta como gasto del día)
+    ...(payload.kind ? { kind: payload.kind } : {}),
+    ...(payload.commitmentId ? { commitmentId: payload.commitmentId } : {}),
+    ...(payload.commitmentInstanceId ? { commitmentInstanceId: payload.commitmentInstanceId } : {}),
+    ...(payload.debtId ? { debtId: payload.debtId } : {}),
+    ...(payload.paymentSourceId ? { paymentSourceId: payload.paymentSourceId } : {})
   };
 
   if(window.FINANCE){
