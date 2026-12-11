@@ -94,7 +94,7 @@ import { createMealBundle, consumeMealPortion, getActiveMealInventory, loadMealB
 import { generateDailyBriefing, buildDailyFlowContext, computeDailyLiquidity, getLimaDate, getLimaDateString } from "./services/dailyFlowEngine.js";
 import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
-import { renderBasket, wireBasket } from "./shopping/basket-ui.js?v=2085";
+import { renderBasket, wireBasket } from "./shopping/basket-ui.js?v=2110";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
 import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
 import { uploadStatsToday, fmtBytes } from "./services/syncTransfer.js";
@@ -125,7 +125,12 @@ import {
   logActualConsumption,
   getPlannedVsActualForDate,
   findProductInLibrary
-} from "./shopping/mealSchedule.js";
+} from "./shopping/mealSchedule.js?v=2110";
+import {
+  RECIPE_MODEL, ING_KINDS, loadRecipes, saveRecipes, loadHabits, saveHabits, findRecipe, deleteRecipe, recipeTotals, saveRecipeFromDish,
+  looksLikeMealPlan, buildBreakdownContext, breakdownMeal, scheduleDishes, pruneExpiredDishes, resolvePlanDay,
+} from "./shopping/homeRecipes.js?v=2110";
+import { recordUsage } from "./services/tokenUsage.js";
 
 try {
   // Free up quota: remove heavy AI state on boot. It rebuilds automatically.
@@ -378,7 +383,7 @@ import { getTransitSwissSignals, swissTransitsAvailable, getSwissDailyCached, sw
 import "./finance/neuron_financiera.js";
 import { checkMovementAnomaly } from "./finance/finance_habits.js";
 import { renderQuincenaPlanSection, quincenaPlanCardFor, renderRoadmapTab } from "./finance/finance_quincena_ui.js";
-import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js?v=2109";
+import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js?v=2111";
 import { computeQuincenaPlan } from "./finance/finance_quincena_plan.js";
 import { commitmentCardSpark, ensureCommitmentSparkStyles } from "./finance/finance_commitment_profile_ui.js";
 import "./sleep_radial_chart.js";
@@ -3103,7 +3108,9 @@ function exportBackup(){
     financeLoanUsageLedger: state.financeLoanUsageLedger,
     financeMeta: state.financeMeta,
     mealSchedule: loadMealSchedule(),
-    mealScheduleLog: loadScheduleLog()
+    mealScheduleLog: loadScheduleLog(),
+    homeRecipes: loadRecipes(),
+    kitchenHabits: loadHabits()
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
@@ -3233,6 +3240,8 @@ function importBackup(file){
       if(data.mealScheduleLog && typeof data.mealScheduleLog === "object"){
         saveScheduleLog(data.mealScheduleLog);
       }
+      if(Array.isArray(data.homeRecipes)) saveRecipes(data.homeRecipes);
+      if(data.kitchenHabits && typeof data.kitchenHabits === "object") saveHabits(data.kitchenHabits);
 
       persist();
       view();
@@ -4143,6 +4152,15 @@ function view(){
       const text = inp ? inp.value.trim() : "";
       if(!text) return;
 
+      // "Mañana almorzamos arroz con pollo…" → se desglosa en ingredientes para revisar
+      if(looksLikeMealPlan(text)){
+        if(inp) inp.value = "";
+        state.shoppingAiChat = [...(Array.isArray(state.shoppingAiChat) ? state.shoppingAiChat : []), { role: "user", content: text }];
+        persist();
+        runMealBreakdown(text, { fromChat: true });
+        return;
+      }
+
       const typing = root.querySelector("#shopAiTyping");
       if(typing) typing.style.display = "block";
       if(inp) { inp.value = ""; inp.disabled = true; }
@@ -4181,6 +4199,8 @@ function view(){
 
         const extraOptions = {
           scheduleContext,
+          weeklySchedule: loadMealSchedule(),
+          homeRecipesText: loadRecipes().slice(0, 15).map(r => `  - ${r.name} (${r.portions} porciones, S/ ${Number(r.totalCost||0).toFixed(2)}): ${r.ingredients.map(i => i.name + (i.qty ? " " + i.qty : "")).join(", ")}`).join("\n"),
           financeMovements: recentMovements,
           financeAccounts
         };
@@ -4523,6 +4543,8 @@ function view(){
     if(chipStatus) chipStatus.addEventListener("click", () => openChefSettingsModal());
     const btnChefAuditor = root.querySelector("#btnChefAuditor");
     if(btnChefAuditor) btnChefAuditor.addEventListener("click", () => openProductLibrary());
+    wireMealBreakdownCard(root);
+
     const btnChefSchedule = root.querySelector("#btnChefSchedule");
     if(btnChefSchedule) btnChefSchedule.addEventListener("click", () => {
       state.shoppingSubtab = "schedule";
@@ -14442,6 +14464,38 @@ function openProductLibrary(){
   }
 
   function buildMealsHTML(){
+    return buildRecipesHTML() + buildBundlesHTML();
+  }
+
+  function buildRecipesHTML(){
+    const recipes = loadRecipes();
+    if(!recipes.length) return `
+      <div style="font-size:12px;color:rgba(255,255,255,0.5);padding:10px 12px;margin-bottom:12px;border:1px dashed rgba(167,139,250,0.35);border-radius:10px;">
+        📖 <b>Recetas de casa:</b> dile al Chef qué van a comer ("mañana almorzamos arroz con pollo frito") y lo desglosa en ingredientes; al guardarlo aparece aquí.
+      </div>`;
+    return `
+      <div style="font-size:13px;font-weight:700;color:#c4b5fd;margin:2px 0 8px;">📖 Recetas de casa (${recipes.length})</div>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px;">
+        ${recipes.map(r => `
+          <div class="card" style="padding:10px 12px;background:rgba(124,92,255,0.06);border:1px solid rgba(167,139,250,0.2);border-radius:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+              <div>
+                <div style="font-weight:700;font-size:14px;color:#fff;">${escapeHtml(r.name)}</div>
+                <div style="font-size:11px;color:rgba(255,255,255,0.5);">${escapeHtml(r.mealType)} · ${r.portions} porciones · planeada ${r.timesPlanned || 1} ${r.timesPlanned === 1 ? "vez" : "veces"}</div>
+              </div>
+              <div style="text-align:right;white-space:nowrap;">
+                <div style="font-size:13.5px;font-weight:700;color:#34d399;">S/ ${Number(r.costPerPortion||0).toFixed(2)} <span style="font-size:10px;color:rgba(255,255,255,0.5);font-weight:400;">/ plato</span></div>
+                <button class="btn ghost" data-recipe-del="${r.id}" style="padding:2px 7px;font-size:10.5px;margin-top:4px;" title="Olvidar receta">🗑️</button>
+              </div>
+            </div>
+            <div style="font-size:11.5px;color:rgba(255,255,255,0.7);margin-top:6px;line-height:1.6;">
+              ${r.ingredients.map(i => `${ING_KINDS[i.kind]?.emoji || ""} ${escapeHtml(i.name)}${i.qty ? ` <span style="opacity:.55">${escapeHtml(i.qty)}</span>` : ""}`).join(" · ")}
+            </div>
+          </div>`).join("")}
+      </div>`;
+  }
+
+  function buildBundlesHTML(){
     const bundles = loadMealBundles();
     if(bundles.length === 0){
       return `
@@ -14770,6 +14824,16 @@ function openProductLibrary(){
 
   // Acciones en Meal Bundles
   mealsEl.addEventListener("click", e=>{
+    const recipeDel = e.target.closest("[data-recipe-del]");
+    if(recipeDel){
+      const r = loadRecipes().find(x => x.id === recipeDel.dataset.recipeDel);
+      if(r && confirm(`¿Olvidar la receta "${r.name}"? El Chef la volverá a desglosar desde cero.`)){
+        deleteRecipe(r.id);
+        persist();
+        render();
+      }
+      return;
+    }
     const consumeBtn = e.target.closest("[data-consume-bundle]");
     if(consumeBtn){
       const res = consumeMealPortion(consumeBtn.dataset.consumeBundle);
@@ -17046,6 +17110,8 @@ function viewShoppingAssistant(){
 
     ${notConfiguredBanner}
 
+    ${renderMealBreakdownCard()}
+
     <div class="card" style="display:flex;flex-direction:column;height:calc(100vh - 200px);max-height:600px;padding:0;overflow:hidden;">
       <div id="shopAiChatLog" style="flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px;">
         ${chat.length === 0 ? `
@@ -17143,11 +17209,194 @@ function viewShoppingHistory(){
    ========================================================================= */
 
 let _mealScheduleViewMode = "daily"; // "daily" | "weekly" | "monthly"
-let _selectedScheduleDay = "lunes";
+let _selectedScheduleDay = normalizeDayKey("hoy", getLimaDateString(new Date())) || "lunes";
+
+// ─── Chef: desglosar lo que van a comer en recetas de casa ───────────────────
+const MB_DRAFT_KEY = "memorycarl_meal_breakdown_draft_v1";
+const BASKET_DRAFT_KEY = "memorycarl_basket_draft_v1";
+let _mbBusy = false;
+let _mbError = "";
+
+function loadMbDraft(){ try { return JSON.parse(localStorage.getItem(MB_DRAFT_KEY) || "null"); } catch(_e){ return null; } }
+function saveMbDraft(d){ try { if (d) localStorage.setItem(MB_DRAFT_KEY, JSON.stringify(d)); else localStorage.removeItem(MB_DRAFT_KEY); } catch(_e){} }
+
+function pushChefMsg(content){
+  state.shoppingAiChat = [...(Array.isArray(state.shoppingAiChat) ? state.shoppingAiChat : []), { role: "assistant", content }];
+  persist();
+}
+
+async function runMealBreakdown(text, { fromChat = false } = {}){
+  if (_mbBusy || !String(text || "").trim()) return;
+  const apiKey = getClaudeSettings()?.apiKey || getChefAiSettings()?.claudeApiKey || "";
+  if (!apiKey) {
+    _mbError = "Falta la clave de Claude (⚙️ del Chef o Ajustes)";
+    if (fromChat) pushChefMsg("Para desglosar comidas necesito la clave de Claude. Configúrala en ⚙️ y vuelve a decírmelo.");
+    view();
+    return;
+  }
+  _mbBusy = true;
+  _mbError = "";
+  view();
+  try {
+    const recipes = loadRecipes();
+    const context = buildBreakdownContext({ text, products: Array.isArray(state.products) ? state.products : [], recipes, today: getLimaDateString(new Date()) });
+    const res = await breakdownMeal({ context, apiKey, onUsage: (usage) => recordUsage({ kind: "comidas", model: RECIPE_MODEL, usage }) });
+    const dishes = res.dishes.map(d => ({ ...d, fromRecipe: Boolean(findRecipe(d.name, recipes)) }));
+    saveMbDraft({ text, day: res.day, mealType: res.mealType, dishes, proposed: dishes.map(d => d.ingredients.map(i => ({ ...i }))), note: res.note });
+    if (fromChat) pushChefMsg(`Lo desglosé arriba 👆 (${dishes.map(d => d.name).join(", ")}). Quita o agrega lo que no va y toca “Guardar y agendar”: así aprendo cómo cocinan en casa.`);
+  } catch (e) {
+    _mbError = e?.message || "No se pudo desglosar";
+    if (fromChat) pushChefMsg(`No pude desglosarlo: ${_mbError}`);
+  } finally {
+    _mbBusy = false;
+    view();
+    setTimeout(() => document.getElementById("mbCard")?.scrollIntoView({ block: "start", behavior: "smooth" }), 60);
+  }
+}
+
+function mbDayLabel(day){
+  const today = getLimaDateString(new Date());
+  const r = resolvePlanDay(day, today);
+  if (!r) return day;
+  const dc = DAYS_OF_WEEK.find(d => d.key === r.dayKey);
+  const pre = r.iso === today ? "Hoy" : r.iso === resolvePlanDay("manana", today)?.iso ? "Mañana" : "";
+  return `${pre ? pre + " · " : ""}${dc?.label || r.dayKey} ${r.iso.slice(8,10)}/${r.iso.slice(5,7)}`;
+}
+
+function renderMealBreakdownCard(){
+  const d = loadMbDraft();
+  const box = "background:linear-gradient(135deg, rgba(76,29,149,0.3) 0%, rgba(15,23,42,0.9) 100%);border:1px solid rgba(167,139,250,0.35);margin-bottom:12px;padding:12px 14px;";
+  if (_mbBusy) return `<div class="card" id="mbCard" style="${box}"><div style="font-size:13px;color:#ddd6fe;">🧠 Desglosando lo que van a comer…</div></div>`;
+  if (!d || !d.dishes?.length) {
+    return `
+      <div class="card" id="mbCard" style="${box}">
+        <div style="font-size:13.5px;font-weight:700;color:#ede9fe;margin-bottom:6px;">🍳 ¿Qué van a comer?</div>
+        <div style="display:flex;gap:8px;align-items:flex-end;">
+          <textarea id="mbText" class="input" placeholder="Ej: Mañana almorzamos arroz con pollo frito y papas precocidas fritas" style="flex:1;min-height:40px;max-height:90px;resize:none;font-size:13px;"></textarea>
+          <button class="btn primary" id="mbGo" style="white-space:nowrap;font-size:12px;">Desglosar</button>
+        </div>
+        <div style="font-size:11px;color:rgba(255,255,255,0.5);margin-top:6px;">${_mbError ? `⚠️ ${escapeHtml(_mbError)}` : "Lo separo en ingredientes y condimentos con costos; tú corriges y aprendo cómo cocinan en casa."}</div>
+      </div>`;
+  }
+  const dayOpts = ["hoy", "manana", ...DAYS_OF_WEEK.map(x => x.key)];
+  let grand = 0;
+  const dishesHtml = d.dishes.map((dish, di) => {
+    const t = recipeTotals(dish.ingredients, dish.portions);
+    grand += t.total;
+    return `
+      <div style="background:rgba(0,0,0,0.18);border:1px solid rgba(255,255,255,0.07);border-radius:10px;padding:9px 10px;margin-top:8px;">
+        <div style="display:flex;gap:6px;align-items:center;">
+          <input class="input" data-mb-dish="${di}" data-mb-f="name" value="${escapeHtml(dish.name)}" style="flex:1;font-weight:700;font-size:13px;padding:5px 8px;">
+          <input class="input" type="number" min="1" step="1" data-mb-dish="${di}" data-mb-f="portions" value="${dish.portions}" title="Porciones" style="width:54px;font-size:12px;padding:5px 6px;">
+          <span style="font-size:11px;color:rgba(255,255,255,0.5);">porc.</span>
+          <button class="iconBtn" data-mb-deldish="${di}" title="Quitar plato" style="width:24px;height:24px;font-size:11px;color:#f87171;">✕</button>
+        </div>
+        ${dish.fromRecipe ? `<div style="font-size:10.5px;color:#c4b5fd;margin-top:4px;">📖 Usé tu receta guardada</div>` : ""}
+        ${dish.assumptions?.length ? `<div style="font-size:11px;color:#fde68a;margin-top:4px;">🤔 ${dish.assumptions.map(escapeHtml).join(" · ")}</div>` : ""}
+        <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;">
+          ${dish.ingredients.map((ing, ii) => `
+            <div style="display:flex;gap:5px;align-items:center;">
+              <span title="${escapeHtml(ING_KINDS[ing.kind]?.label || "")}" style="width:18px;text-align:center;font-size:12px;">${ING_KINDS[ing.kind]?.emoji || "•"}</span>
+              <input class="input" data-mb-dish="${di}" data-mb-ing="${ii}" data-mb-f="name" value="${escapeHtml(ing.name)}" style="flex:1;min-width:0;font-size:12px;padding:4px 6px;">
+              <input class="input" data-mb-dish="${di}" data-mb-ing="${ii}" data-mb-f="qty" value="${escapeHtml(ing.qty || "")}" placeholder="cant." style="width:70px;font-size:12px;padding:4px 6px;">
+              <input class="input" type="number" min="0" step="0.1" data-mb-dish="${di}" data-mb-ing="${ii}" data-mb-f="cost" value="${Number(ing.cost || 0)}" title="S/" style="width:58px;font-size:12px;padding:4px 6px;">
+              <button class="iconBtn" data-mb-deling="${di}:${ii}" title="No va" style="width:22px;height:22px;font-size:10px;color:#f87171;">✕</button>
+            </div>`).join("")}
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
+          <button class="btn ghost" data-mb-adding="${di}" style="font-size:11px;padding:3px 8px;">＋ ingrediente</button>
+          <span style="font-size:12px;color:#93c5fd;">S/ ${t.total.toFixed(2)} · <b>S/ ${t.perPortion.toFixed(2)}</b> por plato</span>
+        </div>
+      </div>`;
+  }).join("");
+  return `
+    <div class="card" id="mbCard" style="${box}">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div style="font-size:13.5px;font-weight:700;color:#ede9fe;">🍳 Revisa el desglose</div>
+        <div style="display:flex;gap:6px;">
+          <select class="input" id="mbDay" style="font-size:12px;padding:4px 6px;">${dayOpts.map(k => `<option value="${k}" ${k === d.day ? "selected" : ""}>${escapeHtml(mbDayLabel(k))}</option>`).join("")}</select>
+          <select class="input" id="mbMeal" style="font-size:12px;padding:4px 6px;">${["desayuno","almuerzo","cena"].map(m => `<option value="${m}" ${m === d.mealType ? "selected" : ""}>${m[0].toUpperCase() + m.slice(1)}</option>`).join("")}</select>
+        </div>
+      </div>
+      <div style="font-size:11px;color:rgba(255,255,255,0.5);margin-top:3px;">“${escapeHtml(d.text)}”</div>
+      ${dishesHtml}
+      ${d.note ? `<div style="font-size:11.5px;color:#e9d5ff;margin-top:8px;">💡 ${escapeHtml(d.note)}</div>` : ""}
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;">
+        <div style="font-size:13px;font-weight:700;color:#4ade80;">Total S/ ${grand.toFixed(2)}</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn ghost" id="mbDiscard" style="font-size:11.5px;padding:5px 9px;">Descartar</button>
+          <button class="btn ghost" id="mbToBasket" style="font-size:11.5px;padding:5px 9px;">🧺 A La Canasta</button>
+          <button class="btn good" id="mbSave" style="font-size:12px;padding:5px 11px;">✅ Guardar y agendar</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function saveMealBreakdown(){
+  const d = loadMbDraft();
+  if (!d || !d.dishes.length) return;
+  const today = getLimaDateString(new Date());
+  const when = resolvePlanDay(d.day, today) || resolvePlanDay("hoy", today);
+  const saved = d.dishes.filter(x => String(x.name || "").trim()).map((dish, i) => saveRecipeFromDish({ ...dish, mealType: d.mealType }, { proposed: d.proposed?.[i] || null }));
+  if (!saved.length) return;
+  saveMealSchedule(scheduleDishes(loadMealSchedule(), { dayKey: when.dayKey, mealType: d.mealType, forDate: when.iso, recipes: saved }));
+  saveMbDraft(null);
+  const total = saved.reduce((a, r) => a + r.totalCost, 0);
+  pushChefMsg(`Listo ✅ Guardé ${saved.map(r => r.name).join(", ")} en tus recetas de casa y lo agendé para ${mbDayLabel(d.day)} (${d.mealType}). Total S/ ${total.toFixed(2)}.`);
+  toast(`📖 ${saved.length} receta${saved.length > 1 ? "s" : ""} guardada${saved.length > 1 ? "s" : ""} y agendada${saved.length > 1 ? "s" : ""}`);
+  view();
+}
+
+function wireMealBreakdownCard(root){
+  const card = root.querySelector("#mbCard");
+  if (!card) return;
+  card.querySelector("#mbGo")?.addEventListener("click", () => runMealBreakdown(card.querySelector("#mbText")?.value || ""));
+  card.querySelector("#mbText")?.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); runMealBreakdown(e.target.value); } });
+  const mutate = (fn) => { const d = loadMbDraft(); if (!d) return; fn(d); saveMbDraft(d); view(); };
+  card.querySelector("#mbDay")?.addEventListener("change", (e) => mutate(d => { d.day = e.target.value; }));
+  card.querySelector("#mbMeal")?.addEventListener("change", (e) => mutate(d => { d.mealType = e.target.value; }));
+  card.querySelectorAll("[data-mb-f]").forEach(el => el.addEventListener("change", () => mutate(d => {
+    const dish = d.dishes[Number(el.dataset.mbDish)];
+    if (!dish) return;
+    const f = el.dataset.mbF;
+    if (el.dataset.mbIng !== undefined) {
+      const ing = dish.ingredients[Number(el.dataset.mbIng)];
+      if (!ing) return;
+      ing[f] = f === "cost" ? Math.max(0, Number(el.value) || 0) : el.value.trim();
+    } else {
+      dish[f] = f === "portions" ? Math.max(1, Math.round(Number(el.value) || 1)) : el.value.trim();
+    }
+  })));
+  card.querySelectorAll("[data-mb-deling]").forEach(el => el.addEventListener("click", () => mutate(d => {
+    const [di, ii] = el.dataset.mbDeling.split(":").map(Number);
+    d.dishes[di]?.ingredients.splice(ii, 1);
+  })));
+  card.querySelectorAll("[data-mb-adding]").forEach(el => el.addEventListener("click", () => mutate(d => {
+    d.dishes[Number(el.dataset.mbAdding)]?.ingredients.push({ name: "", qty: "", cost: 0, kind: "base" });
+  })));
+  card.querySelectorAll("[data-mb-deldish]").forEach(el => el.addEventListener("click", () => mutate(d => {
+    const i = Number(el.dataset.mbDeldish);
+    d.dishes.splice(i, 1);
+    d.proposed?.splice(i, 1);
+  })));
+  card.querySelector("#mbDiscard")?.addEventListener("click", () => { saveMbDraft(null); view(); });
+  card.querySelector("#mbSave")?.addEventListener("click", () => saveMealBreakdown());
+  card.querySelector("#mbToBasket")?.addEventListener("click", () => {
+    const d = loadMbDraft();
+    const lines = (d?.dishes || []).flatMap(x => x.ingredients).filter(i => i.name && i.kind === "base").map(i => `${i.name}${i.qty ? " " + i.qty : ""}`);
+    if (!lines.length) { toast("No hay ingredientes para mandar"); return; }
+    try { localStorage.setItem(BASKET_DRAFT_KEY, [...new Set(lines)].join("\n")); } catch(_e){}
+    state.shoppingSubtab = "basket";
+    view();
+  });
+}
 
 function viewMealSchedule(){
   const prods = Array.isArray(state.products) ? state.products : [];
-  const schedule = loadMealSchedule();
+  // Lo agendado desde recetas para días que ya pasaron se quita solo
+  const pruned = pruneExpiredDishes(loadMealSchedule(), getLimaDateString(new Date()));
+  if (pruned.changed) saveMealSchedule(pruned.schedule);
+  const schedule = pruned.schedule;
   const weekly = getWeeklyScheduleSummary(prods);
   const now = new Date();
   const todayLimaIso = getLimaDateString(now);
@@ -17266,7 +17515,7 @@ function renderScheduleDailyView(schedule, prods){
                         <span class="chip" style="font-size:10px;padding:1px 6px;background:rgba(255,255,255,0.08);color:#cbd5e1;">
                           ${escapeHtml(it.origin || "Comprado fuera")}
                         </span>
-                        ${!it.foundInLibrary ? `<span class="chip" style="font-size:9.5px;padding:1px 5px;background:rgba(234,179,8,0.18);color:#fef08a;">No en biblioteca</span>` : ""}
+                        ${it.recipeId ? `<span class="chip" title="Receta de casa desglosada por el Chef" style="font-size:9.5px;padding:1px 5px;background:rgba(167,139,250,0.18);color:#c4b5fd;">📖 receta${it.forDate ? ` · ${it.forDate.slice(8,10)}/${it.forDate.slice(5,7)}` : ""}</span>` : (!it.foundInLibrary ? `<span class="chip" style="font-size:9.5px;padding:1px 5px;background:rgba(234,179,8,0.18);color:#fef08a;">No en biblioteca</span>` : "")}
                       </div>
                       <div style="display:flex;align-items:center;gap:6px;">
                         <span style="font-weight:700;font-size:13px;color:${it.foundInLibrary ? '#38bdf8' : '#fbbf24'};">S/ ${it.totalPrice.toFixed(2)}</span>
