@@ -43,6 +43,7 @@ export const USAGE_KINDS = {
   story: { icon: "📝", label: "Contar algo" },
   interview: { icon: "🎙", label: "Entrevista" },
   hitos: { icon: "✨", label: "Sugerir hitos" },
+  semana: { icon: "🧠", label: "Aprender la semana" },
   otro: { icon: "🔧", label: "Otros" },
 };
 

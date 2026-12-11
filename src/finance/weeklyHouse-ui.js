@@ -11,7 +11,14 @@ import {
   currentWeekKey, prevWeekKey, nextWeekKey,
   weekRangeLabel, mondayOfWeek, sundayOfWeek, isoWeekKey, fmtPen,
   localDateKey, parseLocalDate,
-} from "./weeklyHouseEngine.js?v=2106";
+} from "./weeklyHouseEngine.js?v=2108";
+import { buildWeekBreakdown } from "./weekBreakdown.js?v=2108";
+import {
+  prepareWeeks, thermometer, blockStats, fallbackPhrase, vitalSplit, idealWeek, LABELS, LEARN_MODEL,
+  loadLearning, saveLearning, loadManualLabels, setManualLabel, shouldRelearn, buildDigest, learnWithAI,
+} from "./weekLearning.js?v=2108";
+import { getClaudeSettings } from "../services/claudeClient.js";
+import { recordUsage } from "../services/tokenUsage.js";
 
 // ─── Module state ─────────────────────────────────────────────────────────────
 let _weekKey = currentWeekKey();
@@ -20,7 +27,10 @@ let _editingId = null;
 let _confirmDeleteId = null;
 let _expandedDays = new Set([localDateKey(new Date())]);
 let _expandedItems = new Set();  // ids de gastos de compra con la lista de productos abierta
-let _editingItem = null;         // "entryId:idx" del producto que se está editando
+let _editingItem = null;
+let _openCats = new Set();       // categorías abiertas en el clasificador
+let _openGroups = new Set();     // "cat|grupo" abiertos (muestran productos)
+let _renderedGroups = {};        // cat → ids de grupo en el orden dibujado (para los clics)         // "entryId:idx" del producto que se está editando
 let _registerTipo = "otro";
 let _registerLugar = "calle";
 let _registerPerson = "me";
@@ -98,6 +108,63 @@ function ensureStyles() {
 /* Person chips in grand total */
 .wh-person-chips { display:flex; gap:6px; margin-top:6px; flex-wrap:wrap; }
 .wh-person-chip { font-size:11px; font-weight:700; padding:3px 8px; border-radius:20px; }
+
+/* Aprende */
+.wh-relearn { background:rgba(124,92,255,.15); border:1px solid rgba(124,92,255,.3); color:#a78bfa; border-radius:8px; padding:4px 10px; font-size:11px; font-weight:700; cursor:pointer; }
+.wh-relearn:disabled { opacity:.4; }
+.wh-th { background:#0b1220; border-radius:10px; padding:10px 12px; margin-bottom:10px; }
+.wh-th-top { display:flex; justify-content:space-between; align-items:center; }
+.wh-th-state { font-size:13px; font-weight:800; }
+.wh-th-txt { font-size:12px; color:#cbd5e1; margin:4px 0 8px; }
+.wh-th-bar, .wh-ideal-bar { position:relative; height:8px; background:#1e293b; border-radius:4px; }
+.wh-th-fill { height:100%; border-radius:4px; }
+.wh-th-mark { position:absolute; top:-3px; width:2px; height:14px; background:#e2e8f0; border-radius:1px; }
+.wh-tip { font-size:12px; color:#e2e8f0; background:rgba(251,191,36,.08); border:1px solid rgba(251,191,36,.25); border-radius:10px; padding:8px 10px; margin-bottom:10px; }
+.wh-blk { border-top:1px solid #1e293b; padding:8px 0; }
+.wh-blk-top { display:flex; align-items:center; gap:8px; }
+.wh-blk-name { flex:1; font-size:13px; font-weight:700; color:#e2e8f0; }
+.wh-blk-amt { font-size:13px; font-weight:800; color:#e2e8f0; text-align:right; min-width:64px; }
+.wh-blk-txt { font-size:12px; color:#94a3b8; margin-top:3px; line-height:1.35; }
+.wh-spark { flex-shrink:0; }
+.wh-vu { border-top:1px solid #1e293b; padding:10px 0 4px; }
+.wh-vu-bar { display:flex; height:10px; border-radius:5px; overflow:hidden; background:#1e293b; margin-bottom:8px; }
+.wh-vu-vital { background:#34d399; } .wh-vu-util { background:#fbbf24; } .wh-vu-gusto { background:#c084fc; }
+.wh-vu-chips { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px; }
+.wh-vu-chip { background:#0b1220; border:1px solid #1e293b; color:#cbd5e1; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:700; cursor:pointer; }
+.wh-vu-chip.on { border-color:#7c5cff; color:#e2e8f0; }
+.wh-ideal { border-top:1px solid #1e293b; padding:10px 0 2px; }
+.wh-ideal-row { display:flex; align-items:center; gap:8px; padding:4px 0; }
+.wh-ideal-lbl { font-size:11px; color:#94a3b8; min-width:112px; }
+.wh-ideal-bar { flex:1; }
+.wh-ideal-real { height:100%; border-radius:4px; background:#34d399; }
+.wh-ideal-real.over { background:#f87171; }
+.wh-ideal-amt { font-size:10px; color:#cbd5e1; min-width:92px; text-align:right; }
+
+/* Clasificador */
+.wh-cls { background:rgba(15,23,42,1); border:1px solid #1e293b; border-radius:12px; padding:14px; margin-bottom:10px; }
+.wh-cls-head { display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:8px; }
+.wh-cls-sub { font-size:10px; color:#64748b; text-align:right; }
+.wh-ins { list-style:none; margin:0 0 12px; padding:10px 12px; background:rgba(124,92,255,.08); border-radius:10px; }
+.wh-ins li { font-size:12px; color:#cbd5e1; padding:3px 0; line-height:1.35; }
+.wh-cat { border-top:1px solid #1e293b; }
+.wh-cat:first-of-type { border-top:none; }
+.wh-cat-row, .wh-grp-row { display:flex; align-items:center; gap:8px; padding:8px 0; cursor:pointer; }
+.wh-cat-name { flex:1; font-size:13px; font-weight:700; color:#e2e8f0; }
+.wh-cat-meta { font-size:10px; color:#64748b; font-weight:500; margin-top:1px; }
+.wh-cat-bar { height:4px; background:#0f172a; border-radius:2px; overflow:hidden; margin-top:4px; }
+.wh-cat-fill { height:100%; background:#7c5cff; border-radius:2px; }
+.wh-cat-amt { font-size:13px; font-weight:800; color:#e2e8f0; text-align:right; min-width:64px; }
+.wh-tr { font-size:10px; font-weight:700; display:block; text-align:right; }
+.wh-tr-up { color:#f87171; } .wh-tr-down { color:#34d399; } .wh-tr-eq { color:#64748b; } .wh-tr-new { color:#fbbf24; }
+.wh-grps { padding:0 0 6px 22px; }
+.wh-grp-row { padding:6px 0; }
+.wh-grp-name { flex:1; font-size:12px; color:#cbd5e1; }
+.wh-grp-amt { font-size:12px; font-weight:700; color:#e2e8f0; text-align:right; min-width:60px; }
+.wh-its { padding:0 0 6px 14px; }
+.wh-it { display:flex; gap:8px; font-size:11px; color:#94a3b8; padding:3px 0; }
+.wh-it-name { flex:1; }
+.wh-it-amt { color:#cbd5e1; min-width:56px; text-align:right; }
+.wh-tw { font-size:10px; color:#64748b; width:10px; }
 
 /* Type breakdown */
 .wh-breakdown { background:rgba(15,23,42,1); border:1px solid #1e293b; border-radius:12px; padding:14px; margin-bottom:10px; }
@@ -365,36 +432,199 @@ function renderBarChart(dayEntries, weekKey) {
     </div>`;
 }
 
-// ─── Type breakdown ───────────────────────────────────────────────────────────
+// ─── Cómo se arma tu semana (aprende) ─────────────────────────────────────────
 
-function renderTypeBreakdown(dayEntries) {
-  const totals = {};
-  for (const entries of Object.values(dayEntries)) {
-    for (const e of entries) {
-      const t = e._type || "otro";
-      totals[t] = (totals[t] || 0) + (Number(e.amount) || 0);
-    }
-  }
-  const rows = Object.entries(totals).filter(([, v]) => v > 0).sort(([, a], [, b]) => b - a);
-  if (!rows.length) return "";
-  const maxAmt = rows[0][1];
+let _learnBusy = false;
+let _learnError = "";
+let _learnTried = false;
+let _vitalOpen = "";             // "vital" | "util" | "gusto" abierto en la lista
+let _vitalNames = {};            // key → nombre, para los clics
+
+function sparkline(series) {
+  const W = 84, H = 24, n = series.length;
+  const max = Math.max(...series, 1);
+  const pts = series.map((v, i) => `${n > 1 ? Math.round((i / (n - 1)) * (W - 4)) + 2 : W / 2},${Math.round(H - 3 - (v / max) * (H - 6))}`);
+  const last = pts[pts.length - 1].split(",");
+  return `<svg class="wh-spark" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><polyline points="${pts.join(" ")}" fill="none" stroke="#7c5cff" stroke-width="1.6" stroke-linejoin="round"/><circle cx="${last[0]}" cy="${last[1]}" r="2.6" fill="#a78bfa"/></svg>`;
+}
+
+function maybeLearn(prepared, force = false) {
+  if (_learnBusy) return;
+  const settings = getClaudeSettings();
+  if (!settings.apiKey) { if (force) { _learnError = "Falta la clave de Claude en Ajustes"; rerender(); } return; }
+  const learning = loadLearning();
+  const withData = prepared.filter((w) => w.total > 0).length;
+  if (!force && (_learnTried || withData < 2 || !shouldRelearn(learning))) return;
+  _learnTried = true;
+  _learnBusy = true;
+  _learnError = "";
+  const manual = loadManualLabels();
+  const digest = buildDigest(prepared, { manual, ai: learning?.labels || {} });
+  learnWithAI({
+    digest, apiKey: settings.apiKey, previous: learning,
+    onUsage: (usage) => recordUsage({ kind: "semana", model: LEARN_MODEL, usage }),
+  }).then((res) => { saveLearning(res); })
+    .catch((e) => { _learnError = e?.message || "No se pudo aprender"; })
+    .finally(() => { _learnBusy = false; rerender(); });
+  if (force) rerender();
+}
+
+function renderLearning(prepared) {
+  const learning = loadLearning();
+  const manual = loadManualLabels();
+  const products = state.products || [];
+  const opts = { manual, ai: learning?.labels || {}, products };
+  const cur = prepared[prepared.length - 1];
+  if (!cur || !cur.lines.length) return "";
+
+  // Termómetro
+  const th = thermometer(prepared, localDateKey(new Date()));
+  const thCfg = { bien: { c: "#34d399", t: "Vas bien" }, atento: { c: "#fbbf24", t: "Un poco arriba" }, alto: { c: "#f87171", t: "Vas alto" } };
+  const thHtml = th ? (() => {
+    const cfg = thCfg[th.status];
+    const pct = Math.min(100, Math.round((th.actual / Math.max(th.weekExpected, th.actual, 1)) * 100));
+    const mark = Math.min(100, Math.round((th.expected / Math.max(th.weekExpected, th.actual, 1)) * 100));
+    return `
+      <div class="wh-th">
+        <div class="wh-th-top"><span class="wh-th-state" style="color:${cfg.c}">● ${cfg.t}</span><span class="wh-cls-sub">${DAY_NAMES_FULL[th.dayIdx]}</span></div>
+        <div class="wh-th-txt">Llevas <b>${fmtPen(th.actual)}</b>; a esta altura sueles llevar ${fmtPen(th.expected)}. Semana típica: ${fmtPen(th.weekExpected)}.</div>
+        <div class="wh-th-bar"><div class="wh-th-fill" style="width:${pct}%;background:${cfg.c}"></div><div class="wh-th-mark" style="left:${mark}%"></div></div>
+      </div>`;
+  })() : `<div class="wh-cls-sub" style="text-align:left;margin-bottom:8px">Con 2 semanas registradas te digo si vas bien.</div>`;
+
+  // Bloques
+  const stats = blockStats(prepared);
+  const blocksHtml = stats.map((b) => {
+    const phrase = learning?.blocks?.[b.id] || fallbackPhrase(b);
+    const tr = b.avg ? (b.current > b.avg * 1.15 ? `<span class="wh-tr wh-tr-up">▲ ${fmtPen(b.current - b.avg)}</span>` : b.current < b.avg * 0.85 ? `<span class="wh-tr wh-tr-down">▼ ${fmtPen(b.avg - b.current)}</span>` : `<span class="wh-tr wh-tr-eq">= normal</span>`) : "";
+    return `
+      <div class="wh-blk">
+        <div class="wh-blk-top">
+          <span class="wh-blk-name">${b.emoji} ${b.label}</span>
+          ${sparkline(b.series)}
+          <span class="wh-blk-amt">${fmtPen(b.current)}${tr}</span>
+        </div>
+        <div class="wh-blk-txt">${escapeHtml(phrase)}</div>
+      </div>`;
+  }).join("");
+
+  // Vital / Útil / Gusto
+  const split = vitalSplit(cur.lines, opts);
+  const totalSplit = split.vital + split.util + split.gusto || 1;
+  _vitalNames = {};
+  const vitalHtml = `
+    <div class="wh-vu">
+      <div class="wh-vu-bar">${Object.keys(LABELS).map((id) => `<div style="width:${(split[id] / totalSplit) * 100}%" class="wh-vu-seg wh-vu-${id}"></div>`).join("")}</div>
+      <div class="wh-vu-chips">${Object.entries(LABELS).map(([id, cfg]) => `
+        <button class="wh-vu-chip ${_vitalOpen === id ? "on" : ""}" onclick="weeklyHouseVitalOpen('${id}')">${cfg.emoji} ${cfg.label} ${fmtPen(split[id])}</button>`).join("")}</div>
+      ${_vitalOpen ? `<div class="wh-its">${split.items[_vitalOpen].map((it) => {
+        _vitalNames[it.key] = it.name;
+        return `<div class="wh-it"><span class="wh-it-name">${escapeHtml(it.name)}${it.count > 1 ? ` ×${it.count}` : ""} <span class="wh-cat-meta">${it.source === "manual" ? "· tú" : it.source === "ia" ? "· IA" : ""}</span></span><span class="wh-it-amt">${fmtPen(it.total)}</span><button class="wh-act-btn" title="Cambiar etiqueta" onclick="weeklyHouseCycleLabel(${escapeHtml(JSON.stringify(it.key))})">↻</button></div>`;
+      }).join("") || `<div class="wh-cls-sub" style="text-align:left">Nada aquí esta semana.</div>`}
+        <div class="wh-cls-sub" style="text-align:left;margin-top:4px">↻ cambia la etiqueta; tu corrección manda y la IA aprende de ella.</div></div>` : ""}
+    </div>`;
+
+  // Semana perfecta
+  const ideal = idealWeek(prepared, opts);
+  const idealHtml = ideal ? `
+    <div class="wh-ideal">
+      <div class="wh-blk-top"><span class="wh-blk-name">🎯 Tu semana perfecta</span><span class="wh-blk-amt">${fmtPen(ideal.total)}</span></div>
+      <div class="wh-cls-sub" style="text-align:left;margin-bottom:6px">Lo vital y útil que sueles gastar, con poco margen para gustos (aprendido de ${ideal.weeks} semanas).</div>
+      ${ideal.blocks.map((b) => {
+        const max = Math.max(b.ideal, b.real, 1);
+        const over = b.real > b.ideal;
+        return `<div class="wh-ideal-row"><span class="wh-ideal-lbl">${b.emoji} ${b.label}</span>
+          <div class="wh-ideal-bar"><div class="wh-ideal-real ${over ? "over" : ""}" style="width:${Math.round((b.real / max) * 100)}%"></div><div class="wh-th-mark" style="left:${Math.round((b.ideal / max) * 100)}%"></div></div>
+          <span class="wh-ideal-amt">${fmtPen(b.real)} / ${fmtPen(b.ideal)}</span></div>`;
+      }).join("")}
+      ${ideal.trim.length ? `<div class="wh-blk-txt" style="margin-top:6px">✂️ Para acercarte: ${ideal.trim.map((t) => `${escapeHtml(t.name)} (${fmtPen(t.total)})`).join(", ")}</div>` : ""}
+    </div>` : "";
+
+  const when = learning?.at ? new Date(learning.at) : null;
+  const status = _learnBusy ? "🧠 Aprendiendo…"
+    : _learnError ? `⚠️ ${escapeHtml(_learnError)}`
+    : when ? `Aprendido el ${when.getDate()} ${MONTHS_SHORT[when.getMonth()]}` : "Aún sin aprender con IA";
   return `
-    <div class="wh-breakdown">
-      <div class="wh-breakdown-title">Por tipo</div>
-      ${rows.map(([t, amt]) => {
-        const cfg = TIPO_MAP.get(t) || TIPO_MAP.get("otro");
+    <div class="wh-cls">
+      <div class="wh-cls-head">
+        <div class="wh-breakdown-title" style="margin:0">🧠 Cómo se arma tu semana</div>
+        <button class="wh-relearn" onclick="weeklyHouseRelearn()" ${_learnBusy ? "disabled" : ""}>🔄 Reaprender</button>
+      </div>
+      <div class="wh-cls-sub" style="text-align:left;margin:-4px 0 8px">${status}</div>
+      ${thHtml}
+      ${learning?.tip ? `<div class="wh-tip">💡 ${escapeHtml(learning.tip)}</div>` : ""}
+      ${blocksHtml}
+      ${vitalHtml}
+      ${idealHtml}
+    </div>`;
+}
+
+// ─── Clasificador de la semana ────────────────────────────────────────────────
+
+function trendHtml(t) {
+  if (!t) return "";
+  if (t.dir === "new") return `<span class="wh-tr wh-tr-new">nuevo</span>`;
+  if (t.dir === "eq") return `<span class="wh-tr wh-tr-eq">= normal</span>`;
+  const up = t.dir === "up";
+  return `<span class="wh-tr ${up ? "wh-tr-up" : "wh-tr-down"}">${up ? "▲" : "▼"} ${fmtPen(Math.abs(t.delta))}</span>`;
+}
+
+function loadWeekClassCache() {
+  try { return JSON.parse(localStorage.getItem("memorycarl_week_class_dict") || "{}") || {}; } catch { return {}; }
+}
+
+/** Árbol categoría → grupo → producto, con tendencia contra las 4 semanas anteriores. */
+function renderClassifier(dayEntries, previous) {
+  const b = buildWeekBreakdown(dayEntries, previous, {
+    history: state.shoppingHistory || [],
+    products: state.products || [],
+    classCache: loadWeekClassCache(),
+  });
+  if (!b.cats.length) return "";
+  const maxCat = b.cats[0].total || 1;
+  const sub = b.weeksCompared
+    ? `vs promedio de ${b.weeksCompared} semana${b.weeksCompared > 1 ? "s" : ""} (${fmtPen(b.avg)})`
+    : "Aún no hay semanas anteriores para comparar";
+  const qtyTxt = (it) => (it.count > 1 ? ` ×${it.count}` : "");
+  return `
+    <div class="wh-cls">
+      <div class="wh-cls-head">
+        <div class="wh-breakdown-title" style="margin:0">🔎 Dónde se fue la plata</div>
+        <div class="wh-cls-sub">${sub}</div>
+      </div>
+      ${b.insights.length ? `<ul class="wh-ins">${b.insights.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>` : ""}
+      ${b.cats.map((c) => {
+        _renderedGroups[c.id] = c.groups.map((g) => g.id);
+        const open = _openCats.has(c.id);
         return `
-          <div class="wh-brow">
-            <div class="wh-brow-emoji">${cfg.emoji}</div>
-            <div class="wh-brow-label">${cfg.label}</div>
-            <div class="wh-brow-bar"><div class="wh-brow-fill" style="width:${Math.round((amt/maxAmt)*100)}%"></div></div>
-            <div class="wh-brow-amt">${fmtPen(amt)}</div>
+          <div class="wh-cat">
+            <div class="wh-cat-row" onclick="weeklyHouseToggleCat('${c.id}')">
+              <span class="wh-tw">${open ? "▾" : "▸"}</span>
+              <span style="font-size:16px">${c.emoji}</span>
+              <div class="wh-cat-name">${escapeHtml(c.label)}
+                <div class="wh-cat-meta">${c.count} ${c.count === 1 ? "gasto" : "gastos"} · ${Math.round(c.share * 100)}%</div>
+                <div class="wh-cat-bar"><div class="wh-cat-fill" style="width:${Math.round((c.total / maxCat) * 100)}%"></div></div>
+              </div>
+              <div class="wh-cat-amt">${fmtPen(c.total)}${trendHtml(c.trend)}</div>
+            </div>
+            ${open ? `<div class="wh-grps">${c.groups.map((g, gi) => {
+              const gOpen = _openGroups.has(`${c.id}|${g.id}`);
+              return `
+                <div class="wh-grp-row" onclick="weeklyHouseToggleGroup('${c.id}', ${gi})">
+                  <span class="wh-tw">${gOpen ? "▾" : "▸"}</span>
+                  <div class="wh-grp-name">${escapeHtml(g.label)} <span class="wh-cat-meta">· ${g.items.length} ${g.items.length === 1 ? "cosa" : "cosas"}</span></div>
+                  <div class="wh-grp-amt">${fmtPen(g.total)}${trendHtml(g.trend)}</div>
+                </div>
+                ${gOpen ? `<div class="wh-its">${g.items.map((it) => `
+                  <div class="wh-it"><span class="wh-it-name">${escapeHtml(it.name)}${qtyTxt(it)}</span><span class="wh-it-amt">${fmtPen(it.total)}</span></div>`).join("")}</div>` : ""}`;
+            }).join("")}</div>` : ""}
           </div>`;
       }).join("")}
     </div>`;
 }
 
 // ─── Single entry ─────────────────────────────────────────────────────────────
+
 
 function renderEntry(e, dayKey) {
   if (_editingId === e.id) return renderEntryEdit(e, dayKey);
@@ -679,6 +909,12 @@ export function renderWeeklyHouseTab() {
   const dayEntries = buildDayEntries(_weekKey, state);
   _dayEntriesCache = dayEntries;   // keep decorated entries for edit form init
   const prevDayEntries = buildDayEntries(prevKey, state);
+  // Las 7 semanas anteriores (de la más vieja a la más nueva) para aprender el ritmo
+  const history = [];
+  { let wk = _weekKey; for (let i = 0; i < 7; i++) { wk = prevWeekKey(wk); history.unshift({ weekKey: wk, days: i === 0 ? prevDayEntries : buildDayEntries(wk, state) }); } }
+  const learnCtx = { history: state.shoppingHistory || [], products: state.products || [], classCache: loadWeekClassCache() };
+  const prepared = prepareWeeks([...history, { weekKey: _weekKey, days: dayEntries }], learnCtx);
+  if (isCurrentWeek) maybeLearn(prepared);
 
   const grand = Object.values(dayEntries).flat().reduce((s, e) => s + (Number(e.amount) || 0), 0);
   const prevAllEntries = Object.values(prevDayEntries).flat();
@@ -744,7 +980,9 @@ export function renderWeeklyHouseTab() {
         ${deltaHtml(grand, prevGrand)}
       </div>
 
-      ${renderTypeBreakdown(dayEntries)}
+      ${renderLearning(prepared)}
+
+      ${renderClassifier(dayEntries, history.slice(-4).map((w) => w.days))}
 
       ${days.map(dk => renderDay(dk, dayEntries[dk] || [])).join("")}
 
@@ -765,6 +1003,41 @@ window.weeklyHouseNav = function(dir) {
   if (dir === "prev") _weekKey = prevWeekKey(_weekKey);
   else if (dir === "next" && _weekKey < currentWeekKey()) _weekKey = nextWeekKey(_weekKey);
   _editingId = null; _confirmDeleteId = null;
+  rerender();
+};
+
+window.weeklyHouseRelearn = function() {
+  const entries = [];
+  let wk = _weekKey;
+  for (let i = 0; i < 8; i++) { entries.unshift({ weekKey: wk, days: buildDayEntries(wk, state) }); wk = prevWeekKey(wk); }
+  const ctx = { history: state.shoppingHistory || [], products: state.products || [], classCache: loadWeekClassCache() };
+  maybeLearn(prepareWeeks(entries, ctx), true);
+};
+
+window.weeklyHouseVitalOpen = function(id) {
+  _vitalOpen = _vitalOpen === id ? "" : id;
+  rerender();
+};
+
+window.weeklyHouseCycleLabel = function(key) {
+  const name = _vitalNames[key];
+  if (!name) return;
+  const order = ["vital", "util", "gusto"];
+  const current = _vitalOpen || "util";   // está en la lista de su etiqueta actual
+  setManualLabel(name, order[(order.indexOf(current) + 1) % order.length]);
+  rerender();
+};
+
+window.weeklyHouseToggleCat = function(id) {
+  if (_openCats.has(id)) _openCats.delete(id); else _openCats.add(id);
+  rerender();
+};
+
+window.weeklyHouseToggleGroup = function(catId, idx) {
+  const gid = (_renderedGroups[catId] || [])[idx];
+  if (gid == null) return;
+  const key = `${catId}|${gid}`;
+  if (_openGroups.has(key)) _openGroups.delete(key); else _openGroups.add(key);
   rerender();
 };
 

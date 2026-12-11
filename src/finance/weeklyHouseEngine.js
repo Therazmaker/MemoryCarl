@@ -239,7 +239,7 @@ Productos: ${names.map((n) => `"${n}"`).join(", ")}`;
     const resp = await fetch(ANTHROPIC_API_URL, {
       method: "POST",
       signal: ctrl.signal,
-      headers: { "content-type": "application/json", "x-api-key": settings.apiKey, "anthropic-version": "2023-06-01" },
+      headers: { "content-type": "application/json", "x-api-key": settings.apiKey, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
       body: JSON.stringify({ model, ...body, messages: [{ role: "user", content: prompt }] }),
     });
     clearTimeout(timer);
