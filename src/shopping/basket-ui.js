@@ -685,10 +685,18 @@ async function askClaude(text, L, chat) {
 /**
  * Conecta los eventos. ctx = { state, persist, view, toast, uid, recordFinance }
  */
+/** Texto que otra pantalla deja para pegar en el chat de La Canasta. */
+export const BASKET_DRAFT_KEY = "memorycarl_basket_draft_v1";
+
 export function wireBasket(root, ctx) {
   const { state } = ctx;
   const log = root.querySelector("#bkLog");
   const input = root.querySelector("#bkInput");
+  // Lista que manda el plan de comidas de la semana (Schedule → "Revisar en La Canasta")
+  try {
+    const draft = localStorage.getItem(BASKET_DRAFT_KEY);
+    if (draft && input) { input.value = draft; localStorage.removeItem(BASKET_DRAFT_KEY); setTimeout(() => input.focus(), 60); }
+  } catch (_e) { /* sin localStorage */ }
   // Al volver a dibujar, se muestra lo último del chat (la página entera se desplaza)
   const scrollDown = () => {
     const last = log?.querySelector(".bkMsg:last-of-type");

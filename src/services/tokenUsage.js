@@ -44,6 +44,7 @@ export const USAGE_KINDS = {
   interview: { icon: "🎙", label: "Entrevista" },
   hitos: { icon: "✨", label: "Sugerir hitos" },
   semana: { icon: "🧠", label: "Aprender la semana" },
+  comidas: { icon: "🍳", label: "Plan de comidas" },
   otro: { icon: "🔧", label: "Otros" },
 };
 

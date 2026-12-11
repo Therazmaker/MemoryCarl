@@ -94,7 +94,7 @@ import { createMealBundle, consumeMealPortion, getActiveMealInventory, loadMealB
 import { generateDailyBriefing, buildDailyFlowContext, computeDailyLiquidity, getLimaDate, getLimaDateString } from "./services/dailyFlowEngine.js";
 import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
-import { renderBasket, wireBasket } from "./shopping/basket-ui.js?v=2085";
+import { renderBasket, wireBasket } from "./shopping/basket-ui.js?v=2109";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
 import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
 import { uploadStatsToday, fmtBytes } from "./services/syncTransfer.js";
@@ -125,7 +125,13 @@ import {
   logActualConsumption,
   getPlannedVsActualForDate,
   findProductInLibrary
-} from "./shopping/mealSchedule.js";
+} from "./shopping/mealSchedule.js?v=2109";
+import {
+  PLAN_MODEL, DONDE, loadMealPlan, saveMealPlan, buildPlanDigest, planWithAI,
+  applyPlanToSchedule, clearPlanFromSchedule, planCounts, shoppingListText,
+} from "./shopping/weekMealPlan.js?v=2109";
+import { learnRhythm } from "./shopping/basketEngine.js";
+import { recordUsage } from "./services/tokenUsage.js";
 
 try {
   // Free up quota: remove heavy AI state on boot. It rebuilds automatically.
@@ -378,7 +384,7 @@ import { getTransitSwissSignals, swissTransitsAvailable, getSwissDailyCached, sw
 import "./finance/neuron_financiera.js";
 import { checkMovementAnomaly } from "./finance/finance_habits.js";
 import { renderQuincenaPlanSection, quincenaPlanCardFor, renderRoadmapTab } from "./finance/finance_quincena_ui.js";
-import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js?v=2108";
+import { renderWeeklyHouseTab, semanaMealSnapshot } from "./finance/weeklyHouse-ui.js?v=2109";
 import { computeQuincenaPlan } from "./finance/finance_quincena_plan.js";
 import { commitmentCardSpark, ensureCommitmentSparkStyles } from "./finance/finance_commitment_profile_ui.js";
 import "./sleep_radial_chart.js";
@@ -4181,6 +4187,8 @@ function view(){
 
         const extraOptions = {
           scheduleContext,
+          weeklySchedule: loadMealSchedule(),
+          weekMealPlan: loadMealPlan(),
           financeMovements: recentMovements,
           financeAccounts
         };
@@ -4575,6 +4583,24 @@ function view(){
         _selectedScheduleDay = btn.dataset.day || "lunes";
         view();
       });
+    });
+
+    // Tu semana de comidas
+    root.querySelector("#btnBuildWeekPlan")?.addEventListener("click", () => { generateWeekMealPlan(); });
+    root.querySelector("#btnClearWeekPlan")?.addEventListener("click", () => {
+      if (!confirm("¿Quitar del Schedule lo que armó Haiku? Lo que pusiste tú se queda.")) return;
+      saveMealSchedule(clearPlanFromSchedule(loadMealSchedule()));
+      saveMealPlan(null);
+      persist();
+      toast("Plan de Haiku quitado");
+      view();
+    });
+    root.querySelector("#btnPlanToBasket")?.addEventListener("click", () => {
+      const txt = shoppingListText(loadMealPlan());
+      if (!txt) return;
+      try { localStorage.setItem(BASKET_DRAFT_KEY, txt); } catch (_e) {}
+      state.shoppingSubtab = "basket";
+      view();
     });
 
     // Fix missing prices modal
@@ -17143,7 +17169,117 @@ function viewShoppingHistory(){
    ========================================================================= */
 
 let _mealScheduleViewMode = "daily"; // "daily" | "weekly" | "monthly"
-let _selectedScheduleDay = "lunes";
+let _selectedScheduleDay = normalizeDayKey("hoy", getLimaDateString(new Date())) || "lunes";
+
+// ─── Tu semana de comidas (Haiku arma el Schedule con lo aprendido en Semana y La Canasta) ───
+let _planBusy = false;
+let _planError = "";
+const BASKET_DRAFT_KEY = "memorycarl_basket_draft_v1";
+
+function mealPlanApiKey(){
+  return getClaudeSettings()?.apiKey || getChefAiSettings()?.claudeApiKey || "";
+}
+
+async function generateWeekMealPlan(){
+  if (_planBusy) return;
+  const apiKey = mealPlanApiKey();
+  if (!apiKey) { _planError = "Falta la clave de Claude en Ajustes"; view(); return; }
+  _planBusy = true;
+  _planError = "";
+  view();
+  try {
+    let snap = { blockStats: [], ideal: null, learning: null };
+    try { snap = semanaMealSnapshot(); } catch (e) { console.warn("[plan comidas] Semana no disponible", e); }
+    const products = Array.isArray(state.products) ? state.products : [];
+    const rhythm = learnRhythm(Array.isArray(state.shoppingHistory) ? state.shoppingHistory : [], { products });
+    const schedule = loadMealSchedule();
+    const digest = buildPlanDigest({
+      blockStats: snap.blockStats, ideal: snap.ideal, learning: snap.learning,
+      rhythm, bundles: loadMealBundles(), schedule,
+      todayKey: normalizeDayKey("hoy", getLimaDateString(new Date())) || "",
+    });
+    const plan = await planWithAI({
+      digest, apiKey,
+      onUsage: (usage) => recordUsage({ kind: "comidas", model: PLAN_MODEL, usage }),
+    });
+    const res = applyPlanToSchedule(loadMealSchedule(), plan);
+    saveMealSchedule(res.schedule);
+    const tope = (snap.ideal?.blocks || []).filter(b => b.id === "almuerzo" || b.id === "desayuno_cena").reduce((a, b) => a + (Number(b.ideal) || 0), 0);
+    saveMealPlan({
+      at: Date.now(), model: PLAN_MODEL,
+      cocinar: plan.cocinar, comprar: plan.comprar, consejo: plan.consejo,
+      tope: Math.round(tope * 100) / 100, filled: res.filled, kept: res.kept,
+    });
+    persist();
+    toast(`🧠 Semana armada: ${res.filled} comidas${res.kept ? ` · ${res.kept} tuyas respetadas` : ""}`);
+  } catch (e) {
+    _planError = e?.message || "No se pudo armar la semana";
+  } finally {
+    _planBusy = false;
+    view();
+  }
+}
+
+function renderWeekPlanCard(schedule){
+  const plan = loadMealPlan();
+  const counts = planCounts(schedule);
+  const hasPlanItems = Object.values(schedule || {}).some(d => ["desayuno","almuerzo","cena"].some(sl => (d?.[sl] || []).some(it => it?.source === "plan_ia")));
+  const when = plan?.at ? new Date(plan.at) : null;
+  const MONTHS = ["ene","feb","mar","abr","may","jun","jul","ago","sep","oct","nov","dic"];
+  const status = _planBusy ? "🧠 Armando tu semana con Haiku…"
+    : _planError ? `⚠️ ${escapeHtml(_planError)}`
+    : when ? `Armada el ${when.getDate()} ${MONTHS[when.getMonth()]} con lo que aprendió Semana y La Canasta`
+    : "Haiku mira cómo comes (Semana), lo que hay en casa (La Canasta) y las porciones hechas, y llena el Schedule.";
+  const dayLbl = (k) => (DAYS_OF_WEEK.find(d => d.key === k)?.label || k || "");
+  const cocinar = plan?.cocinar || [];
+  const comprar = plan?.comprar || [];
+  const totalCompra = comprar.reduce((a, c) => a + (Number(c.precio) || 0), 0);
+  const tope = Number(plan?.tope) || 0;
+  const over = tope > 0 && counts.total > tope;
+
+  return `
+    <div class="card" style="background:linear-gradient(135deg, rgba(76,29,149,0.35) 0%, rgba(15,23,42,0.9) 100%);border:1px solid rgba(167,139,250,0.35);margin-bottom:14px;padding:12px 14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div style="font-size:14.5px;font-weight:700;color:#ede9fe;">🧠 Tu semana de comidas</div>
+        <div style="display:flex;gap:6px;">
+          ${hasPlanItems && !_planBusy ? `<button class="btn ghost" id="btnClearWeekPlan" title="Quitar lo que armó la IA (lo tuyo queda)" style="font-size:11.5px;padding:5px 8px;">🧹</button>` : ""}
+          <button class="btn primary" id="btnBuildWeekPlan" ${_planBusy ? "disabled" : ""} style="font-size:12px;padding:6px 11px;">${hasPlanItems ? "🔄 Rehacer" : "✨ Armar mi semana"}</button>
+        </div>
+      </div>
+      <div style="font-size:11.5px;color:rgba(255,255,255,0.6);margin-top:4px;">${status}</div>
+
+      ${counts.almuerzos ? `
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+          <span class="chip" style="font-size:11px;">🍲 Almuerzos: ${counts.almuerzoCalle} en la calle · ${counts.almuerzos - counts.almuerzoCalle} de casa</span>
+          <span class="chip" style="font-size:11px;">${DONDE.casa.emoji} ${counts.casa} · ${DONDE.tupper.emoji} ${counts.tupper} · ${DONDE.calle.emoji} ${counts.calle}</span>
+          <span class="chip" style="font-size:11px;color:${over ? "#fca5a5" : "#86efac"};">Comida de la semana S/ ${counts.total.toFixed(2)}${tope ? ` / tope S/ ${tope.toFixed(0)}` : ""}</span>
+        </div>` : ""}
+
+      ${plan?.consejo ? `<div style="margin-top:10px;font-size:12.5px;color:#e9d5ff;">💡 ${escapeHtml(plan.consejo)}</div>` : ""}
+
+      ${cocinar.length ? `
+        <div style="margin-top:10px;">
+          <div style="font-size:12px;font-weight:700;color:#c4b5fd;margin-bottom:4px;">🍳 Toca cocinar</div>
+          ${cocinar.map(c => `
+            <div style="font-size:12.5px;color:#e2e8f0;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.05);">
+              <b>${escapeHtml(dayLbl(c.dia))}</b>: ${escapeHtml(c.plato)} · ${c.porciones} porciones${c.cubre ? ` → ${escapeHtml(c.cubre)}` : ""}
+              ${c.ingredientes?.length ? `<div style="font-size:11px;color:rgba(255,255,255,0.5);">${c.ingredientes.map(escapeHtml).join(", ")}</div>` : ""}
+            </div>`).join("")}
+        </div>` : ""}
+
+      ${comprar.length ? `
+        <div style="margin-top:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+            <div style="font-size:12px;font-weight:700;color:#c4b5fd;">🛒 Falta comprar${totalCompra ? ` (~S/ ${totalCompra.toFixed(2)})` : ""}</div>
+            <button class="btn ghost" id="btnPlanToBasket" style="font-size:11px;padding:4px 8px;">🧺 Revisar en La Canasta</button>
+          </div>
+          <div style="font-size:12px;color:#cbd5e1;line-height:1.6;">${comprar.map(c => `${escapeHtml(c.nombre)}${c.cantidad ? ` <span style="opacity:.6">${escapeHtml(c.cantidad)}</span>` : ""}`).join(" · ")}</div>
+        </div>` : ""}
+
+      ${hasPlanItems ? `<div style="font-size:10.5px;color:rgba(255,255,255,0.4);margin-top:8px;">Lo marcado 🧠 lo armó Haiku. Si lo editas o pones algo tú (o se lo pides al Chef), queda fijo y no se rehace.</div>` : ""}
+    </div>
+  `;
+}
 
 function viewMealSchedule(){
   const prods = Array.isArray(state.products) ? state.products : [];
@@ -17180,6 +17316,8 @@ function viewMealSchedule(){
         </button>
       </div>
     ` : ""}
+
+    ${renderWeekPlanCard(schedule)}
 
     <!-- TARJETA STATUS REAL DE HOY -->
     <div class="card" style="background:linear-gradient(135deg, rgba(30,27,75,0.7) 0%, rgba(15,23,42,0.85) 100%);border:1px solid rgba(192,132,252,0.25);margin-bottom:14px;padding:12px 14px;">
@@ -17264,8 +17402,9 @@ function renderScheduleDailyView(schedule, prods){
                           ${it.portions} ${escapeHtml(it.unit || "porción")}${it.portions > 1 ? "es" : ""}
                         </span>
                         <span class="chip" style="font-size:10px;padding:1px 6px;background:rgba(255,255,255,0.08);color:#cbd5e1;">
-                          ${escapeHtml(it.origin || "Comprado fuera")}
+                          ${DONDE[it.donde] ? `${DONDE[it.donde].emoji} ${DONDE[it.donde].label}` : escapeHtml(it.origin || "Comprado fuera")}
                         </span>
+                        ${it.source === "plan_ia" ? `<span class="chip" title="Lo armó Haiku con tu semana" style="font-size:9.5px;padding:1px 5px;background:rgba(167,139,250,0.18);color:#c4b5fd;">🧠 plan</span>` : ""}
                         ${!it.foundInLibrary ? `<span class="chip" style="font-size:9.5px;padding:1px 5px;background:rgba(234,179,8,0.18);color:#fef08a;">No en biblioteca</span>` : ""}
                       </div>
                       <div style="display:flex;align-items:center;gap:6px;">

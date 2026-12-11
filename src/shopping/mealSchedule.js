@@ -204,16 +204,19 @@ export function resolveScheduleItems(items = [], products = []) {
       val => typeof val === "number" && !isNaN(val) && val > 0
     );
 
+    // Lo que armó el plan de la semana (IA) trae un precio estimado: no es un "precio faltante"
+    const isPlan = it.source === "plan_ia";
+
     if (explicitPrice !== undefined) {
       unitPrice = explicitPrice;
       foundInLibrary = !!(prod && typeof prod.price === "number" && prod.price === explicitPrice);
-      if (!foundInLibrary) {
+      if (!foundInLibrary && !isPlan) {
         missingItems.push({ name, currentPrice: unitPrice, isCustom: true });
       }
     } else if (prod && typeof prod.price === "number" && !isNaN(prod.price)) {
       unitPrice = prod.price;
       foundInLibrary = true;
-    } else {
+    } else if (!isPlan) {
       missingItems.push({ name, currentPrice: 0, isCustom: false });
     }
 
@@ -232,7 +235,9 @@ export function resolveScheduleItems(items = [], products = []) {
       totalPrice: itemTotal,
       foundInLibrary,
       productId: prod?.id || null,
-      tier: prod?.tier || "base_diario"
+      tier: prod?.tier || "base_diario",
+      source: it.source || "",
+      donde: it.donde || ""
     };
   });
 
