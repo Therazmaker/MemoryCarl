@@ -549,7 +549,7 @@ function renderLearning(prepared) {
       <div class="wh-cls-head">
         <div class="wh-breakdown-title" style="margin:0">🧠 Cómo se arma tu semana</div>
         <div style="display:flex;gap:6px">
-          <button class="wh-relearn" onclick="weeklyHouseOpenMealPlan()" title="Armar desayunos, almuerzos y cenas en el Schedule">📅 Armar almuerzos</button>
+          <button class="wh-relearn" onclick="weeklyHouseOpenChef()" title="Cuéntale al Chef qué van a comer y lo desglosa">🍳 Planear comidas</button>
           <button class="wh-relearn" onclick="weeklyHouseRelearn()" ${_learnBusy ? "disabled" : ""}>🔄 Reaprender</button>
         </div>
       </div>
@@ -1017,26 +1017,11 @@ window.weeklyHouseRelearn = function() {
   maybeLearn(prepareWeeks(entries, ctx), true);
 };
 
-window.weeklyHouseOpenMealPlan = function() {
+window.weeklyHouseOpenChef = function() {
   state.tab = "shopping";
-  state.shoppingSubtab = "schedule";
+  state.shoppingSubtab = "ai";
   rerender();
 };
-
-/**
- * Lo que aprendió Semana, para que el Chef arme la semana de comidas: bloques, semana perfecta
- * y lo aprendido por la IA (siempre sobre la semana actual y las 7 anteriores).
- */
-export function semanaMealSnapshot() {
-  const entries = [];
-  let wk = currentWeekKey();
-  for (let i = 0; i < 8; i++) { entries.unshift({ weekKey: wk, days: buildDayEntries(wk, state) }); wk = prevWeekKey(wk); }
-  const ctx = { history: state.shoppingHistory || [], products: state.products || [], classCache: loadWeekClassCache() };
-  const prepared = prepareWeeks(entries, ctx);
-  const learning = loadLearning();
-  const opts = { manual: loadManualLabels(), ai: learning?.labels || {}, products: state.products || [] };
-  return { blockStats: blockStats(prepared), ideal: idealWeek(prepared, opts), learning };
-}
 
 window.weeklyHouseVitalOpen = function(id) {
   _vitalOpen = _vitalOpen === id ? "" : id;

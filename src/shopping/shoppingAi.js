@@ -112,9 +112,8 @@ function buildChefSystemPrompt(products, chatHistory, pastDays = [], inventory =
         if (items.length === 0) return null;
         const itemsList = items.map(it => {
           const price = Number(it.estimatedPrice ?? it.price ?? it.unitPrice ?? 0);
-          const where = it.donde === "calle" ? " [calle]" : it.donde === "tupper" ? " [tupper]" : it.donde === "casa" ? " [casa]" : "";
-          const who = it.source === "plan_ia" ? " {plan}" : "";
-          return `${it.name}${it.qty > 1 ? ` x${it.qty}` : ""} (S/ ${price.toFixed(2)})${where}${who}`;
+          const recipe = it.recipeId ? ` [receta de casa${it.forDate ? `, para el ${it.forDate}` : ""}]` : "";
+          return `${it.name}${it.qty > 1 ? ` x${it.qty}` : ""} (S/ ${price.toFixed(2)})${recipe}`;
         }).join(", ");
         return `${slot.icon} ${slot.label}: ${itemsList}`;
       }).filter(Boolean).join(" | ");
@@ -133,18 +132,9 @@ function buildChefSystemPrompt(products, chatHistory, pastDays = [], inventory =
       }
     }
 
-    let planDetail = "";
-    const wp = extraOptions.weekMealPlan;
-    if (wp && (wp.cocinar?.length || wp.comprar?.length)) {
-      const cook = (wp.cocinar || []).map(c => `    • ${c.dia}: ${c.plato} (${c.porciones} porciones${c.cubre ? `, cubre ${c.cubre}` : ""})`).join("\n");
-      const buy = (wp.comprar || []).map(c => c.nombre).join(", ");
-      planDetail = `  - Plan de la semana (armado con lo aprendido; {plan} = propuesto por la IA, lo demás lo decidió Carlos):\n${cook ? `    Toca cocinar:\n${cook}\n` : ""}${buy ? `    Falta comprar: ${buy}\n` : ""}${wp.consejo ? `    Consejo: ${wp.consejo}\n` : ""}`;
-    }
-
     scheduleStr = `
 --- HORARIO SEMANAL PROYECTADO (Schedule Template) ---
-${weeklyDetail}${planDetail}${todayDetail}--------------------------------------------------------------
-Si Carlos pregunta qué almorzar, qué cocinar o qué toca hoy/mañana, respóndele con este plan ([casa], [tupper] o [calle]). Si come otra cosa, regístralo como siempre; si quiere cambiar el plan, usa updateMealSchedule.`;
+${weeklyDetail}${todayDetail}--------------------------------------------------------------`;
   } else if (extraOptions.scheduleContext) {
     const sc = extraOptions.scheduleContext;
     let slotsDetail = "";
@@ -193,7 +183,7 @@ ${lines.join("\n")}
 
   return `Eres "Chef AI", el estratega personal de cocina, hábitos, alimentación y finanzas diarias de Carlos en Perú.
 La moneda es siempre SOLES PERUANOS (S/). Nunca uses dólares.
-${financeStr}${scheduleStr}${finMovementsStr}
+${financeStr}${scheduleStr}${finMovementsStr}${extraOptions.homeRecipesText ? `\n--- RECETAS DE CASA (cómo cocina Carlos; úsalas si pregunta qué lleva un plato o cuánto cuesta) ---\n${extraOptions.homeRecipesText}\n--------------------------------------------------------------` : ""}
 
 --- BIBLIOTECA DE PRODUCTOS (${products.length} productos con precios base y gustos) ---
 ${libStr}

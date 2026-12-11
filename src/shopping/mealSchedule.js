@@ -204,19 +204,19 @@ export function resolveScheduleItems(items = [], products = []) {
       val => typeof val === "number" && !isNaN(val) && val > 0
     );
 
-    // Lo que armó el plan de la semana (IA) trae un precio estimado: no es un "precio faltante"
-    const isPlan = it.source === "plan_ia";
+    // Un plato de receta de casa trae su costo calculado por ingredientes: no es un "precio faltante"
+    const isRecipe = Boolean(it.recipeId);
 
     if (explicitPrice !== undefined) {
       unitPrice = explicitPrice;
       foundInLibrary = !!(prod && typeof prod.price === "number" && prod.price === explicitPrice);
-      if (!foundInLibrary && !isPlan) {
+      if (!foundInLibrary && !isRecipe) {
         missingItems.push({ name, currentPrice: unitPrice, isCustom: true });
       }
     } else if (prod && typeof prod.price === "number" && !isNaN(prod.price)) {
       unitPrice = prod.price;
       foundInLibrary = true;
-    } else if (!isPlan) {
+    } else if (!isRecipe) {
       missingItems.push({ name, currentPrice: 0, isCustom: false });
     }
 
@@ -236,8 +236,8 @@ export function resolveScheduleItems(items = [], products = []) {
       foundInLibrary,
       productId: prod?.id || null,
       tier: prod?.tier || "base_diario",
-      source: it.source || "",
-      donde: it.donde || ""
+      recipeId: it.recipeId || null,
+      forDate: it.forDate || ""
     };
   });
 
