@@ -7,11 +7,11 @@
  */
 
 import {
-  buildWeekSummary, buildDayEntries,
+  buildWeekSummary, buildDayEntries, buildExcludedEntries,
   currentWeekKey, prevWeekKey, nextWeekKey,
   weekRangeLabel, mondayOfWeek, sundayOfWeek, isoWeekKey, fmtPen,
   localDateKey, parseLocalDate,
-} from "./weeklyHouseEngine.js?v=2111";
+} from "./weeklyHouseEngine.js?v=2112";
 import { buildWeekBreakdown } from "./weekBreakdown.js?v=2108";
 import {
   prepareWeeks, thermometer, blockStats, fallbackPhrase, vitalSplit, idealWeek, LABELS, LEARN_MODEL,
@@ -25,6 +25,7 @@ let _weekKey = currentWeekKey();
 let _dayEntriesCache = {};   // decorated entries from last render, keyed by dayKey
 let _editingId = null;
 let _confirmDeleteId = null;
+let _excludedOpen = false;       // lista de «no cuentan en la semana» abierta
 let _expandedDays = new Set([localDateKey(new Date())]);
 let _expandedItems = new Set();  // ids de gastos de compra con la lista de productos abierta
 let _editingItem = null;
@@ -209,7 +210,16 @@ function ensureStyles() {
 .wh-act-btn:hover { border-color:#334155; color:#94a3b8; }
 .wh-act-del { border-color:rgba(239,68,68,.2); color:#ef4444; }
 .wh-act-del:hover { background:rgba(239,68,68,.1); }
-.wh-confirm-del { display:flex; align-items:center; gap:6px; padding:4px 6px; }
+.wh-confirm-del { display:flex; align-items:center; gap:6px; padding:6px; flex-wrap:wrap; background:rgba(239,68,68,.06); border:1px solid rgba(239,68,68,.2); border-radius:8px; margin:4px 0; }
+.wh-confirm-del-btns { display:flex; gap:6px; flex-wrap:wrap; }
+.wh-confirm-del-skip { background:rgba(148,163,184,.12); border:1px solid #334155; color:#e2e8f0; border-radius:6px; padding:3px 10px; font-size:11px; cursor:pointer; font-weight:700; }
+.wh-act-skip { border-color:#334155; }
+.wh-edit-skip { background:none; border:1px solid #334155; color:#94a3b8; border-radius:7px; padding:6px 10px; font-size:12px; cursor:pointer; margin-left:auto; }
+.wh-excluded { margin:10px 0; border:1px dashed #1e293b; border-radius:12px; padding:8px 10px; }
+.wh-excluded-head { display:flex; justify-content:space-between; align-items:center; cursor:pointer; font-size:12px; color:#64748b; }
+.wh-excluded-row { display:flex; align-items:center; gap:8px; padding:6px 0; border-top:1px solid #0f172a; font-size:12px; color:#64748b; }
+.wh-excluded-row .lbl { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-decoration:line-through; }
+.wh-excluded-back { background:none; border:1px solid rgba(124,92,255,.35); color:#a78bfa; border-radius:6px; padding:3px 8px; font-size:11px; cursor:pointer; white-space:nowrap; }
 .wh-confirm-del-txt { font-size:11px; color:#ef4444; }
 .wh-confirm-del-yes { background:#ef4444; color:#fff; border:none; border-radius:6px; padding:3px 10px; font-size:11px; cursor:pointer; font-weight:700; }
 .wh-confirm-del-no  { background:none; border:1px solid #334155; color:#94a3b8; border-radius:6px; padding:3px 10px; font-size:11px; cursor:pointer; }
@@ -226,7 +236,7 @@ function ensureStyles() {
 .wh-edit-actions { display:flex; gap:6px; }
 .wh-edit-save { background:#7c5cff; color:#fff; border:none; border-radius:7px; padding:6px 14px; font-size:12px; font-weight:700; cursor:pointer; }
 .wh-edit-cancel { background:none; border:1px solid #334155; color:#94a3b8; border-radius:7px; padding:6px 10px; font-size:12px; cursor:pointer; }
-.wh-edit-delete { background:none; border:1px solid rgba(239,68,68,.3); color:#ef4444; border-radius:7px; padding:6px 10px; font-size:12px; cursor:pointer; margin-left:auto; }
+.wh-edit-delete { background:none; border:1px solid rgba(239,68,68,.3); color:#ef4444; border-radius:7px; padding:6px 10px; font-size:12px; cursor:pointer; }
 
 /* Day quick-add */
 .wh-day-add { border-top:1px solid #0f172a; padding-top:10px; }
@@ -660,7 +670,7 @@ function renderEntry(e, dayKey) {
         : `<div class="wh-entry-amt">${amt > 0 ? fmtPen(amt) : "s/p"}</div>`}
       <div class="wh-entry-actions">
         <button class="wh-act-btn" onclick="weeklyHouseEditStart('${e.id}')">✏️</button>
-        <button class="wh-act-btn wh-act-del" onclick="weeklyHouseDeleteConfirm('${e.id}')">×</button>
+        <button class="wh-act-btn wh-act-skip" title="No contar en la semana (no se borra)" onclick="weeklyHouseSetExcluded('${e.id}',true)">🚫</button>
       </div>
     </div>
     ${itemsOpen ? renderItemsPanel(e, hist) : ""}`;
@@ -791,7 +801,8 @@ function renderEntryEdit(e, dayKey) {
         <div class="wh-edit-actions">
           <button class="wh-edit-save"   onclick="weeklyHouseSaveEdit('${e.id}')">✓ Guardar</button>
           <button class="wh-edit-cancel" onclick="weeklyHouseEditCancel()">Cancelar</button>
-          <button class="wh-edit-delete" onclick="weeklyHouseDeleteConfirm('${e.id}')">🗑</button>
+          <button class="wh-edit-skip" title="Sigue en Finanzas, pero no suma en la semana" onclick="weeklyHouseSetExcluded('${e.id}',true)">🚫 No contar</button>
+          <button class="wh-edit-delete" title="Borra el gasto de Finanzas" onclick="weeklyHouseDeleteConfirm('${e.id}')">🗑 Borrar</button>
         </div>
       </div>
     </div>`;
@@ -800,9 +811,12 @@ function renderEntryEdit(e, dayKey) {
 function renderConfirmDelete(e) {
   return `
     <div class="wh-confirm-del">
-      <span class="wh-confirm-del-txt">¿Eliminar "${escapeHtml(String(e.note || e.category || "").substring(0,24))}"?</span>
-      <button class="wh-confirm-del-yes" onclick="weeklyHouseDeleteDo('${e.id}')">Eliminar</button>
-      <button class="wh-confirm-del-no"  onclick="weeklyHouseEditCancel()">No</button>
+      <span class="wh-confirm-del-txt">¿Borrar "${escapeHtml(String(e.note || e.category || "").substring(0,24))}" del todo? También se borra de Finanzas.</span>
+      <div class="wh-confirm-del-btns">
+        <button class="wh-confirm-del-skip" onclick="weeklyHouseSetExcluded('${e.id}',true)">🚫 Solo no contar</button>
+        <button class="wh-confirm-del-yes" onclick="weeklyHouseDeleteDo('${e.id}')">Borrar del todo</button>
+        <button class="wh-confirm-del-no"  onclick="weeklyHouseEditCancel()">Cancelar</button>
+      </div>
     </div>`;
 }
 
@@ -845,6 +859,30 @@ function renderDay(dayKey, entries) {
           </div>
         </div>
       ` : ""}
+    </div>`;
+}
+
+// ─── No cuentan en la semana ──────────────────────────────────────────────────
+
+function renderExcluded(list) {
+  if (!list.length) return "";
+  const total = list.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  return `
+    <div class="wh-excluded">
+      <div class="wh-excluded-head" onclick="weeklyHouseToggleExcluded()">
+        <span>🚫 No cuentan en la semana · ${list.length} · ${fmtPen(total)}</span>
+        <span>${_excludedOpen ? "▴" : "▾"}</span>
+      </div>
+      ${_excludedOpen ? list.map((e) => {
+        const lbl = dayLabel(localDateKey(e.date));
+        return `
+        <div class="wh-excluded-row">
+          <span>${lbl.date} ${lbl.month}</span>
+          <span class="lbl">${escapeHtml(String(e.note || e.category || "—"))}</span>
+          <span>${fmtPen(e.amount)}</span>
+          <button class="wh-excluded-back" onclick="weeklyHouseSetExcluded('${e.id}',false)">↩ Contar</button>
+        </div>`;
+      }).join("") : ""}
     </div>`;
 }
 
@@ -988,6 +1026,8 @@ export function renderWeeklyHouseTab() {
       ${renderClassifier(dayEntries, history.slice(-4).map((w) => w.days))}
 
       ${days.map(dk => renderDay(dk, dayEntries[dk] || [])).join("")}
+
+      ${renderExcluded(buildExcludedEntries(_weekKey, state))}
 
       ${renderRegister()}
     </div>`;
@@ -1304,6 +1344,19 @@ window.weeklyHouseRemoveItem = function(id, idx) {
   _syncPurchase(entry, hist);
   _editingItem = null;
   _toast("Producto quitado", "ok");
+  rerender();
+};
+
+window.weeklyHouseToggleExcluded = function() { _excludedOpen = !_excludedOpen; rerender(); };
+
+/** Marca o desmarca «no contar en la semana». No borra nada: el gasto sigue en Finanzas. */
+window.weeklyHouseSetExcluded = function(id, on) {
+  if (!_finReady()) return;
+  const done = window.FINANCE.updateMovement(id, { weekExcluded: !!on });
+  if (!done) { _toast("No se encontró el gasto", "err"); return; }
+  _finCommit();
+  _editingId = null; _confirmDeleteId = null;
+  _toast(on ? "🚫 Ya no cuenta en la semana (sigue en Finanzas)" : "↩ Vuelve a contar en la semana", "ok");
   rerender();
 };
 
