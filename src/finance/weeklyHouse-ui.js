@@ -11,7 +11,7 @@ import {
   currentWeekKey, prevWeekKey, nextWeekKey,
   weekRangeLabel, mondayOfWeek, sundayOfWeek, isoWeekKey, fmtPen,
   localDateKey, parseLocalDate,
-} from "./weeklyHouseEngine.js?v=2105";
+} from "./weeklyHouseEngine.js?v=2106";
 
 // ─── Module state ─────────────────────────────────────────────────────────────
 let _weekKey = currentWeekKey();
@@ -914,6 +914,12 @@ window.weeklyHouseSaveEdit = function(id) {
   } else {
     const prefix = (String(raw.note || "").match(/^🍽️\s*\w+\s*·\s*/) || [""])[0];
     note = (!raw.note && desc === String(raw.category || "")) ? "" : prefix + desc;
+  }
+
+  // La nota "[Pagado por Fergis]" hace que financeRecomputeBalances() vuelva a poner
+  // paidBy = "fergis" en cada guardado: si ya no es de Fergis, se quita de la nota.
+  if (_editPerson !== "fergis") {
+    note = String(note || "").replace(/\s*·?\s*\[?Pagado por Fergis\]?/gi, "").trim();
   }
 
   const oldDay = localDateKey(raw.date);

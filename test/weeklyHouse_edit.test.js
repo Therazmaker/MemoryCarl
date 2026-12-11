@@ -140,3 +140,19 @@ test("cambiar el tipo a Mercado se mantiene aunque la compra tenga comida de per
   assert.match(renderWeeklyHouseTab(), /class="wh-tipo-btn active" data-edit-tipo="mercado"/);
   window.weeklyHouseEditCancel();
 });
+
+test("pasar una compra de Fergis a Casa se mantiene", () => {
+  movements.push({ id: "fg", type: "expense", amount: 50, date: new Date(2026, 11, 10, 19, 0).toISOString(), category: "Mercado", note: "Arroz, leche · [Pagado por Fergis]", accountId: "ext_fergis", paidBy: "fergis", noAccountDebit: true, isExternalPayment: true, source: "shopping", sourceListId: "basket_fg" });
+  // Igual que financeRecomputeBalances(): la nota con "Pagado por Fergis" fuerza paidBy
+  window.__MC_WEEK_CTX__.recomputeBalances = () => { for (const m of movements) if (String(m.note || "").includes("Pagado por Fergis")) m.paidBy = "fergis"; };
+  window.weeklyHouseEditStart("fg");
+  window.weeklyHouseSetEditPerson("casa");
+  Object.assign(inputs, { "wh-ei-desc": "Arroz, leche · [Pagado por Fergis]", "wh-ei-amt": "50", "wh-ei-time": "19:00", "wh-ei-date": "2026-12-10" });
+  window.weeklyHouseSaveEdit("fg");
+  const mv = movements.find((m) => m.id === "fg");
+  assert.equal(mv.paidBy, "casa");
+  assert.equal(mv.note, "Arroz, leche");
+  const wk = isoWeekKey(new Date(2026, 11, 10));
+  assert.equal(buildDayEntries(wk, state)["2026-12-10"].find((e) => e.id === "fg")._person, "casa");
+  window.__MC_WEEK_CTX__.recomputeBalances = () => {};
+});
