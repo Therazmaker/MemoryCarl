@@ -328,7 +328,9 @@ export function buildWeekSummary(weekKey, state, opts = {}) {
   // Lots don't carry amount directly, group by sourceListId → find ledger entry for price
   // Build a map: sourceListId → ledger entry amount
   const listAmountMap = new Map();
+  const excludedLists = new Set();   // compras marcadas «no contar»: sus productos tampoco cuentan
   for (const e of ledger) {
+    if (e.source === "shopping" && e.sourceListId && isWeekExcluded(e)) { excludedLists.add(e.sourceListId); continue; }
     if (e.source === "shopping" && e.sourceListId) {
       listAmountMap.set(e.sourceListId, (listAmountMap.get(e.sourceListId) || 0) + (Number(e.amount) || 0));
     }
@@ -342,6 +344,7 @@ export function buildWeekSummary(weekKey, state, opts = {}) {
 
   for (const lot of lots) {
     if (!inWeek(lot.boughtAt)) continue;
+    if (lot.sourceListId && excludedLists.has(lot.sourceListId) && !listAmountMap.has(lot.sourceListId)) continue;
     const name = String(lot.name || "");
     const pg = classifyProductName(name) || lot.category || classCache[name.toLowerCase()] || null;
     if (!pg && name) unknowns.add(name.toLowerCase());

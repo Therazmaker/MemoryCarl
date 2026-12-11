@@ -238,3 +238,17 @@ test("borrar desde Semana avisa que borra del todo y ofrece solo no contar", () 
   assert.match(html, /Solo no contar/);
   window.weeklyHouseEditCancel();
 });
+
+test("una compra de La Canasta marcada «no contar» no suma por sus productos", async () => {
+  const { buildWeekSummary } = await import("../src/finance/weeklyHouseEngine.js");
+  const wk = isoWeekKey(new Date(2026, 11, 9));
+  movements.push({ id: "cana1", type: "expense", amount: 50, date: "2026-12-09T09:00:00", category: "Alimentos", note: "Compra", source: "shopping", sourceListId: "L-ex" });
+  state.inventoryLots = [{ name: "Arroz", boughtAt: "2026-12-09T09:00:00", sourceListId: "L-ex" }, { name: "Aceite", boughtAt: "2026-12-09T09:00:00", sourceListId: "L-ex" }];
+  const before = buildWeekSummary(wk, state).grand;
+  window.weeklyHouseSetExcluded("cana1", true);
+  const after = buildWeekSummary(wk, state);
+  assert.ok(Math.abs(after.grand - (before - 100)) < 1e-9, `${before} → ${after.grand}`);
+  assert.ok(!after.lines.some((l) => l.label === "Arroz"));
+  window.weeklyHouseSetExcluded("cana1", false);
+  delete state.inventoryLots;
+});
