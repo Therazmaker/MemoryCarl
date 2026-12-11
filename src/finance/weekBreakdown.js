@@ -22,11 +22,11 @@ export const TOP_CATS = [
 ];
 const TOP_MAP = new Map(TOP_CATS.map((c) => [c.id, c]));
 
-const MEAL_LABEL = { desayuno: "🌅 Desayuno", almuerzo: "🍛 Almuerzo", cena: "🍗 Cena" };
-const UNCLASSIFIED = "Sin clasificar";
+export const MEAL_LABEL = { desayuno: "🌅 Desayuno", almuerzo: "🍛 Almuerzo", cena: "🍗 Cena" };
+export const UNCLASSIFIED = "Sin clasificar";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
+export const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
 const lineAmount = (it) => (Number(it?.price) || 0) * (Number(it?.qty) || 1);
 
 /** Compra de La Canasta del gasto principal (no los "aparte"), con productos. */
@@ -104,32 +104,42 @@ function groupLabel(id) {
   return id;
 }
 
-/** Totales planos de una semana: { total, cats: {top: {total, count, groups: {g: {total, count, items: Map}}}} } */
-function flatten(dayEntries, { history = [], products = [], classCache = {} } = {}) {
-  const out = { total: 0, cats: {} };
-  const add = (top, group, name, amount, qty, entryCount) => {
-    const c = (out.cats[top] ||= { total: 0, count: 0, groups: {} });
-    const g = (c.groups[group] ||= { total: 0, count: 0, items: new Map() });
-    c.total += amount; g.total += amount; out.total += amount;
-    c.count += entryCount; g.count += 1;
-    const k = norm(name);
-    const cur = g.items.get(k) || { name, total: 0, count: 0, qty: 0 };
-    cur.total += amount; cur.count += 1; cur.qty += qty;
-    g.items.set(k, cur);
-  };
-  for (const entries of Object.values(dayEntries || {})) {
+/**
+ * Cada gasto de la semana como líneas clasificadas (una compra de La Canasta da una línea por producto).
+ * @returns {Array<{ day, top, group, name, amount, qty, entryId, first }>} `first` marca la primera línea de cada gasto.
+ */
+export function classifyLines(dayEntries, { history = [], products = [], classCache = {} } = {}) {
+  const out = [];
+  for (const [day, entries] of Object.entries(dayEntries || {})) {
     for (const e of entries || []) {
       const amount = Number(e.amount) || 0;
       if (amount <= 0) continue;
       const hist = purchaseForEntry(e, history);
       if (hist) {
-        const lines = purchaseLines(e, hist, products, classCache);
-        lines.forEach((l, i) => add("mercado", l.group, l.name, l.amount, l.qty, i === 0 ? 1 : 0));
+        purchaseLines(e, hist, products, classCache).forEach((l, i) =>
+          out.push({ day, top: "mercado", group: l.group, name: l.name, amount: l.amount, qty: l.qty, entryId: e.id, first: i === 0 }));
         continue;
       }
       const { top, group } = placeEntry(e, classCache);
-      add(top, group, entryName(e), amount, 1, 1);
+      out.push({ day, top, group, name: entryName(e), amount, qty: 1, entryId: e.id, first: true });
     }
+  }
+  return out;
+}
+
+/** Totales planos de una semana: { total, cats: {top: {total, count, groups: {g: {total, count, items: Map}}}} } */
+function flatten(dayEntries, ctx = {}) {
+  const out = { total: 0, cats: {} };
+  for (const l of classifyLines(dayEntries, ctx)) {
+    const c = (out.cats[l.top] ||= { total: 0, count: 0, groups: {} });
+    const g = (c.groups[l.group] ||= { total: 0, count: 0, items: new Map() });
+    c.total += l.amount; g.total += l.amount; out.total += l.amount;
+    if (l.first) c.count += 1;
+    g.count += 1;
+    const k = norm(l.name);
+    const cur = g.items.get(k) || { name: l.name, total: 0, count: 0, qty: 0 };
+    cur.total += l.amount; cur.count += 1; cur.qty += l.qty;
+    g.items.set(k, cur);
   }
   return out;
 }

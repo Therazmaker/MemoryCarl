@@ -174,3 +174,17 @@ test("clasificador: la compra se abre en grupos y productos al tocar", () => {
   html = renderWeeklyHouseTab();
   assert.match(html, /Pechuga de pollo/);
 });
+
+test("cómo se arma tu semana: bloques y cambiar una etiqueta a mano", () => {
+  let html = renderWeeklyHouseTab();
+  assert.match(html, /Cómo se arma tu semana/);
+  assert.match(html, /🛒 Mercado/);
+  window.weeklyHouseVitalOpen("vital");
+  html = renderWeeklyHouseTab();
+  assert.match(html, /Pechuga de pollo/);
+  const m = html.match(/weeklyHouseCycleLabel\(&quot;([^&]+)&quot;\)/);
+  assert.ok(m, "hay botón para cambiar etiqueta");
+  window.weeklyHouseCycleLabel(m[1]);
+  const manual = JSON.parse(localStorage.getItem("memorycarl_week_vital_manual_v1"));
+  assert.equal(manual[m[1]], "util");
+});
