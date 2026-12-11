@@ -15,15 +15,46 @@ import { getClaudeSettings } from "../services/claudeClient.js";
 
 const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
 
+// ─── Local date helpers ───────────────────────────────────────────────────────
+// Las fechas son de la hora local del usuario (p. ej. Lima, UTC-5). Nunca usar
+// toISOString() para sacar el día: en UTC, después de las 19:00 ya es "mañana".
+
+/** "YYYY-MM-DD" del día local de una fecha. */
+export function localDateKey(date) {
+  const d = date instanceof Date ? date : parseLocalDate(date);
+  if (!d || isNaN(d)) return "";
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** "YYYY-MM-DDTHH:MM:00" en hora local (sin Z), para guardar fechas. */
+export function localDateTimeStr(date) {
+  const d = date instanceof Date ? date : parseLocalDate(date);
+  if (!d || isNaN(d)) return "";
+  return `${localDateKey(d)}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:00`;
+}
+
+/**
+ * Lee una fecha guardada. Un "YYYY-MM-DD" suelto es un día local (new Date() lo
+ * leería como medianoche UTC, que en Lima cae en el día anterior).
+ */
+export function parseLocalDate(v) {
+  if (v instanceof Date) return v;
+  const s = String(v || "");
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return new Date(s);
+}
+
 // ─── ISO week helpers ─────────────────────────────────────────────────────────
 
 /** Returns "YYYY-WNN" for a date string or Date. */
 export function isoWeekKey(date) {
-  const d = date instanceof Date ? date : new Date(date);
-  if (isNaN(d)) return null;
+  const d = parseLocalDate(date);
+  if (!d || isNaN(d)) return null;
   // Thursday of the week (ISO week belongs to the year of its Thursday)
-  const thu = new Date(d);
-  thu.setDate(d.getDate() - ((d.getDay() + 6) % 7) + 3);
+  // A medianoche: con la hora del día, de tarde (≥12:00) el redondeo saltaba a la semana siguiente
+  const thu = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  thu.setDate(thu.getDate() - ((thu.getDay() + 6) % 7) + 3);
   const year = thu.getFullYear();
   const jan4 = new Date(year, 0, 4);
   const weekNum = Math.round(((thu - jan4) / 86400000 + ((jan4.getDay() + 6) % 7)) / 7) + 1;
@@ -256,7 +287,8 @@ function addToTotals(totals, type, amount) {
 export function buildWeekSummary(weekKey, state, opts = {}) {
   const mon = mondayOfWeek(weekKey);
   const sun = sundayOfWeek(weekKey);
-  const inWeek = (d) => { const dt = d instanceof Date ? d : new Date(d); return dt >= mon && dt <= sun; };
+  sun.setHours(23, 59, 59, 999);
+  const inWeek = (d) => { const dt = parseLocalDate(d); return dt >= mon && dt <= sun; };
 
   const classCache = loadClassCache();
   const result = { weekKey, me: emptyTotals(), fergis: emptyTotals(), casa: emptyTotals(), grand: 0, lines: [] };
@@ -361,7 +393,7 @@ export function buildDayEntries(weekKey, state) {
   const days = {};
   for (let i = 0; i < 7; i++) {
     const d = new Date(mon); d.setDate(mon.getDate() + i);
-    days[d.toISOString().split("T")[0]] = [];
+    days[localDateKey(d)] = [];
   }
 
   const classCache = loadClassCache();
@@ -369,9 +401,9 @@ export function buildDayEntries(weekKey, state) {
 
   for (const e of ledger) {
     if (!isSpendingEntry(e)) continue;
-    const dt = new Date(e.date);
+    const dt = parseLocalDate(e.date);
     if (isNaN(dt)) continue;
-    const dk = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).toISOString().split("T")[0];
+    const dk = localDateKey(dt);
     if (!(dk in days)) continue;
     const name = String(e.note || e.category || "");
     const pg = classifyProductName(name) || classCache[name.toLowerCase()] || null;
@@ -379,7 +411,7 @@ export function buildDayEntries(weekKey, state) {
   }
 
   for (const dk of Object.keys(days)) {
-    days[dk].sort((a, b) => new Date(a.date) - new Date(b.date));
+    days[dk].sort((a, b) => parseLocalDate(a.date) - parseLocalDate(b.date));
   }
   return days;
 }
