@@ -630,7 +630,8 @@ function fastHash(item) {
   }
   // Si es un movimiento o cuenta financiera
   if (item.amount !== undefined || item.balance !== undefined) {
-    return `fin:${item.id}:${item.amount ?? item.balance ?? 0}:${item.type || ""}:${item.category || ""}:${item.note || ""}:${item.archived ? 1 : 0}:${item.fiadoStatus || ""}`;
+    // date, paidBy y weekType también: si no, editar la fecha, quién pagó o el tipo en Semana no se subía
+    return `fin:${item.id}:${item.amount ?? item.balance ?? 0}:${item.type || ""}:${item.category || ""}:${item.note || ""}:${item.archived ? 1 : 0}:${item.fiadoStatus || ""}:${item.date || ""}:${item.paidBy || ""}:${item.weekType || ""}`;
   }
   // Si es un mensaje de chat
   if (item.role && item.content !== undefined) {
