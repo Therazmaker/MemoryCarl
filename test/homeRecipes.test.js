@@ -142,4 +142,6 @@ test("breakdownMeal: llama a Haiku desde el navegador y lee el desglose", async 
   assert.equal(usage.input_tokens, 9);
   await assert.rejects(() => R.breakdownMeal({ context: {}, apiKey: "" }), /clave/);
   await assert.rejects(() => R.breakdownMeal({ context: {}, apiKey: "k", fetchImpl: async () => ({ ok: false, status: 429 }) }), /429/);
+  const abort = Object.assign(new Error("aborted"), { name: "AbortError" });
+  await assert.rejects(() => R.breakdownMeal({ context: {}, apiKey: "k", fetchImpl: async () => ({ ok: true, json: async () => { throw abort; } }) }), /tardó/);
 });

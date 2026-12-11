@@ -210,6 +210,7 @@ export async function breakdownMeal({ context, apiKey, fetchImpl = fetch, onUsag
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   let resp;
+  let data;
   try {
     resp = await fetchImpl(ANTHROPIC_API_URL, {
       method: "POST",
@@ -222,11 +223,15 @@ export async function breakdownMeal({ context, apiKey, fetchImpl = fetch, onUsag
       },
       body: JSON.stringify({ model: RECIPE_MODEL, ...body, system: SYSTEM, messages: [{ role: "user", content: JSON.stringify(context) }] }),
     });
+    if (!resp.ok) throw new Error(`Claude respondió ${resp.status}`);
+    // El tiempo límite cubre también la lectura del cuerpo (si se queda colgado, se corta)
+    data = await resp.json();
+  } catch (e) {
+    if (e?.name === "AbortError") throw new Error("Claude tardó demasiado; intenta de nuevo");
+    throw e;
   } finally {
     clearTimeout(timer);
   }
-  if (!resp.ok) throw new Error(`Claude respondió ${resp.status}`);
-  const data = await resp.json();
   if (onUsage && data?.usage) { try { onUsage(data.usage); } catch {} }
   const parsed = parseBreakdown(claudeReplyText(data));
   if (!parsed) throw new Error("La respuesta de Claude no se pudo leer");
