@@ -548,7 +548,10 @@ function renderLearning(prepared) {
     <div class="wh-cls">
       <div class="wh-cls-head">
         <div class="wh-breakdown-title" style="margin:0">🧠 Cómo se arma tu semana</div>
-        <button class="wh-relearn" onclick="weeklyHouseRelearn()" ${_learnBusy ? "disabled" : ""}>🔄 Reaprender</button>
+        <div style="display:flex;gap:6px">
+          <button class="wh-relearn" onclick="weeklyHouseOpenChef()" title="Cuéntale al Chef qué van a comer y lo desglosa">🍳 Planear comidas</button>
+          <button class="wh-relearn" onclick="weeklyHouseRelearn()" ${_learnBusy ? "disabled" : ""}>🔄 Reaprender</button>
+        </div>
       </div>
       <div class="wh-cls-sub" style="text-align:left;margin:-4px 0 8px">${status}</div>
       ${thHtml}
@@ -1012,6 +1015,12 @@ window.weeklyHouseRelearn = function() {
   for (let i = 0; i < 8; i++) { entries.unshift({ weekKey: wk, days: buildDayEntries(wk, state) }); wk = prevWeekKey(wk); }
   const ctx = { history: state.shoppingHistory || [], products: state.products || [], classCache: loadWeekClassCache() };
   maybeLearn(prepareWeeks(entries, ctx), true);
+};
+
+window.weeklyHouseOpenChef = function() {
+  state.tab = "shopping";
+  state.shoppingSubtab = "ai";
+  rerender();
 };
 
 window.weeklyHouseVitalOpen = function(id) {

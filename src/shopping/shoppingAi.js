@@ -112,7 +112,8 @@ function buildChefSystemPrompt(products, chatHistory, pastDays = [], inventory =
         if (items.length === 0) return null;
         const itemsList = items.map(it => {
           const price = Number(it.estimatedPrice ?? it.price ?? it.unitPrice ?? 0);
-          return `${it.name}${it.qty > 1 ? ` x${it.qty}` : ""} (S/ ${price.toFixed(2)})`;
+          const recipe = it.recipeId ? ` [receta de casa${it.forDate ? `, para el ${it.forDate}` : ""}]` : "";
+          return `${it.name}${it.qty > 1 ? ` x${it.qty}` : ""} (S/ ${price.toFixed(2)})${recipe}`;
         }).join(", ");
         return `${slot.icon} ${slot.label}: ${itemsList}`;
       }).filter(Boolean).join(" | ");
@@ -122,11 +123,12 @@ function buildChefSystemPrompt(products, chatHistory, pastDays = [], inventory =
     let todayDetail = "";
     if (extraOptions.scheduleContext) {
       const sc = extraOptions.scheduleContext;
+      if (sc.dayConfig?.label) todayDetail += `  - Hoy es ${sc.dayConfig.label}.\n`;
       if (sc.actualItems && sc.actualItems.length > 0) {
-        todayDetail = "  - Consumos reales registrados hoy:\n" +
+        todayDetail += "  - Consumos reales registrados hoy:\n" +
           sc.actualItems.map(a => `    • [${a.slotId || "comida"}] ${a.name}: S/ ${(Number(a.price)||0).toFixed(2)}`).join("\n") + "\n";
       } else {
-        todayDetail = "  - Consumos reales registrados hoy: Ninguno aún\n";
+        todayDetail += "  - Consumos reales registrados hoy: Ninguno aún\n";
       }
     }
 
@@ -181,7 +183,7 @@ ${lines.join("\n")}
 
   return `Eres "Chef AI", el estratega personal de cocina, hábitos, alimentación y finanzas diarias de Carlos en Perú.
 La moneda es siempre SOLES PERUANOS (S/). Nunca uses dólares.
-${financeStr}${scheduleStr}${finMovementsStr}
+${financeStr}${scheduleStr}${finMovementsStr}${extraOptions.homeRecipesText ? `\n--- RECETAS DE CASA (cómo cocina Carlos; úsalas si pregunta qué lleva un plato o cuánto cuesta) ---\n${extraOptions.homeRecipesText}\n--------------------------------------------------------------` : ""}
 
 --- BIBLIOTECA DE PRODUCTOS (${products.length} productos con precios base y gustos) ---
 ${libStr}
