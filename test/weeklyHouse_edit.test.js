@@ -1,0 +1,123 @@
+// Semana de Casa: edición que persiste y fechas en hora local.
+// Correr con TZ=America/Lima para reproducir el caso real (UTC-5).
+import test from "node:test";
+import assert from "node:assert/strict";
+
+// ── Entorno mínimo: localStorage, document, window.FINANCE y state ────────────
+const store = new Map();
+globalThis.Storage = class Storage {
+  getItem(k) { return store.get(k) ?? null; }
+  setItem(k, v) { store.set(k, String(v)); }
+  removeItem(k) { store.delete(k); }
+  key(i) { return [...store.keys()][i] ?? null; }
+  get length() { return store.size; }
+  clear() { store.clear(); }
+};
+globalThis.localStorage = new Storage();
+const inputs = {};
+globalThis.document = {
+  getElementById: (id) => (id in inputs ? { value: inputs[id], focus() {} } : null),
+  querySelectorAll: () => [],
+  createElement: () => ({}),
+  head: { appendChild() {} },
+};
+globalThis.window = globalThis;
+
+const movements = [];
+let persisted = 0;
+window.FINANCE = {
+  state: { movements },
+  addMovement(m) { const mv = { ...m, id: m.id || `m${movements.length}` }; delete mv.pending_price; movements.push(mv); return mv; },
+  updateMovement(id, patch) { const i = movements.findIndex((m) => m.id === id); if (i < 0) return null; movements[i] = { ...movements[i], ...patch }; return movements[i]; },
+  deleteMovement(id) { const i = movements.findIndex((m) => m.id === id); if (i >= 0) movements.splice(i, 1); },
+};
+const state = { financeAccounts: [{ id: "acc1" }], shoppingHistory: [] };
+// Igual que main.js: financeLedger es una copia invertida (escribir en ella no guarda nada)
+Object.defineProperty(state, "financeLedger", { get: () => movements.slice().reverse(), set: (v) => { movements.splice(0, movements.length, ...v.slice().reverse()); } });
+globalThis.state = state;
+window.__MC_WEEK_CTX__ = { state, persist: () => { persisted++; }, toast: () => {}, recomputeBalances: () => {} };
+window.renderApp = () => {};
+window.escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" })[c]); // main.js lo expone
+
+const { renderWeeklyHouseTab } = await import("../src/finance/weeklyHouse-ui.js");
+const { localDateKey, parseLocalDate, buildDayEntries, isoWeekKey } = await import("../src/finance/weeklyHouseEngine.js");
+
+test("un día suelto 'YYYY-MM-DD' se lee como día local", () => {
+  assert.equal(localDateKey(parseLocalDate("2026-12-10")), "2026-12-10");
+  assert.equal(localDateKey("2026-12-10T22:30:00"), "2026-12-10");
+});
+
+test("un gasto de las 22:00 queda en su día, no en el de mañana", () => {
+  const at = new Date(2026, 11, 10, 22, 0); // 10 dic, 22:00 local
+  movements.push({ id: "late", type: "expense", amount: 5, date: at.toISOString(), category: "Mercado", note: "Pan" });
+  const days = buildDayEntries(isoWeekKey(at), state);
+  assert.ok(days["2026-12-10"].some((e) => e.id === "late"));
+  assert.ok(!(days["2026-12-11"] || []).some((e) => e.id === "late"));
+});
+
+test("editar descripción, monto y fecha persiste en FINANCE", () => {
+  window.weeklyHouseEditStart("late");
+  Object.assign(inputs, { "wh-ei-desc": "Pan francés", "wh-ei-amt": "6.5", "wh-ei-time": "08:15", "wh-ei-date": "2026-12-09" });
+  window.weeklyHouseSaveEdit("late");
+  const mv = movements.find((m) => m.id === "late");
+  assert.equal(mv.note, "Pan francés");
+  assert.equal(mv.amount, 6.5);
+  assert.equal(mv.date, "2026-12-09T08:15:00");
+  assert.equal(mv.category, "Mercado", "sin tocar el tipo, la categoría se conserva");
+  assert.ok(persisted > 0);
+  const html = renderWeeklyHouseTab();
+  assert.match(html, /Pan francés/);
+});
+
+test("registrar un gasto lo guarda de verdad (no en una copia)", () => {
+  const n = movements.length;
+  Object.assign(inputs, { "wh-reg-desc": "Gas", "wh-reg-amt": "40", "wh-reg-time": "21:30", "wh-reg-date": "2026-12-10" });
+  window.weeklyHouseRegister();
+  assert.equal(movements.length, n + 1);
+  assert.equal(movements.at(-1).date, "2026-12-10T21:30:00");
+});
+
+test("compra de varios productos: editar y quitar un producto actualiza el gasto", () => {
+  movements.push({ id: "buy", type: "expense", amount: 30, date: new Date(2026, 11, 10, 21, 40).toISOString(), category: "Mercado", note: "Shopping · Tottus", source: "shopping", sourceListId: "basket_x" });
+  state.shoppingHistory.push({ id: "sh1", date: "2026-12-10", sourceListId: "basket_x", store: "Tottus", items: [
+    { name: "Arroz", price: 10, qty: 1 }, { name: "Leche", price: 5, qty: 2 }, { name: "Pollo", price: 10, qty: 1 },
+  ] });
+  window.weeklyHouseToggleItems("buy");
+  const html = renderWeeklyHouseTab();
+  assert.match(html, /3 productos/);
+  assert.match(html, /Leche/);
+
+  window.weeklyHouseEditItem("buy", 1);
+  Object.assign(inputs, { "wh-it-name": "Leche Gloria", "wh-it-qty": "3", "wh-it-price": "4.5" });
+  window.weeklyHouseSaveItem("buy", 1);
+  assert.equal(state.shoppingHistory[0].items[1].name, "Leche Gloria");
+  assert.equal(movements.find((m) => m.id === "buy").amount, 33.5);
+
+  window.weeklyHouseRemoveItem("buy", 2);
+  assert.equal(state.shoppingHistory[0].items.length, 2);
+  assert.equal(movements.find((m) => m.id === "buy").amount, 23.5);
+});
+
+test("cambiar la fecha de una compra mueve también la compra", () => {
+  window.weeklyHouseEditStart("buy");
+  Object.assign(inputs, { "wh-ei-desc": "Shopping · Tottus", "wh-ei-amt": "23.5", "wh-ei-time": "21:40", "wh-ei-date": "2026-12-10" });
+  inputs["wh-ei-date"] = "2026-12-08";
+  window.weeklyHouseSaveEdit("buy");
+  assert.equal(movements.find((m) => m.id === "buy").date, "2026-12-08T21:40:00");
+  assert.equal(movements.find((m) => m.id === "buy").source, "shopping");
+  assert.equal(state.shoppingHistory[0].date, "2026-12-08");
+});
+
+test("borrar un gasto lo quita de FINANCE", () => {
+  window.weeklyHouseDeleteDo("late");
+  assert.ok(!movements.some((m) => m.id === "late"));
+});
+
+test("la semana ISO no salta a la siguiente por la tarde", () => {
+  assert.equal(isoWeekKey(new Date(2026, 11, 10, 9, 0)), "2026-W50");
+  assert.equal(isoWeekKey(new Date(2026, 11, 10, 22, 0)), "2026-W50");
+  assert.equal(isoWeekKey(new Date(2026, 11, 13, 23, 59)), "2026-W50");
+  assert.equal(isoWeekKey(new Date(2026, 11, 14, 0, 1)), "2026-W51");
+  assert.equal(isoWeekKey("2026-01-01"), "2026-W01");
+  assert.equal(isoWeekKey("2027-01-01T20:00:00"), "2026-W53");
+});

@@ -10,14 +10,17 @@ import {
   buildWeekSummary, buildDayEntries,
   currentWeekKey, prevWeekKey, nextWeekKey,
   weekRangeLabel, mondayOfWeek, sundayOfWeek, isoWeekKey, fmtPen,
-} from "./weeklyHouseEngine.js?v=2103";
+  localDateKey, parseLocalDate,
+} from "./weeklyHouseEngine.js?v=2104";
 
 // ─── Module state ─────────────────────────────────────────────────────────────
 let _weekKey = currentWeekKey();
 let _dayEntriesCache = {};   // decorated entries from last render, keyed by dayKey
 let _editingId = null;
 let _confirmDeleteId = null;
-let _expandedDays = new Set([new Date().toISOString().split("T")[0]]);
+let _expandedDays = new Set([localDateKey(new Date())]);
+let _expandedItems = new Set();  // ids de gastos de compra con la lista de productos abierta
+let _editingItem = null;         // "entryId:idx" del producto que se está editando
 let _registerTipo = "otro";
 let _registerLugar = "calle";
 let _registerPerson = "me";
@@ -26,6 +29,7 @@ let _registerSinPrecio = false;
 let _editTipo = "otro";
 let _editLugar = "calle";
 let _editPerson = "me";
+let _editTipoTouched = false;   // solo se re-categoriza si se tocó tipo/lugar
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const DAY_NAMES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
@@ -212,6 +216,22 @@ function ensureStyles() {
 .wh-sin-precio-toggle { width:100%; display:flex; align-items:center; justify-content:center; gap:6px; background:#0f172a; border:1px solid #1e293b; border-radius:9px; padding:9px 12px; font-size:12px; color:#64748b; cursor:pointer; margin-bottom:8px; }
 .wh-sin-precio-toggle.active { background:rgba(245,158,11,.12); border-color:rgba(245,158,11,.4); color:#f59e0b; }
 .wh-reg-add-sp { background:rgba(245,158,11,.2); color:#f59e0b; border:1px solid rgba(245,158,11,.4); border-radius:9px; padding:9px 18px; font-size:13px; font-weight:800; cursor:pointer; white-space:nowrap; }
+/* En móvil no hay hover: los botones siempre visibles */
+@media (hover: none) { .wh-entry-actions { opacity:1; } }
+.wh-entry-info { cursor:pointer; }
+.wh-edit-input-date { width:130px; }
+.wh-edit-lbl { font-size:10px; color:#64748b; display:flex; flex-direction:column; gap:2px; }
+
+/* Productos de una compra */
+.wh-items-chip { display:inline-block; font-size:10px; font-weight:700; padding:1px 7px; border-radius:10px; background:rgba(16,185,129,.12); color:#10b981; border:1px solid rgba(16,185,129,.3); cursor:pointer; }
+.wh-items { margin:2px 0 8px 44px; border-left:2px solid rgba(16,185,129,.25); padding-left:8px; }
+.wh-item { display:flex; align-items:center; gap:6px; padding:5px 4px; border-radius:6px; }
+.wh-item:hover { background:rgba(255,255,255,.02); }
+.wh-item-name { flex:1; min-width:0; font-size:12px; color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer; }
+.wh-item-qty { font-size:10px; color:#64748b; white-space:nowrap; }
+.wh-item-amt { font-size:12px; font-weight:700; color:#94a3b8; min-width:56px; text-align:right; }
+.wh-item-edit { background:rgba(16,185,129,.06); border:1px solid rgba(16,185,129,.2); border-radius:8px; padding:8px; margin:3px 0; }
+.wh-items-total { font-size:10px; color:#64748b; padding:4px; }
 .wh-edit-amt-hint { font-size:10px; color:#f59e0b; margin-bottom:4px; display:flex; align-items:center; gap:4px; }
 .wh-edit-input-amt-pending { border-color:rgba(245,158,11,.5) !important; background:rgba(245,158,11,.08) !important; color:#fcd34d !important; }
 `;
@@ -227,7 +247,7 @@ function ensureStyles() {
 function timeStr(e) {
   const s = String(e.date || "");
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return "";
-  const d = new Date(s);
+  const d = parseLocalDate(s);
   if (isNaN(d)) return "";
   return `${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
 }
@@ -274,13 +294,13 @@ function deltaHtml(curr, prev) {
 
 function renderBarChart(dayEntries, weekKey) {
   const mon = mondayOfWeek(weekKey);
-  const today = new Date().toISOString().split("T")[0];
+  const today = localDateKey(new Date());
   const W = 294, CH = 60, LH = 20, H = CH + LH;
   const barW = 28, gap = 14, x0 = 7;
 
   const days = Array.from({ length: 7 }, (_, i) => {
     const d = new Date(mon); d.setDate(mon.getDate() + i);
-    return d.toISOString().split("T")[0];
+    return localDateKey(d);
   });
 
   const totals = days.map((dk) => {
@@ -385,16 +405,22 @@ function renderEntry(e, dayKey) {
   const amt = Number(e.amount) || 0;
   const label = String(e.note || e.category || "—");
   const isPending = !!e.pending_price;
+  const hist = purchaseFor(e);
+  const nItems = hist ? (hist.items || []).length : 0;
+  const itemsOpen = nItems > 0 && _expandedItems.has(e.id);
+  const itemsChip = nItems > 0
+    ? `<span class="wh-items-chip" onclick="event.stopPropagation();weeklyHouseToggleItems('${e.id}')">🧾 ${nItems} producto${nItems > 1 ? "s" : ""} ${itemsOpen ? "▴" : "▾"}</span>`
+    : "";
 
   return `
     <div class="wh-entry ${isPending ? "wh-entry-pending" : ""}" data-entry-id="${e.id}">
       <div class="wh-entry-time">${t || "——"}</div>
       <div class="wh-entry-emoji">${tipo.emoji}</div>
-      <div class="wh-entry-info">
+      <div class="wh-entry-info" onclick="${nItems > 0 ? `weeklyHouseToggleItems('${e.id}')` : `weeklyHouseEditStart('${e.id}')`}">
         <div class="wh-entry-label">${escapeHtml(label)}</div>
         ${isPending
           ? `<span class="wh-pending-badge">💰 Sin precio</span>`
-          : `<div class="wh-entry-chips">${personChip(e._person || "me")}${categoryPill(e)}</div>`}
+          : `<div class="wh-entry-chips">${personChip(e._person || "me")}${categoryPill(e)}${itemsChip}</div>`}
       </div>
       ${isPending
         ? `<div class="wh-pending-amt" onclick="weeklyHouseEditStart('${e.id}')">?</div>`
@@ -403,6 +429,61 @@ function renderEntry(e, dayKey) {
         <button class="wh-act-btn" onclick="weeklyHouseEditStart('${e.id}')">✏️</button>
         <button class="wh-act-btn wh-act-del" onclick="weeklyHouseDeleteConfirm('${e.id}')">×</button>
       </div>
+    </div>
+    ${itemsOpen ? renderItemsPanel(e, hist) : ""}`;
+}
+
+// ─── Productos de una compra (La Canasta) ─────────────────────────────────────
+
+/** Compra de La Canasta ligada a un gasto (solo el gasto principal, no los "aparte"). */
+function purchaseFor(e) {
+  if (!e || e.source !== "shopping" || !e.sourceListId) return null;
+  if (String(e.sourceListId).includes("__")) return null;
+  const hist = (state.shoppingHistory || []).find(h => h && h.sourceListId === e.sourceListId);
+  return hist && Array.isArray(hist.items) && hist.items.length ? hist : null;
+}
+
+function itemTotal(it) {
+  return Math.round((Number(it.price) || 0) * (Number(it.qty) || 1) * 100) / 100;
+}
+
+function renderItemsPanel(e, hist) {
+  const rows = hist.items.map((it, i) => {
+    const key = `${e.id}:${i}`;
+    const weighed = Number(it.weight_g) > 0;
+    if (_editingItem === key) {
+      return `
+        <div class="wh-item-edit">
+          <div class="wh-edit-row">
+            <input class="wh-edit-input wh-edit-input-desc" id="wh-it-name" value="${escapeHtml(it.name || "")}" placeholder="Producto" />
+          </div>
+          <div class="wh-edit-row">
+            ${weighed
+              ? `<label class="wh-edit-lbl">Gramos<input class="wh-edit-input wh-edit-input-amt" id="wh-it-g" type="number" min="0" step="10" value="${Number(it.weight_g) || ""}" /></label>`
+              : `<label class="wh-edit-lbl">Cant.<input class="wh-edit-input wh-edit-input-amt" id="wh-it-qty" type="number" min="0.01" step="1" value="${Number(it.qty) || 1}" /></label>`}
+            <label class="wh-edit-lbl">${weighed ? "Pagado S/" : "Precio c/u S/"}<input class="wh-edit-input wh-edit-input-amt" id="wh-it-price" type="number" min="0" step="0.1" value="${Number(it.price) || ""}" /></label>
+          </div>
+          <div class="wh-edit-actions">
+            <button class="wh-edit-save" onclick="weeklyHouseSaveItem('${e.id}',${i})">✓ Guardar</button>
+            <button class="wh-edit-cancel" onclick="weeklyHouseItemCancel()">Cancelar</button>
+            <button class="wh-edit-delete" onclick="weeklyHouseRemoveItem('${e.id}',${i})">🗑 Quitar</button>
+          </div>
+        </div>`;
+    }
+    const qtyTxt = weighed ? `${Number(it.weight_g)} g` : `${Number(it.qty) || 1} × ${fmtPen(it.price)}`;
+    return `
+      <div class="wh-item">
+        <div class="wh-item-name" onclick="weeklyHouseEditItem('${e.id}',${i})">${escapeHtml(it.name || "—")}</div>
+        <div class="wh-item-qty">${qtyTxt}</div>
+        <div class="wh-item-amt">${fmtPen(itemTotal(it))}</div>
+        <button class="wh-act-btn" onclick="weeklyHouseEditItem('${e.id}',${i})">✏️</button>
+      </div>`;
+  }).join("");
+  const total = hist.items.reduce((s, it) => s + itemTotal(it), 0);
+  return `
+    <div class="wh-items">
+      ${rows}
+      <div class="wh-items-total">Total compra: ${fmtPen(total)}${hist.store ? ` · ${escapeHtml(hist.store)}` : ""}</div>
     </div>`;
 }
 
@@ -468,11 +549,14 @@ function renderEntryEdit(e, dayKey) {
       <div class="wh-edit-row">
         <input class="wh-edit-input wh-edit-input-desc" id="wh-ei-desc" value="${escapeHtml(label)}" placeholder="Descripción" />
         <input class="wh-edit-input wh-edit-input-amt ${isPending ? "wh-edit-input-amt-pending" : ""}" id="wh-ei-amt" type="number" value="${amt > 0 ? amt : ""}" placeholder="S/" min="0" step="0.5" />
-        <input class="wh-edit-input wh-edit-input-time" id="wh-ei-time" type="time" value="${t || ""}" />
+      </div>
+      <div class="wh-edit-row">
+        <label class="wh-edit-lbl">Fecha<input class="wh-edit-input wh-edit-input-date" id="wh-ei-date" type="date" value="${localDateKey(e.date) || dayKey}" /></label>
+        <label class="wh-edit-lbl">Hora<input class="wh-edit-input wh-edit-input-time" id="wh-ei-time" type="time" value="${t || ""}" /></label>
       </div>
       <div class="wh-edit-row">
         <div class="wh-edit-actions">
-          <button class="wh-edit-save"   onclick="weeklyHouseSaveEdit('${e.id}','${dayKey}')">✓ Guardar</button>
+          <button class="wh-edit-save"   onclick="weeklyHouseSaveEdit('${e.id}')">✓ Guardar</button>
           <button class="wh-edit-cancel" onclick="weeklyHouseEditCancel()">Cancelar</button>
           <button class="wh-edit-delete" onclick="weeklyHouseDeleteConfirm('${e.id}')">🗑</button>
         </div>
@@ -493,7 +577,7 @@ function renderConfirmDelete(e) {
 
 function renderDay(dayKey, entries) {
   const lbl = dayLabel(dayKey);
-  const today = new Date().toISOString().split("T")[0];
+  const today = localDateKey(new Date());
   const isToday = dayKey === today;
   const isOpen = _expandedDays.has(dayKey);
   const dayTotal = entries.reduce((s, e) => s + (Number(e.amount) || 0), 0);
@@ -536,9 +620,9 @@ function renderDay(dayKey, entries) {
 function renderRegister() {
   const mon = mondayOfWeek(_weekKey);
   const sun = sundayOfWeek(_weekKey);
-  const minDate = mon.toISOString().split("T")[0];
-  const maxDate = sun.toISOString().split("T")[0];
-  const todayStr = new Date().toISOString().split("T")[0];
+  const minDate = localDateKey(mon);
+  const maxDate = localDateKey(sun);
+  const todayStr = localDateKey(new Date());
   const def = todayStr >= minDate && todayStr <= maxDate ? todayStr : maxDate;
   const nowTime = new Date().toTimeString().slice(0, 5);
 
@@ -607,7 +691,7 @@ export function renderWeeklyHouseTab() {
   for (const entries of Object.values(dayEntries)) for (const e of entries) personTotals[e._person || "me"] += Number(e.amount) || 0;
 
   const mon = mondayOfWeek(_weekKey);
-  const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(mon); d.setDate(mon.getDate() + i); return d.toISOString().split("T")[0]; });
+  const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(mon); d.setDate(mon.getDate() + i); return localDateKey(d); });
 
   const personChips = Object.entries(personTotals).filter(([,v]) => v > 0).map(([p, v]) => {
     const cfg = PERSON_CFG[p];
@@ -619,8 +703,8 @@ export function renderWeeklyHouseTab() {
   const pendingEntries = allEntries.filter(e => e.pending_price);
   const pendingBanner = pendingEntries.length > 0 ? (() => {
     // Oldest pending — if more than 2h ago, go urgent
-    const oldest = pendingEntries.reduce((a, b) => new Date(a.date) < new Date(b.date) ? a : b);
-    const ageH = (Date.now() - new Date(oldest.date)) / 3600000;
+    const oldest = pendingEntries.reduce((a, b) => parseLocalDate(a.date) < parseLocalDate(b.date) ? a : b);
+    const ageH = Math.max(0, (Date.now() - parseLocalDate(oldest.date)) / 3600000);
     const urgent = ageH > 2;
     const countTxt = pendingEntries.length === 1 ? "1 gasto sin precio" : `${pendingEntries.length} gastos sin precio`;
     const subTxt = urgent ? `Hace ${Math.round(ageH)}h · Completa antes de olvidar` : "Toca para completar el precio";
@@ -727,6 +811,7 @@ window.weeklyHouseToggleSinPrecio = function() {
 
 window.weeklyHouseSetEditTipo = function(tipo) {
   _editTipo = tipo;
+  _editTipoTouched = true;
   document.querySelectorAll("[data-edit-tipo]").forEach(btn => {
     btn.classList.toggle("active", btn.dataset.editTipo === tipo);
   });
@@ -734,6 +819,7 @@ window.weeklyHouseSetEditTipo = function(tipo) {
 
 window.weeklyHouseSetEditLugar = function(lugar) {
   _editLugar = lugar;
+  _editTipoTouched = true;
   document.querySelectorAll("[data-edit-l]").forEach(btn => {
     btn.classList.toggle("active", btn.dataset.editL === lugar);
   });
@@ -747,7 +833,8 @@ window.weeklyHouseSetEditPerson = function(person) {
 };
 
 window.weeklyHouseEditStart = function(id) {
-  _editingId = id; _confirmDeleteId = null;
+  _editingId = id; _confirmDeleteId = null; _editingItem = null;
+  _editTipoTouched = false;
   // Prefer decorated entry (has _type/_person) over raw ledger entry
   const decorated = Object.values(_dayEntriesCache).flat().find(e => e.id === id);
   const raw = (state?.financeLedger || []).find(e => e.id === id);
@@ -761,7 +848,7 @@ window.weeklyHouseEditStart = function(id) {
     _editPerson = (entry._person && ["me","fergis","casa"].includes(entry._person))
       ? entry._person
       : (["me","fergis","casa"].includes(entry.paidBy) ? entry.paidBy : "me");
-    const dk = String(entry.date || "").split("T")[0];
+    const dk = localDateKey(entry.date);
     if (dk) _expandedDays.add(dk);
   }
   rerender();
@@ -771,36 +858,163 @@ window.weeklyHouseEditCancel = function() {
   _editingId = null; _confirmDeleteId = null; rerender();
 };
 
-window.weeklyHouseSaveEdit = function(id, dayKey) {
-  if (!Array.isArray(state?.financeLedger)) return;
-  const idx = state.financeLedger.findIndex(e => e.id === id);
-  if (idx < 0) return;
+// ─── Guardado en Finanzas ─────────────────────────────────────────────────────
+// state.financeLedger es una COPIA (getter sobre window.FINANCE.state.movements):
+// cambiarla no guarda nada. Todo pasa por window.FINANCE.
+
+function _ctx() { return window.__MC_WEEK_CTX__ || {}; }
+function _toast(msg, kind) { try { _ctx().toast?.(msg, kind === "err" ? 3200 : 2200); } catch (_e) {} }
+
+function _finReady() {
+  if (window.FINANCE?.updateMovement) return true;
+  console.error("[weeklyHouse] window.FINANCE no está listo: no se puede guardar");
+  _toast("No se pudo guardar: Finanzas aún no cargó", "err");
+  return false;
+}
+
+function _finCommit() {
+  const c = _ctx();
+  try { c.recomputeBalances?.(); } catch (e) { console.warn("[weeklyHouse] recompute:", e); }
+  try { c.persist?.(); } catch (e) { console.warn("[weeklyHouse] persist:", e); }
+  try { window.financePushToSupabase?.(); } catch (_e) {}
+}
+
+function _findMovement(id) {
+  return (state?.financeLedger || []).find(e => e.id === id) || null;
+}
+
+/** Lleva la vista a la semana y al día de una fecha. */
+function _showDay(dayKey) {
+  const wk = isoWeekKey(dayKey);
+  if (wk) _weekKey = wk;
+  _expandedDays.add(dayKey);
+}
+
+window.weeklyHouseSaveEdit = function(id) {
+  if (!_finReady()) return;
+  const raw = _findMovement(id);
+  if (!raw) { _toast("No encontré ese gasto", "err"); return; }
 
   const desc = document.getElementById("wh-ei-desc")?.value.trim() || "";
   const amt  = parseFloat(document.getElementById("wh-ei-amt")?.value || "0") || 0;
   const tVal = document.getElementById("wh-ei-time")?.value || "";
+  const dVal = document.getElementById("wh-ei-date")?.value || "";
 
-  let dateStr = dayKey;
-  if (tVal) dateStr = `${dayKey}T${tVal}:00`;
+  const dayKey = /^\d{4}-\d{2}-\d{2}$/.test(dVal) ? dVal : (localDateKey(raw.date) || localDateKey(new Date()));
+  // Fecha en hora local, sin "Z": así no salta al día siguiente después de las 19:00 (Lima)
+  const dateStr = `${dayKey}T${tVal || "12:00"}:00`;
 
-  const { category, note } = _tipoToCategory(_editTipo, _editLugar);
+  // Solo re-categorizar si se tocó tipo/lugar (no pisar "Mercado", "Limpieza", etc.)
+  let category = raw.category;
+  let note;
+  if (_editTipoTouched) {
+    const r = _tipoToCategory(_editTipo, _editLugar);
+    category = r.category;
+    note = r.note(desc);
+  } else {
+    const prefix = (String(raw.note || "").match(/^🍽️\s*\w+\s*·\s*/) || [""])[0];
+    note = (!raw.note && desc === String(raw.category || "")) ? "" : prefix + desc;
+  }
 
-  const wasRaw = state.financeLedger[idx];
-  state.financeLedger[idx] = {
-    ...wasRaw,
-    note: typeof note === "function" ? note(desc) : desc,
+  const oldDay = localDateKey(raw.date);
+  window.FINANCE.updateMovement(id, {
+    note,
     amount: amt,
     paidBy: _editPerson,
     category,
     date: dateStr,
-    source: "weekly_house",
-    // Clear pending flag once a price is provided
-    pending_price: amt > 0 ? undefined : (wasRaw.pending_price || undefined),
-  };
-  try { localStorage.setItem("memorycarl_v2_finance_ledger", JSON.stringify(state.financeLedger)); } catch {}
-  console.log("[weeklyHouse] saved entry:", { id, _editTipo, _editLugar, _editPerson, amt, desc, category, note: state.financeLedger[idx].note });
+    source: raw.source || "weekly_house",
+    pending_price: amt > 0 ? undefined : (raw.pending_price || undefined),
+  });
+
+  // Compra de La Canasta: la fecha va también a la compra y a sus gastos "aparte"
+  if (raw.source === "shopping" && raw.sourceListId && dayKey !== oldDay) {
+    const base = String(raw.sourceListId).split("__")[0];
+    const hist = (state.shoppingHistory || []).find(h => h && h.sourceListId === base);
+    if (hist) hist.date = dayKey;
+    for (const mv of (state.financeLedger || [])) {
+      if (mv.id === id || mv.archived || mv.source !== "shopping") continue;
+      if (mv.sourceListId !== base && !String(mv.sourceListId || "").startsWith(`${base}__`)) continue;
+      const t = timeStr(mv);
+      window.FINANCE.updateMovement(mv.id, { date: `${dayKey}T${t || "12:00"}:00` });
+    }
+  }
+
+  _finCommit();
   _editingId = null;
-  try { window.__MC_WEEK_CTX__?.toast?.("✓ Guardado", "ok"); } catch(_e) {}
+  _showDay(dayKey);
+  const moved = dayKey !== oldDay;
+  const lbl = dayLabel(dayKey);
+  _toast(moved ? `✓ Guardado · movido al ${lbl.full.toLowerCase()} ${lbl.date} ${lbl.month}` : "✓ Guardado", "ok");
+  rerender();
+};
+
+// ─── Productos de una compra: handlers ────────────────────────────────────────
+
+window.weeklyHouseToggleItems = function(id) {
+  if (_expandedItems.has(id)) _expandedItems.delete(id);
+  else _expandedItems.add(id);
+  _editingItem = null;
+  rerender();
+};
+
+window.weeklyHouseEditItem = function(id, idx) {
+  _editingItem = `${id}:${idx}`;
+  _editingId = null; _confirmDeleteId = null;
+  _expandedItems.add(id);
+  rerender();
+};
+
+window.weeklyHouseItemCancel = function() { _editingItem = null; rerender(); };
+
+/** Recalcula la compra y pasa el total al gasto en Finanzas (menos lo registrado aparte). */
+function _syncPurchase(entry, hist) {
+  const total = Math.round(hist.items.reduce((s, it) => s + itemTotal(it), 0) * 100) / 100;
+  const byCategory = {};
+  for (const it of hist.items) { const c = it.category || "Other"; byCategory[c] = Math.round(((byCategory[c] || 0) + itemTotal(it)) * 100) / 100; }
+  hist.totals = { ...(hist.totals || {}), total, itemsCount: hist.items.length, byCategory };
+  const apart = (state.financeLedger || [])
+    .filter(mv => !mv.archived && mv.source === "shopping" && String(mv.sourceListId || "").startsWith(`${entry.sourceListId}__`))
+    .reduce((s, mv) => s + (Number(mv.amount) || 0), 0);
+  window.FINANCE.updateMovement(entry.id, { amount: Math.max(0, Math.round((total - apart) * 100) / 100) });
+  _finCommit();
+}
+
+window.weeklyHouseSaveItem = function(id, idx) {
+  if (!_finReady()) return;
+  const entry = _findMovement(id);
+  const hist = purchaseFor(entry);
+  const it = hist?.items?.[idx];
+  if (!it) { _toast("No encontré ese producto", "err"); return; }
+
+  const name = document.getElementById("wh-it-name")?.value.trim();
+  const price = Math.max(0, parseFloat(document.getElementById("wh-it-price")?.value || "0") || 0);
+  if (name) it.name = name;
+  if (Number(it.weight_g) > 0) {
+    const g = Math.max(0, parseFloat(document.getElementById("wh-it-g")?.value || "0") || 0);
+    if (g > 0) it.weight_g = Math.round(g);
+    it.price = price; it.qty = 1;
+    if (it.weight_g > 0 && price > 0) it.pricePerKg = Math.round((price / (it.weight_g / 1000)) * 100) / 100;
+  } else {
+    it.qty = Math.max(0.01, parseFloat(document.getElementById("wh-it-qty")?.value || "1") || 1);
+    it.price = price;
+  }
+  _syncPurchase(entry, hist);
+  _editingItem = null;
+  _toast("✓ Producto actualizado", "ok");
+  rerender();
+};
+
+window.weeklyHouseRemoveItem = function(id, idx) {
+  if (!_finReady()) return;
+  const entry = _findMovement(id);
+  const hist = purchaseFor(entry);
+  if (!hist?.items?.[idx]) return;
+  if (hist.items.length <= 1) { _toast("Es el único producto: mejor borra el gasto completo", "err"); return; }
+  hist.items.splice(idx, 1);
+  _syncPurchase(entry, hist);
+  _editingItem = null;
+  _toast("Producto quitado", "ok");
   rerender();
 };
 
@@ -809,9 +1023,10 @@ window.weeklyHouseDeleteConfirm = function(id) {
 };
 
 window.weeklyHouseDeleteDo = function(id) {
-  if (!Array.isArray(state?.financeLedger)) return;
-  state.financeLedger = state.financeLedger.filter(e => e.id !== id);
-  try { localStorage.setItem("memorycarl_v2_finance_ledger", JSON.stringify(state.financeLedger)); } catch {}
+  if (!_finReady()) return;
+  window.FINANCE.deleteMovement(id);
+  _finCommit();
+  _expandedItems.delete(id);
   _confirmDeleteId = null;
   rerender();
 };
@@ -823,7 +1038,10 @@ window.weeklyHouseQuickAdd = function(dayKey) {
   if (!desc) { descEl?.focus(); return; }
 
   const amt = parseFloat(amtEl?.value || "0") || 0;
-  _saveEntry({ desc, amt, dayKey, time: "", person: "me", tipo: "otro" });
+  // Con hora local siempre (un día "suelto" otras pantallas lo leen en UTC → día anterior)
+  const now = new Date();
+  const time = dayKey === localDateKey(now) ? `${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}` : "12:00";
+  if (!_saveEntry({ desc, amt, dayKey, time, person: "me", tipo: "otro" })) return;
   if (descEl) descEl.value = "";
   if (amtEl)  amtEl.value = "";
   if (!_expandedDays.has(dayKey)) _expandedDays.add(dayKey);
@@ -836,9 +1054,9 @@ window.weeklyHouseRegister = function() {
 
   const amt  = _registerSinPrecio ? 0 : (parseFloat(document.getElementById("wh-reg-amt")?.value || "0") || 0);
   const time = document.getElementById("wh-reg-time")?.value || "";
-  const date = document.getElementById("wh-reg-date")?.value || new Date().toISOString().split("T")[0];
+  const date = document.getElementById("wh-reg-date")?.value || localDateKey(new Date());
 
-  _saveEntry({ desc, amt, dayKey: date, time, person: _registerPerson, tipo: _registerTipo, lugar: _registerLugar, sinPrecio: _registerSinPrecio });
+  if (!_saveEntry({ desc, amt, dayKey: date, time: time || "12:00", person: _registerPerson, tipo: _registerTipo, lugar: _registerLugar, sinPrecio: _registerSinPrecio })) return;
 
   document.getElementById("wh-reg-desc").value = "";
   if (!_registerSinPrecio) { const a = document.getElementById("wh-reg-amt"); if (a) a.value = ""; }
@@ -872,7 +1090,7 @@ function _tipoToCategory(tipo, lugar = "calle") {
 }
 
 function _saveEntry({ desc, amt, dayKey, time, person, tipo, lugar, sinPrecio }) {
-  if (!Array.isArray(state?.financeLedger)) state.financeLedger = [];
+  if (!_finReady()) return false;
   const { category, note } = _tipoToCategory(tipo || "otro", lugar || "calle");
   const dateStr = time ? `${dayKey}T${time}:00` : dayKey;
   const entry = {
@@ -882,12 +1100,14 @@ function _saveEntry({ desc, amt, dayKey, time, person, tipo, lugar, sinPrecio })
     date: dateStr,
     amount: sinPrecio ? 0 : amt,
     note: note(desc),
-    accountId: state.financePrimaryAccountId || "",
+    accountId: state.financePrimaryAccountId || state.financeLastAccountId || (state.financeAccounts || [])[0]?.id || "",
     source: "weekly_house",
     paidBy: person,
     archived: false,
   };
-  if (sinPrecio) entry.pending_price = true;
-  state.financeLedger.push(entry);
-  try { localStorage.setItem("memorycarl_v2_finance_ledger", JSON.stringify(state.financeLedger)); } catch {}
+  const mv = window.FINANCE.addMovement(entry);
+  // addMovement solo copia campos conocidos: la marca "sin precio" va aparte
+  if (sinPrecio && mv?.id) window.FINANCE.updateMovement(mv.id, { pending_price: true });
+  _finCommit();
+  return true;
 }

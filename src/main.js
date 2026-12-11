@@ -378,7 +378,7 @@ import { getTransitSwissSignals, swissTransitsAvailable, getSwissDailyCached, sw
 import "./finance/neuron_financiera.js";
 import { checkMovementAnomaly } from "./finance/finance_habits.js";
 import { renderQuincenaPlanSection, quincenaPlanCardFor, renderRoadmapTab } from "./finance/finance_quincena_ui.js";
-import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js?v=2103";
+import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js?v=2104";
 import { computeQuincenaPlan } from "./finance/finance_quincena_plan.js";
 import { commitmentCardSpark, ensureCommitmentSparkStyles } from "./finance/finance_commitment_profile_ui.js";
 import "./sleep_radial_chart.js";
@@ -736,6 +736,12 @@ function loadSwissLast(){
 
 function saveSwissLast(obj){
   try{ localStorage.setItem(LS.astroSwissLast, JSON.stringify(obj)); }catch(e){}
+}
+
+/** "YYYY-MM-DDTHH:MM:00" en hora local (sin Z). */
+function localDateTimeStr_(d){
+  const p = (n)=>String(n).padStart(2,"0");
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:00`;
 }
 
 function todayKey(){
@@ -3059,7 +3065,7 @@ function exposeWeekCtx(){
   window.persist = persist;
   window.view = view;
   window.moodScoreOf = getMoodScoreById; // 🧪 Test TDHA: ánimo 1–10 de cada cara
-  window.__MC_WEEK_CTX__ = { state, persist, view, toast };
+  window.__MC_WEEK_CTX__ = { state, persist, view, toast, recomputeBalances: financeRecomputeBalances };
 }
 
 // ---- Backup (Export/Import) ----
@@ -4924,7 +4930,7 @@ function openLiquidityTrainingModal() {
             id: `fin_${Date.now().toString(36)}`,
             type: "expense",
             category: "Gasto",
-            date: new Date().toISOString().slice(0, 16),
+            date: localDateTimeStr_(new Date()), // hora local (toISOString es UTC: de noche caía mañana)
             reason: "normal",
             note: prod.name,
             accountId: primaryAcc.id,
@@ -4955,7 +4961,7 @@ function openLiquidityTrainingModal() {
             id: `fin_${Date.now().toString(36)}`,
             type: "expense",
             category: "Gasto",
-            date: new Date().toISOString().slice(0, 16),
+            date: localDateTimeStr_(new Date()), // hora local (toISOString es UTC: de noche caía mañana)
             reason: "normal",
             note: prod.name,
             accountId: primaryAcc.id,
