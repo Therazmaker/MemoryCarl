@@ -144,7 +144,14 @@ function personDimension(entry) {
  * Spending type: what kind of expense.
  * "desayuno" | "almuerzo" | "cena" | "mercado" | "transporte" | "mascota" | "otro"
  */
+const WEEK_TYPES = new Set(["desayuno", "almuerzo", "cena", "mercado", "transporte", "trabajo", "mascota", "casa_otros", "otro"]);
+
 function typeDimension(entry, productGroup) {
+  // El tipo que el usuario eligió a mano en Semana gana siempre. Sin esto, una compra
+  // con "comida de perro" en la nota volvía a salir como Mascota al redibujar.
+  const chosen = String(entry.weekType || "");
+  if (WEEK_TYPES.has(chosen)) return chosen;
+
   const cat = String(entry.category || "").toLowerCase();
   const note = String(entry.note || "").toLowerCase();
 

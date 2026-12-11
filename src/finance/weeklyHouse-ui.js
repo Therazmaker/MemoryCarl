@@ -11,7 +11,7 @@ import {
   currentWeekKey, prevWeekKey, nextWeekKey,
   weekRangeLabel, mondayOfWeek, sundayOfWeek, isoWeekKey, fmtPen,
   localDateKey, parseLocalDate,
-} from "./weeklyHouseEngine.js?v=2104";
+} from "./weeklyHouseEngine.js?v=2105";
 
 // ─── Module state ─────────────────────────────────────────────────────────────
 let _weekKey = currentWeekKey();
@@ -924,6 +924,7 @@ window.weeklyHouseSaveEdit = function(id) {
     category,
     date: dateStr,
     source: raw.source || "weekly_house",
+    ...(_editTipoTouched ? { weekType: _editTipo } : {}),
     pending_price: amt > 0 ? undefined : (raw.pending_price || undefined),
   });
 
@@ -1105,9 +1106,10 @@ function _saveEntry({ desc, amt, dayKey, time, person, tipo, lugar, sinPrecio })
     paidBy: person,
     archived: false,
   };
+  const wt = tipo || "otro";
   const mv = window.FINANCE.addMovement(entry);
-  // addMovement solo copia campos conocidos: la marca "sin precio" va aparte
-  if (sinPrecio && mv?.id) window.FINANCE.updateMovement(mv.id, { pending_price: true });
+  // addMovement solo copia campos conocidos: el tipo elegido y "sin precio" van aparte
+  if (mv?.id) window.FINANCE.updateMovement(mv.id, { weekType: wt, ...(sinPrecio ? { pending_price: true } : {}) });
   _finCommit();
   return true;
 }

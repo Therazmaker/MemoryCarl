@@ -121,3 +121,22 @@ test("la semana ISO no salta a la siguiente por la tarde", () => {
   assert.equal(isoWeekKey("2026-01-01"), "2026-W01");
   assert.equal(isoWeekKey("2027-01-01T20:00:00"), "2026-W53");
 });
+
+test("cambiar el tipo a Mercado se mantiene aunque la compra tenga comida de perro", () => {
+  movements.push({ id: "dog", type: "expense", amount: 80, date: new Date(2026, 11, 10, 20, 0).toISOString(), category: "Mascotas", note: "Comida de perro, arroz, leche", source: "shopping", sourceListId: "basket_dog" });
+  const wk = isoWeekKey(new Date(2026, 11, 10));
+  const typeOf = () => buildDayEntries(wk, state)["2026-12-10"].find((e) => e.id === "dog")._type;
+  assert.equal(typeOf(), "mascota");
+  window.weeklyHouseEditStart("dog");
+  window.weeklyHouseSetEditTipo("mercado");
+  Object.assign(inputs, { "wh-ei-desc": "Comida de perro, arroz, leche", "wh-ei-amt": "80", "wh-ei-time": "20:00", "wh-ei-date": "2026-12-10" });
+  window.weeklyHouseSaveEdit("dog");
+  const mv = movements.find((m) => m.id === "dog");
+  assert.equal(mv.weekType, "mercado");
+  assert.equal(mv.category, "Mercado");
+  assert.equal(typeOf(), "mercado");
+  // Reabrir el editor muestra Mercado
+  window.weeklyHouseEditStart("dog");
+  assert.match(renderWeeklyHouseTab(), /class="wh-tipo-btn active" data-edit-tipo="mercado"/);
+  window.weeklyHouseEditCancel();
+});
