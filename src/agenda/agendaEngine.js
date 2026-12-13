@@ -556,9 +556,10 @@ export const energyNeeded = (lvl) => [0, 8, 20, 35, 50, 62][clamp(lvl || 2, 1, 5
  * Bloques fijos del día: rutinas con hora y tareas con hora fija o ya aceptadas.
  * routines: [{ title, times: ["07:00"], active, steps }]
  */
-export function fixedBlocks(key, { routines = [], tasks = [], settings = DEFAULT_SETTINGS, factor = 1, skipId = null } = {}) {
+export function fixedBlocks(key, { routines = [], tasks = [], settings = DEFAULT_SETTINGS, factor = 1, skipId = null, extra = [] } = {}) {
   const s = { ...DEFAULT_SETTINGS, ...settings };
-  const out = [];
+  // extra: bloques que ya están ocupados ese día (los seguimientos a su hora habitual)
+  const out = (extra || []).filter((b) => b && Number.isFinite(b.start) && b.end > b.start).map((b) => ({ ...b }));
   for (const r of routines || []) {
     if (!r || r.active === false) continue;
     for (const t of r.times || []) {
@@ -620,6 +621,8 @@ export function bestSlot(task, key, { segments, curve, blocks, settings = DEFAUL
  */
 export function planTasks(tasks = [], ctx = {}) {
   const { now = Date.now(), settings = DEFAULT_SETTINGS, routines = [], factor = 1, segmentsFor, curveFor, hourPenalty = {} } = ctx;
+  // Lo que ya ocupa cada día (p. ej. los seguimientos a la hora que sueles hacerlos)
+  const busyFor = typeof ctx.busyFor === "function" ? ctx.busyFor : () => [];
   const s = { ...DEFAULT_SETTINGS, ...settings };
   const list = tasks.map((t) => ({ ...t }));
   const moved = [];
@@ -650,7 +653,7 @@ export function planTasks(tasks = [], ctx = {}) {
       const segs = segmentsFor(key);
       const seg = segs.find((x) => x.start <= start && x.end >= end);
       const blocks = [
-        ...fixedBlocks(key, { routines, tasks: list, settings: s, factor, skipId: t.id }),
+        ...fixedBlocks(key, { routines, tasks: list, settings: s, factor, skipId: t.id, extra: busyFor(key) }),
         ...list.filter((x) => soft.has(x.id) && dayKey(x.plannedAt) === key).map((x) => ({ start: minOfDay(x.plannedAt), end: minOfDay(x.plannedAt) + realMinutes(x, factor) })),
       ];
       if (seg && placeAllows(seg.place, t.needs) && !overlaps(start, end, blocks) && (!t.due || key <= t.due)) soft.add(t.id);
@@ -671,7 +674,7 @@ export function planTasks(tasks = [], ctx = {}) {
       const segments = segmentsFor(key);
       const curve = curveFor(key, list, segments);
       const blocks = [
-        ...fixedBlocks(key, { routines, tasks: list, settings: s, factor, skipId: t.id }),
+        ...fixedBlocks(key, { routines, tasks: list, settings: s, factor, skipId: t.id, extra: busyFor(key) }),
         // las que este plan ya ubicó
         ...list.filter((x) => x !== t && isOpen(x) && x.plannedAt && !x.accepted && !x.fixedAt && dayKey(x.plannedAt) === key)
           .map((x) => ({ start: minOfDay(x.plannedAt), end: minOfDay(x.plannedAt) + realMinutes(x, factor) })),
@@ -844,7 +847,7 @@ export function localParse(text = "", now = Date.now()) {
 
 // ------------------------------------------------------------------ IA
 
-export function buildAgendaPrompt({ text, now = Date.now(), place = null, settings = DEFAULT_SETTINGS, tasks = [], facts = [], auto = [], factor = 1, energyNow = null, chat = [], segments = [] } = {}) {
+export function buildAgendaPrompt({ text, now = Date.now(), place = null, settings = DEFAULT_SETTINGS, tasks = [], facts = [], auto = [], factor = 1, energyNow = null, chat = [], segments = [], trackerLines = [] } = {}) {
   const s = { ...DEFAULT_SETTINGS, ...settings };
   const d = new Date(now);
   const fecha = d.toLocaleDateString("es-PE", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
@@ -886,7 +889,7 @@ ${known || "- (todavía nada)"}
 
 Tareas abiertas:
 ${open || "- (ninguna)"}
-${skipped ? `\nLo que decidió no hacer hace poco (y por qué):\n${skipped}\n` : ""}
+${trackerLines.length ? `\nCosas que sigue varios días (se marcan aparte, no las crees como tareas; usa su hora habitual al proponer horarios):\n${trackerLines.join("\n")}\n` : ""}${skipped ? `\nLo que decidió no hacer hace poco (y por qué):\n${skipped}\n` : ""}
 
 Conversación reciente:
 ${recent || "(nada)"}

@@ -17,6 +17,10 @@ import {
   parseHM, fmtMin, uid, clamp, isWorkDay, SKIP_REASONS, skipReasonLabel, skipTask, unskipTask, skipStats,
 } from "./agendaEngine.js";
 import { loadAgenda, saveAgenda, addPlace, currentPlace } from "./agendaStore.js";
+import {
+  makeTracker, isTrackerOn, logsOn, liveLogs, logTracker, unlogTracker, trackerSlots, trackerBusy, trackerHistory,
+  trackerProgress, usualLabel, trackerEndDay, trackerPromptLines,
+} from "./trackerEngine.js";
 import { callClaude } from "../shopping/shoppingAi.js";
 import { geminiJson } from "../shopping/basketBrain.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
@@ -40,6 +44,8 @@ const ui = {
   forceAsk: false,
   chatAll: false,     // false = solo lo de hoy
   skipping: null,     // id de la tarea en "No lo haré" (formulario abierto)
+  openTrk: null,      // id del seguimiento abierto (hoja de detalle)
+  addingTrk: false,   // formulario "＋ Seguir algo" abierto
 };
 
 /** Mensajes visibles (los vaciados quedan como marca para que la nube no los devuelva). */
@@ -91,7 +97,20 @@ function buildCtx(d, state, now = Date.now()) {
     sleepHours: key === today ? (sleepToday ?? sleepAvg) : sleepAvg,
     tdhaState: key === today ? tdha : null,
   });
-  return { state, now, today, settings, rhythm, factor, bias, placeAdj, sleepToday, tdha, routines, hourPenalty, segmentsFor, curveFor };
+  // 📌 Seguimientos: a su hora habitual (o un hueco libre); el planificador no pone tareas encima
+  const trkCache = {};
+  const trackers = (d.trackers || []).filter((t) => t && !t.deleted);
+  const trackerSlotsFor = (key) => (trkCache[key] ||= trackers.some((t) => isTrackerOn(t, key)) ? trackerSlots(trackers, key, {
+    now, settings, factor, hourPenalty,
+    segments: segmentsFor(key),
+    curve: curveFor(key),
+    blocks: [
+      ...fixedBlocks(key, { routines, tasks: d.tasks, settings, factor }),
+      ...d.tasks.filter((t) => isOpen(t) && t.plannedAt && dayKey(t.plannedAt) === key).map((t) => ({ start: minOfDay(t.plannedAt), end: minOfDay(t.plannedAt) + realMinutes(t, factor) })),
+    ],
+  }) : []);
+  const busyFor = (key) => trackerBusy(trackerSlotsFor(key));
+  return { state, now, today, settings, rhythm, factor, bias, placeAdj, sleepToday, tdha, routines, hourPenalty, segmentsFor, curveFor, trackerSlotsFor, busyFor };
 }
 
 const lastCheck = (d) => d.checks.reduce((m, c) => (c && (!m || c.ts > m.ts) ? c : m), null);
@@ -109,7 +128,7 @@ function addCheck(d, C, level, ts = Date.now(), source = "app") {
 
 /** Vuelve a ubicar lo que no tiene hora (o se quedó atrás). Guarda si cambió algo. */
 function replan(d, C, { save = true } = {}) {
-  const r = planTasks(d.tasks, { now: C.now, settings: C.settings, routines: C.routines, factor: C.factor, segmentsFor: C.segmentsFor, curveFor: C.curveFor, hourPenalty: C.hourPenalty });
+  const r = planTasks(d.tasks, { now: C.now, settings: C.settings, routines: C.routines, factor: C.factor, segmentsFor: C.segmentsFor, curveFor: C.curveFor, hourPenalty: C.hourPenalty, busyFor: C.busyFor });
   for (const m of r.moved) d.feedback.push({ id: uid("fb"), ts: C.now, kind: "missed", taskId: m.id, from: m.from, updatedAt: C.now });
   const before = JSON.stringify(d.tasks.map((t) => [t.id, t.plannedAt]));
   d.tasks = r.tasks;
@@ -301,6 +320,16 @@ function timeline(d, C, key) {
   for (const b of fixedBlocks(key, { routines: C.routines, tasks: [], settings: s })) {
     blocks.push({ start: b.start, end: b.end, html: (top, h) => `<div class="agBlk fix" style="top:${top}px;height:${h}px">🔁 <div>${esc(b.title)}<small>${hm(b.start)} · rutina</small></div></div>` });
   }
+  if (ui.scope !== "work") {
+    for (const sl of C.trackerSlotsFor(key)) {
+      if (sl.start == null) continue;
+      const tr = sl.tracker;
+      const done = sl.kind === "done";
+      const note = done ? "hecho" : sl.kind === "usual" ? "a tu hora de siempre" : "propuesta";
+      blocks.push({ start: sl.start, end: sl.end, html: (top, h) => `<button class="agBlk trk${done ? " done" : ""}${sl.kind === "proposed" ? " soft" : ""}" data-ag="trk-open" data-id="${esc(tr.id)}" style="top:${top}px;height:${h}px">
+        <span class="agBlkE">${done ? "✓" : esc(tr.emoji)}</span><div>${esc(tr.text)}<small>${hm(sl.start)} · 📌 ${esc(trackerProgress(tr, key).toLowerCase())} · ${note}</small></div></button>` });
+    }
+  }
   const tasks = d.tasks.filter((t) => isOpen(t) && t.plannedAt && dayKey(t.plannedAt) === key && (ui.scope === "all" || t.scope === ui.scope));
   const done = d.tasks.filter((t) => t && !t.deleted && t.status === "done" && t.doneAt && dayKey(t.doneAt) === key && (ui.scope === "all" || t.scope === ui.scope));
   for (const t of tasks) {
@@ -346,6 +375,84 @@ function timeline(d, C, key) {
     i = j;
   }
   return `<div class="agTl" style="height:${Math.max(H, bottom) + 12}px">${wave}${calcLine}${hours.join("")}${ctxBars}${laid.join("")}${nowLine}${dots}</div>`;
+}
+
+// ---------------------------------------------------------------- 📌 seguimiento (cosas de varios días)
+
+function trackerForm() {
+  return `<form class="agTrkForm" data-ag-form="newtrk">
+    <div class="agRowF" style="margin-top:0">
+      <label style="flex:0 0 56px;min-width:56px">Emoji <input class="agIn" name="emoji" maxlength="4" placeholder="📌"/></label>
+      <label style="flex:3">¿Qué quieres seguir? <input class="agIn" name="text" maxlength="120" required placeholder="Tomar el antibiótico, regar la planta…"/></label>
+    </div>
+    <div class="agRowF">
+      <label>Días <input class="agIn" name="days" type="number" min="0" max="365" placeholder="sin fin"/></label>
+      <label>Desde <input class="agIn" name="start" type="date" value="${esc(ui.day || dayKey())}"/></label>
+      <label>Min <input class="agIn agInS" name="minutes" type="number" min="2" max="240" value="10"/></label>
+    </div>
+    <div class="agRowF">
+      <label>Dónde <select class="agIn" name="needs">${Object.values(NEEDS).map((n) => `<option value="${n.id}">${n.emoji} ${esc(n.label)}</option>`).join("")}</select></label>
+    </div>
+    <div class="agMuted" style="margin-top:6px">Márcalo cada vez que lo hagas: con las horas que marques aprendo cuándo sueles hacerlo y lo pongo en tu día a esa hora.</div>
+    <div class="agBtns"><button type="button" class="agB" data-ag="trk-cancel">Cancelar</button><button class="agB p" type="submit">＋ Empezar a seguir</button></div>
+  </form>`;
+}
+
+function trackerCard(d, C, key) {
+  const slots = C.trackerSlotsFor(key);
+  if (!slots.length && !ui.addingTrk) {
+    return `<div class="agTrk agTrk--empty"><button class="agLinkB" data-ag="trk-add">📌 ＋ Seguir algo varios días</button></div>`;
+  }
+  const isToday = key === C.today;
+  const rows = slots.map((sl) => {
+    const t = sl.tracker;
+    const hist = trackerHistory(t, key, 7).map((h) => `<i class="${h.done ? "f" : h.on ? "" : "off"}" title="${esc(h.key)}"></i>`).join("");
+    const done = sl.kind === "done";
+    const when = done ? `✓ hecho a las ${hm(minOfDay(sl.doneAt))}` : sl.kind === "usual" ? `🕗 ${hm(sl.start)} · ${esc(usualLabel(sl.usual))}` : sl.kind === "proposed" ? `🕑 te propongo ${hm(sl.start)} · ${esc(usualLabel(sl.usual))}` : key < C.today ? "no lo marcaste" : `${esc(usualLabel(sl.usual))}`;
+    const btn = isToday && !done ? `<button class="agTrkOk" data-ag="trk-log" data-id="${esc(t.id)}" aria-label="Marcar ${esc(t.text)} como hecho">✓</button>`
+      : done ? `<span class="agTrkOk on" aria-hidden="true">✓</span>` : "";
+    return `<div class="agTrkRow${done ? " done" : ""}">
+      <button class="agTrkMain" data-ag="trk-open" data-id="${esc(t.id)}">
+        <span class="agTrkT">${esc(t.emoji)} ${esc(t.text)} <small>${esc(trackerProgress(t, key))}</small></span>
+        <span class="agTrkW">${when}</span>
+        <span class="agTrkH">${hist}</span>
+      </button>${btn}</div>`;
+  }).join("");
+  return `<div class="agTrk"><div class="agTrkTop"><span class="agK">📌 Seguimiento</span>${ui.addingTrk ? "" : `<button class="agLinkB" data-ag="trk-add">＋ Seguir algo</button>`}</div>
+    ${rows}
+    ${ui.addingTrk ? trackerForm() : ""}</div>`;
+}
+
+function trackerSheet(d, C) {
+  const t = (d.trackers || []).find((x) => x.id === ui.openTrk && !x.deleted);
+  if (!t) return "";
+  const key = ui.day || C.today;
+  const logs = liveLogs(t).sort((a, b) => b.ts - a.ts);
+  const end = trackerEndDay(t);
+  const sl = C.trackerSlotsFor(key).find((x) => x.tracker.id === t.id);
+  const p = (n) => String(n).padStart(2, "0");
+  const nowD = new Date(C.now);
+  const local = `${key}T${key === C.today ? `${p(nowD.getHours())}:${p(nowD.getMinutes())}` : sl?.usual ? hm(sl.usual.min) : "12:00"}`;
+  const byDay = {};
+  for (const l of logs) (byDay[dayKey(l.ts)] ||= []).push(l);
+  return `<div class="agSheetBg" data-ag="close-sheet"></div>
+  <div class="agSheet" role="dialog" aria-label="${esc(t.text)}">
+    <div class="agSheetH"><span>${esc(t.emoji)} ${esc(t.text)}</span></div>
+    <div class="agTags"><span class="agTag">📌 ${esc(isTrackerOn(t, key) ? trackerProgress(t, key) : t.status === "done" ? "Terminado" : "Fuera de fechas")}</span><span class="agTag">📅 desde ${esc(t.startDay)}${end ? ` hasta ${esc(end)}` : " · sin fin"}</span><span class="agTag">⏱ ${fmtMin(t.minutes)}</span>${t.needs !== "any" ? `<span class="agTag">${NEEDS[t.needs]?.emoji || ""} ${esc(NEEDS[t.needs]?.label || "")}</span>` : ""}</div>
+    <div class="agSlot">${sl ? (sl.kind === "done" ? `✓ Hecho a las <b>${hm(minOfDay(sl.doneAt))}</b>` : sl.start != null ? `${sl.kind === "usual" ? "🕗 En tu día a las" : "🕑 Te propongo"} <b>${hm(sl.start)}</b>` : "🧺 Sin hora para este día") : "—"} · ${esc(usualLabel(sl?.usual))}</div>
+    <form class="agRowF" data-ag-form="trklog" data-id="${esc(t.id)}" style="align-items:flex-end">
+      <label>¿Cuándo lo hiciste? <input class="agIn" type="datetime-local" name="at" value="${esc(local)}"/></label>
+      <button class="agB p" type="submit" style="flex:0">✓ Marcar</button>
+    </form>
+    <div class="agK" style="margin-top:12px">Historial (${logs.length})</div>
+    <div class="agTrkLog">${logs.length ? Object.entries(byDay).slice(0, 14).map(([k, ls]) => `<div class="agTrkLogR"><span>${esc(dateAt(k, 720).toLocaleDateString("es-PE", { weekday: "short", day: "numeric", month: "short" }))}</span>
+      <span>${ls.map((l) => `<button class="agChip" data-ag="trk-unlog" data-id="${esc(t.id)}" data-l="${esc(l.id)}" title="Quitar esta marca">${hm(minOfDay(l.ts))} ×</button>`).join(" ")}</span></div>`).join("") : `<div class="agMuted">Todavía no lo marcas. Cada ✓ me enseña tu hora.</div>`}</div>
+    <div class="agBtns">
+      ${t.status === "active" ? `<button class="agB" data-ag="trk-end" data-id="${esc(t.id)}">🏁 Terminar</button>` : `<button class="agB" data-ag="trk-reopen" data-id="${esc(t.id)}">↺ Seguir de nuevo</button>`}
+      <button class="agB danger" data-ag="trk-del" data-id="${esc(t.id)}">🗑 Borrar</button>
+      <button class="agB" data-ag="close-sheet">Cerrar</button>
+    </div>
+  </div>`;
 }
 
 function unplacedList(d, C) {
@@ -425,8 +532,9 @@ function viewDay(d, C, place, ctx) {
     ${key === C.today ? energyAsk(d, C) : ""}
     ${proposalCard(d)}
     ${key === C.today ? paymentsCard(d, ctx, C) : ""}
+    ${trackerCard(d, C, key)}
     <div class="agScope">${[["all", "Todo"], ["work", "💼 Trabajo"], ["personal", "🙋 Personal"]].map(([v, l]) => `<button class="${ui.scope === v ? "on" : ""}" data-ag="scope" data-v="${v}">${l}</button>`).join("")}</div>
-    <div class="agLegend"><span><i style="background:#38bdf8"></i>trabajo</span><span><i style="background:#7c5cff"></i>personal</span><span><i style="background:#36d399"></i>pagos</span><span><i class="dash"></i>propuesta</span><span>● tu marca</span></div>
+    <div class="agLegend"><span><i style="background:#38bdf8"></i>trabajo</span><span><i style="background:#7c5cff"></i>personal</span><span><i style="background:#36d399"></i>pagos</span><span><i style="background:#f59e0b"></i>seguimiento</span><span><i class="dash"></i>propuesta</span><span>● tu marca</span></div>
     ${timeline(d, C, key)}
     ${unplacedList(d, C)}`;
 }
@@ -600,6 +708,7 @@ export function renderAgenda(state, ctx = {}) {
     ${body}
     ${ui.view !== "me" ? dock(place) : ""}
     ${ui.open ? taskSheet(d, C) : ""}
+    ${ui.openTrk ? trackerSheet(d, C) : ""}
   </div>`;
 }
 
@@ -721,6 +830,7 @@ export function wireAgenda(root, ctx) {
         text, now, place: currentPlace(d, now), settings: C.settings, tasks: d.tasks,
         facts: d.facts, auto: autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now }),
         factor: C.factor, energyNow: energyNow(C), chat: liveChat(d).slice(0, -1), segments: C.segmentsFor(C.today),
+        trackerLines: trackerPromptLines((d.trackers || []).filter((t) => t && !t.deleted), now),
       });
       prompt.text = text;
       const r = await askAgenda(prompt);
@@ -751,6 +861,25 @@ export function wireAgenda(root, ctx) {
     if (kind === "fact") {
       const text = form.querySelector("[name=t]").value.trim();
       withData((d, now) => { const f = d.facts.find((x) => x.id === form.dataset.id); if (f && text) { f.text = text; f.updatedAt = now; } ui.editFact = null; }, { plan: false });
+      return;
+    }
+    if (kind === "newtrk") {
+      const fd = new FormData(form);
+      const text = String(fd.get("text") || "").trim();
+      if (!text) return;
+      withData((d, now) => {
+        d.trackers = d.trackers || [];
+        d.trackers.push(makeTracker({ text, emoji: fd.get("emoji"), days: fd.get("days"), startDay: fd.get("start") || dayKey(now), minutes: fd.get("minutes"), needs: fd.get("needs") }, now));
+        ui.addingTrk = false;
+      });
+      ctx.toast?.("📌 Lo sigo. Márcalo cada vez que lo hagas");
+      return;
+    }
+    if (kind === "trklog") {
+      const v = Date.parse(form.querySelector("[name=at]")?.value || "");
+      if (!Number.isFinite(v)) return;
+      withData((d, now) => { const t = (d.trackers || []).find((x) => x.id === form.dataset.id); if (t) logTracker(t, v, now); });
+      ctx.toast?.("✓ Anotado");
       return;
     }
     if (kind === "newfact") {
@@ -886,8 +1015,29 @@ export function wireAgenda(root, ctx) {
           t.plannedAt = null; t.fixedAt = null; t.accepted = false; t.updatedAt = now;
         });
         break;
-      case "open": ui.open = id; ui.skipping = null; rerender(); break;
-      case "close-sheet": ui.open = null; ui.skipping = null; rerender(); break;
+      case "open": ui.open = id; ui.skipping = null; ui.openTrk = null; rerender(); break;
+      case "close-sheet": ui.open = null; ui.skipping = null; ui.openTrk = null; rerender(); break;
+      case "trk-add": ui.addingTrk = true; rerender(); setTimeout(() => document.querySelector(".agTrkForm [name=text]")?.focus(), 30); break;
+      case "trk-cancel": ui.addingTrk = false; rerender(); break;
+      case "trk-open": ui.openTrk = id; ui.open = null; rerender(); break;
+      case "trk-log":
+        withData((d, now) => { const t = (d.trackers || []).find((x) => x.id === id); if (t) logTracker(t, now, now); });
+        ctx.toast?.("✓ Hecho por hoy");
+        break;
+      case "trk-unlog":
+        withData((d, now) => { const t = (d.trackers || []).find((x) => x.id === id); if (t) unlogTracker(t, b.dataset.l, now); });
+        break;
+      case "trk-end":
+        withData((d, now) => { const t = (d.trackers || []).find((x) => x.id === id); if (t) { t.status = "done"; t.endedAt = now; t.updatedAt = now; } ui.openTrk = null; });
+        ctx.toast?.("🏁 Terminado");
+        break;
+      case "trk-reopen":
+        withData((d, now) => { const t = (d.trackers || []).find((x) => x.id === id); if (t) { t.status = "active"; delete t.endedAt; if (t.days > 0 && trackerEndDay(t) < dayKey(now)) t.days = 0; t.updatedAt = now; } });
+        break;
+      case "trk-del":
+        if (!confirm("¿Borrar este seguimiento y su historial?")) return;
+        withData((d, now) => { const t = (d.trackers || []).find((x) => x.id === id); if (t) { t.deleted = true; t.logs = []; t.updatedAt = now; } ui.openTrk = null; });
+        break;
       case "delete":
         if (!confirm("¿Borrar esta tarea?")) return;
         withData((d, now) => { const t = d.tasks.find((x) => x.id === id); if (t) { t.deleted = true; t.updatedAt = now; } ui.open = null; });
@@ -1140,5 +1290,25 @@ function styles() {
   .agTyp{width:100%;height:112px;display:block}
   .agIns{font-size:12.5px;line-height:1.55;margin-top:6px;display:flex;flex-direction:column;gap:2px}
   .agAsk small{font-weight:500}
+  .agBlk.trk{background:rgba(245,158,11,.2);border:1px solid rgba(245,158,11,.7)}
+  .agTrk{padding:10px 12px;border-radius:14px;background:rgba(245,158,11,.07);border:1px solid rgba(245,158,11,.3);display:flex;flex-direction:column;gap:6px}
+  .agTrk--empty{padding:4px 12px;background:transparent;border-style:dashed}
+  .agTrkTop{display:flex;justify-content:space-between;align-items:center}
+  .agTrkRow{display:flex;gap:8px;align-items:center}
+  .agTrkRow.done .agTrkT{opacity:.6}
+  .agTrkMain{flex:1;min-width:0;text-align:left;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);color:inherit;border-radius:12px;padding:8px 10px;cursor:pointer;display:flex;flex-direction:column;gap:3px;font-family:inherit}
+  .agTrkT{font-weight:800;font-size:13.5px}
+  .agTrkT small{font-weight:600;opacity:.6;font-size:11px;margin-left:4px}
+  .agTrkW{font-size:11.5px;opacity:.75}
+  .agTrkH{display:flex;gap:3px}
+  .agTrkH i{width:14px;height:5px;border-radius:3px;background:rgba(255,255,255,.18)}
+  .agTrkH i.f{background:#f59e0b}
+  .agTrkH i.off{background:transparent;border:1px dashed rgba(255,255,255,.12)}
+  .agTrkOk{flex:none;width:44px;height:44px;border-radius:14px;border:1px solid rgba(245,158,11,.6);background:rgba(245,158,11,.15);color:inherit;font-size:18px;font-weight:900;cursor:pointer;display:grid;place-items:center}
+  .agTrkOk.on{background:#f59e0b;color:#1a1204;border-color:transparent;cursor:default}
+  .agTrkForm{margin-top:4px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)}
+  .agTrkLog{display:flex;flex-direction:column;gap:4px;margin-top:6px;font-size:12.5px}
+  .agTrkLogR{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-top:1px solid rgba(255,255,255,.05)}
+  .agTrkLogR .agChip{padding:3px 8px;font-size:11px}
   </style>`;
 }
