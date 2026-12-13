@@ -19,6 +19,7 @@ import { SPLIT_MAIN, SPLIT_SKIP, initialChoices, rememberChoices, buildFinanceGr
 import { classifyProductName, proposeGroups, groupEmoji, isGroup, GROUP_IDS } from "./productGroups.js";
 import { MEAL_TYPES, mealLabel, mealEmoji, guessMealType, runway, impact, streetPatterns, streetEntries, parseSpendIntent } from "../finance/streetFood.js";
 import { looksLikeRoutine, parseRoutineText, routinesOf, daysLabel, WEEKDAYS, ALL_DAYS } from "../finance/routines.js";
+import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js";
 
 const SKIPS_KEY = "memorycarl_street_skips_v1";
 // Datos de Finanzas que pasa main.js (caja real y obligaciones del mes)
@@ -352,6 +353,37 @@ function renderDashboard(state, L, hasChat = false) {
     </details>`;
 }
 
+// ---------- 📝 Lo que falta (se anota en casa, se muestra al ir a comprar) ----------
+
+let MF_KEEP_SCROLL = false; // tocar la lista no debe saltar al final del chat
+const loadMissing = () => normalizeMissing(loadJson(MISSING_KEY, []));
+const saveMissing = (list) => saveJson(MISSING_KEY, normalizeMissing(list));
+
+function missingCard() {
+  const list = loadMissing();
+  const pending = list.filter((x) => !x.got);
+  const got = list.length - pending.length;
+  const rows = list.map((x) => `
+    <div class="bkMf ${x.got ? "bkMfGot" : ""}">
+      <button class="bkMfName" data-mf-toggle="${esc(x.id)}" title="${x.got ? "Volver a poner" : "Tachar (ya lo tengo en el carrito)"}">${x.got ? "☑" : "☐"} ${esc(x.text || x.name)}</button>
+      <button class="bkX" data-mf-remove="${esc(x.id)}" title="Quitar de la lista">✕</button>
+    </div>`).join("");
+  return `
+    <div class="bkCard bkMissing" id="bkMissing">
+      <div class="bkCardTitle">📝 Lo que falta${pending.length ? ` · ${pending.length}` : ""}</div>
+      <div class="bkFormRow">
+        <input class="bkInput" id="bkMfInput" list="bkLibList" placeholder="Se acabó algo… (leche, arroz, sapolio)" autocomplete="off"/>
+        <button class="bkBtn bkBtnPrimary" data-mf-add aria-label="Anotar">＋</button>
+      </div>
+      ${list.length ? `<div class="bkMfList">${rows}</div>` : `<div class="bkHint">Cuando algo se acabe en casa, anótalo aquí. Queda guardado y te lo muestro cuando vayas a comprar.</div>`}
+      ${list.length ? `<div class="bkActions">
+        ${pending.length ? `<button class="bkBtn bkBtnPrimary" data-mf-shop>🛒 Voy a comprar</button>` : ""}
+        ${got ? `<button class="bkBtn" data-mf-clear>🧹 Quitar tachados (${got})</button>` : ""}
+      </div>
+      <div class="bkDueMeta">En la tienda toca cada cosa para tacharla. Al guardar la compra con “🧾 Ya lo compré”, lo comprado sale solo de la lista.</div>` : ""}
+    </div>`;
+}
+
 // ---------- Mensajes ----------
 
 const GROUPS = [
@@ -611,6 +643,7 @@ export function renderBasket(state, env = {}) {
       </div>
       <div class="bkTabs"><button class="bkTab bkTabOn" data-bk-view="chat">💬 Chat</button><button class="bkTab" data-bk-view="purchases">🧾 Compras guardadas (${(state.shoppingHistory || []).length})</button></div>
       <datalist id="bkLibList">${(state.products || []).filter((p) => p && p.name).slice(0, 500).map((p) => `<option value="${esc(p.name)}">${esc(soles(p.price))}${/kg|kilo/i.test(String(p.unit || "")) ? "/kg" : ""}</option>`).join("")}</datalist>
+      ${missingCard()}
       ${paydayCard(moneyNow(L))}
       ${renderDashboard(state, L, chat.length > 0)}
       <div class="bkLog" id="bkLog">${intro}${chat.map(messageHtml).join("")}<div class="bkTyping" id="bkTyping" hidden>Carl está pensando…</div></div>
@@ -700,6 +733,7 @@ export function wireBasket(root, ctx) {
   // Al volver a dibujar, se muestra lo último del chat (la página entera se desplaza)
   const scrollDown = () => {
     const last = log?.querySelector(".bkMsg:last-of-type");
+    if (MF_KEEP_SCROLL) { MF_KEEP_SCROLL = false; return; }
     if (last && loadChat().length) last.scrollIntoView({ block: "start", behavior: "auto" });
   };
   setTimeout(scrollDown, 30);
@@ -979,6 +1013,39 @@ export function wireBasket(root, ctx) {
 
   root.querySelector("#bkSend")?.addEventListener("click", () => send(input?.value));
   input?.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(input.value); } });
+
+  // 📝 Lo que falta
+  const mfInput = root.querySelector("#bkMfInput");
+  const mfAdd = () => {
+    const t = String(mfInput?.value || "").trim();
+    if (!t) { mfInput?.focus(); return; }
+    const r = addMissing(loadMissing(), t);
+    saveMissing(r.list);
+    if (r.added.length) ctx.toast?.(`📝 Anotado: ${r.added.join(", ")}`);
+    else if (r.repeated.length) ctx.toast?.(`Ya estaba en la lista: ${r.repeated.join(", ")}`);
+    MF_KEEP_SCROLL = true;
+    rerender();
+    setTimeout(() => document.getElementById("bkMfInput")?.focus({ preventScroll: true }), 40);
+  };
+  root.querySelector("[data-mf-add]")?.addEventListener("click", mfAdd);
+  mfInput?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); mfAdd(); } });
+  root.querySelectorAll("[data-mf-toggle]").forEach((b) => b.addEventListener("click", () => { saveMissing(toggleGot(loadMissing(), b.dataset.mfToggle)); MF_KEEP_SCROLL = true; rerender(); }));
+  root.querySelectorAll("[data-mf-remove]").forEach((b) => b.addEventListener("click", () => { saveMissing(removeMissing(loadMissing(), b.dataset.mfRemove)); MF_KEEP_SCROLL = true; rerender(); }));
+  root.querySelector("[data-mf-clear]")?.addEventListener("click", () => { saveMissing(clearGot(loadMissing())); MF_KEEP_SCROLL = true; rerender(); });
+  root.querySelector("[data-mf-shop]")?.addEventListener("click", () => {
+    const text = missingText(loadMissing());
+    if (!text) return;
+    // Directo a la revisión (sin IA de por medio): precios, qué hace falta y “Ya lo compré”
+    const L = learn(state);
+    const a = analyzeList(parseListText(text), { products: L.products, rhythm: L.rhythm });
+    if (!a.items.length) { ctx.toast?.("No pude leer la lista."); return; }
+    const n = pendingMissing(loadMissing()).length;
+    push({ role: "user", text: `🛒 Voy a comprar. Lo que falta (${n}):\n${text}` });
+    const noPrice = a.items.filter((i) => i.group === "sinprecio").length;
+    push({ role: "carl", type: "analysis", text: `Esto es lo que anotaron que falta: ${a.items.length} cosa${a.items.length === 1 ? "" : "s"}, unos ${soles(a.totals.all)}${noPrice ? ` (${noPrice} sin precio todavía)` : ""}. Cuando terminen, toca “🧾 Ya lo compré” y lo comprado sale de la lista.`, data: { ...a, off: [] } });
+    const ui = loadJson(UI_KEY, {}); ui.dashClosed = true; saveJson(UI_KEY, ui);
+    rerender();
+  });
 
   root.querySelectorAll("[data-bk-quick]").forEach((b) => b.addEventListener("click", () => {
     const q = b.dataset.bkQuick;
@@ -1346,6 +1413,9 @@ export function wireBasket(root, ctx) {
     for (const it of items) { const c = it.category || "Other"; byCategory[c] = Math.round(((byCategory[c] || 0) + it.price * it.qty) * 100) / 100; }
     if (!Array.isArray(state.shoppingHistory)) state.shoppingHistory = [];
     state.shoppingHistory.unshift({ id: ctx.uid("sh"), date, store, notes: "La Canasta", sourceListId, buyer, items, totals: { total, itemsCount: items.length, byCategory } });
+    // 📝 Lo comprado sale de "Lo que falta"
+    const mf = removeBought(loadMissing(), items, state.products || []);
+    if (mf.removed.length) saveMissing(mf.list);
     const wantFinance = Boolean(box.querySelector('[data-f="finance"]')?.checked);
     if (box.querySelector('[data-f="finance"]')) saveJson(FIN_KEY, { ...(loadJson(FIN_KEY, {}) || {}), off: !wantFinance });
     if (wantFinance && typeof ctx.recordFinance === "function") {
@@ -1379,7 +1449,8 @@ export function wireBasket(root, ctx) {
     update(id, (m) => { m.data.saved = true; m.data.savedTotal = total; m.data.savedBuyer = buyer; m.data.savedStore = store; });
     const L = learn(state);
     const extra = L.minimum.total ? ` El mínimo semanal ahora es ${soles(L.minimum.total)}.` : "";
-    push({ role: "carl", type: "text", text: `Listo, guardé la compra (${soles(total)}). Con esto ya conozco mejor su ritmo.${extra}` });
+    const mfText = mf.removed.length ? ` Taché de “Lo que falta”: ${mf.removed.join(", ")}.` : "";
+    push({ role: "carl", type: "text", text: `Listo, guardé la compra (${soles(total)}). Con esto ya conozco mejor su ritmo.${extra}${mfText}` });
     ctx.persist();
     ctx.toast?.("🧺 Compra guardada");
     rerender();
@@ -1491,6 +1562,10 @@ function css() {
   .bkInput { background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.12); color:inherit; border-radius:8px; padding:7px 8px; font-size:13px; min-width:0; flex:1; }
   .bkNum { text-align:right; }
   .bkChip { display:inline-flex; gap:4px; align-items:center; padding:4px 10px; border-radius:99px; background:rgba(255,255,255,.06); }
+  .bkMfList { display:flex; flex-direction:column; gap:4px; margin:8px 0 4px; }
+  .bkMf { display:flex; align-items:center; gap:6px; }
+  .bkMfName { flex:1; text-align:left; background:none; border:0; color:inherit; font:inherit; padding:6px 2px; cursor:pointer; }
+  .bkMfGot .bkMfName { text-decoration:line-through; opacity:.5; }
   .bkQuick { display:flex; gap:6px; flex-wrap:wrap; }
   .bkChipBtn { padding:6px 10px; border-radius:99px; border:1px solid rgba(255,255,255,.12); background:rgba(255,255,255,.04); color:inherit; font-size:12px; cursor:pointer; }
   .bkComposer { display:flex; gap:8px; align-items:flex-end; position:sticky; bottom:84px; z-index:5; background:#0f0d1a; padding:8px; border-radius:14px; border:1px solid rgba(255,255,255,.1); box-shadow:0 -8px 18px rgba(0,0,0,.35); }
