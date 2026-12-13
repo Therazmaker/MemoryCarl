@@ -10,6 +10,7 @@
  *   feedback: [{ id, ts, kind: accept|move|postpone|missed|done, taskId, from }]
  *   worklog:  [{ id, ts, text, minutes }]                                 ← lo que hiciste en el trabajo
  *   chat:     [{ id, ts, role: "user" | "carl", text, taskIds? }]
+ *   trackers: [{ id, text, emoji, minutes, needs, energy, startDay, days, logs: [{ id, ts }], status, updatedAt, deleted? }]  ← 📌 seguimiento de varios días
  *   settings: { wake, sleep, workStart, workEnd, workDays, commuteMin, walkMin, flexibleWork }
  * }
  * Se sube a Supabase como módulo "agenda" y se une por id al bajar.
@@ -19,10 +20,10 @@ import { markAppStateChanged } from "../services/syncOutbox.js";
 import { DEFAULT_SETTINGS, mergeById, uid } from "./agendaEngine.js";
 
 export const AGENDA_KEY = "memorycarl_agenda_v1";
-const LISTS = ["tasks", "places", "checks", "facts", "feedback", "worklog", "chat"];
-const LIMITS = { places: 1500, checks: 800, feedback: 1500, worklog: 1500, chat: 300, facts: 300, tasks: 1500 };
+const LISTS = ["tasks", "places", "checks", "facts", "feedback", "worklog", "chat", "trackers"];
+const LIMITS = { places: 1500, checks: 800, feedback: 1500, worklog: 1500, chat: 300, facts: 300, tasks: 1500, trackers: 200 };
 
-const empty = () => ({ tasks: [], places: [], checks: [], facts: [], feedback: [], worklog: [], chat: [], settings: { ...DEFAULT_SETTINGS }, settingsAt: 0 });
+const empty = () => ({ tasks: [], places: [], checks: [], facts: [], feedback: [], worklog: [], chat: [], trackers: [], settings: { ...DEFAULT_SETTINGS }, settingsAt: 0 });
 
 export function loadAgenda() {
   try {
