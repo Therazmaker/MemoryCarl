@@ -21,6 +21,9 @@ import {
   makeTracker, isTrackerOn, logsOn, liveLogs, logTracker, unlogTracker, trackerSlots, trackerBusy, trackerHistory,
   trackerProgress, usualLabel, trackerEndDay, trackerPromptLines,
 } from "./trackerEngine.js";
+import {
+  KINDS, BLOCK_REASONS, QUICK, makeEntry, setReasons, entriesOn, contextBits, shortReason, blockStats, journalPromptLines,
+} from "./journalEngine.js";
 import { callClaude } from "../shopping/shoppingAi.js";
 import { geminiJson } from "../shopping/basketBrain.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
@@ -46,6 +49,9 @@ const ui = {
   skipping: null,     // id de la tarea en "No lo haré" (formulario abierto)
   openTrk: null,      // id del seguimiento abierto (hoja de detalle)
   addingTrk: false,   // formulario "＋ Seguir algo" abierto
+  jrDraft: "",        // 📝 lo que va escribiendo en la bitácora
+  blocking: null,     // id de la entrada «no pude» con los motivos abiertos
+  jrAll: false,       // ver todas las entradas del día
 };
 
 /** Mensajes visibles (los vaciados quedan como marca para que la nube no los devuelva). */
@@ -455,6 +461,74 @@ function trackerSheet(d, C) {
   </div>`;
 }
 
+// ---------------------------------------------------------------- 📝 bitácora
+
+function journalBlockForm(e, d) {
+  const t = e.taskId ? d.tasks.find((x) => x.id === e.taskId) : null;
+  return `<div class="agJrBlk" data-jr-card="${esc(e.id)}">
+    <div class="agK">😩 ¿Qué te frenó? <span class="agMuted">(toca 1 o más, o salta)</span></div>
+    <div class="agMuted agJrWhat">${esc(e.thing || e.text)}${t ? ` · unido a ${esc(t.emoji)} ${esc(t.text)}` : ""}</div>
+    <div class="agSkipChips">${BLOCK_REASONS.map((r) => `<button type="button" class="agChip${(e.reasons || []).includes(r.id) ? " on" : ""}" data-ag="jr-reason" data-r="${r.id}">${esc(r.label)}</button>`).join("")}</div>
+    <textarea class="agIn" rows="2" maxlength="300" data-jr-note placeholder="Con tus palabras (opcional): «el baño estaba frío y me dio flojera…»">${esc(e.note || "")}</textarea>
+    <div class="agBtns">
+      <button class="agB" data-ag="jr-skip">Saltar</button>
+      <button class="agB p" data-ag="jr-save" data-id="${esc(e.id)}">Guardar</button>
+    </div>
+  </div>`;
+}
+
+function journalRow(e) {
+  const blk = e.kind === "blocked";
+  const emoji = KINDS[e.kind]?.emoji || "";
+  const ctxLine = contextBits(e, PLACES);
+  const inner = `<span class="agJrTx">${emoji ? `${emoji} ` : ""}${esc(e.text)}${(e.reasons || []).filter((r) => !(e.kind === "distracted" && r === "distraje")).map((r) => `<span class="agJrTag">${esc(shortReason(r).toLowerCase())}</span>`).join("")}${blk && !(e.reasons || []).length ? `<span class="agJrTag q">¿qué te frenó?</span>` : ""}</span>
+    ${e.note ? `<span class="agSkipNote">“${esc(e.note)}”</span>` : ""}
+    ${ctxLine.length && blk ? `<span class="agJrCtx">${esc(ctxLine.join(" · "))}</span>` : ""}`;
+  return `<div class="agJrE${blk ? " blk" : ""}">
+    <span class="agJrT">${hm(minOfDay(e.ts))}</span>
+    ${blk ? `<button class="agJrM" data-ag="jr-open" data-id="${esc(e.id)}">${inner}</button>` : `<div class="agJrM">${inner}</div>`}
+    <button class="agJrDel" data-ag="jr-del" data-id="${esc(e.id)}" aria-label="Borrar esta entrada">×</button>
+  </div>`;
+}
+
+function journalCard(d, C, key) {
+  const isToday = key === C.today;
+  const list = entriesOn(d.journal || [], key).reverse();
+  if (!isToday && !list.length) return "";
+  const shown = ui.jrAll ? list : list.slice(0, 5);
+  const blk = ui.blocking ? (d.journal || []).find((e) => e && e.id === ui.blocking && !e.deleted) : null;
+  const label = isToday ? "hoy" : dateAt(key, 720).toLocaleDateString("es-PE", { weekday: "short", day: "numeric", month: "short" });
+  return `<div class="agJr">
+    <div class="agK">📝 Mi bitácora · ${esc(label)}</div>
+    ${isToday ? `<form class="agJrIn" data-ag-form="journal">
+      <input id="agJrMsg" autocomplete="off" maxlength="300" enterkeyhint="send" placeholder="¿Qué estás haciendo ahora?" value="${esc(ui.jrDraft)}"/>
+      <button class="agJrSend" type="submit" aria-label="Anotar">➤</button>
+    </form>
+    <div class="agJrQuick">${QUICK.map((q) => `<button type="button" class="agChip" data-ag="jr-quick" data-p="${esc(q.prefix)}">${KINDS[q.kind].emoji} ${esc(q.prefix.trim())}…</button>`).join("")}</div>` : ""}
+    ${blk ? journalBlockForm(blk, d) : ""}
+    ${shown.length ? `<div class="agJrList">${shown.map(journalRow).join("")}</div>` : ""}
+    ${list.length > 5 ? `<button class="agLinkB" data-ag="jr-all">${ui.jrAll ? "Ver menos" : `Ver las ${list.length} de ${isToday ? "hoy" : "ese día"} ›`}</button>` : ""}
+    ${isToday && !list.length ? `<div class="agMuted">Escribe lo que vas haciendo, al toque. Si algo no te sale, escribe «no pude…» y te pregunto qué te frenó.</div>` : ""}
+  </div>`;
+}
+
+/** 😩 Lo que te frena (4 semanas): motivos, lo que se traba, cuándo pasa y cuándo sí sale. */
+function journalSection(d, C) {
+  const st = blockStats(d.journal || [], d.tasks, C.now, 28);
+  if (!st.total) {
+    return `<div class="agPc"><div class="agPt"><span>😩 Lo que te frena</span></div>
+      <div class="agMuted">Cuando escribas en tu bitácora «no pude…» y me digas qué te frenó, aquí verás qué se repite, a qué hora te pasa y cuándo sí te sale.</div></div>`;
+  }
+  const max = st.byReason[0]?.n || 1;
+  return `<div class="agPc"><div class="agPt"><span>😩 Lo que te frena</span><span class="agMuted">4 semanas · ${st.total} «no pude»</span></div>
+    ${st.byReason.map((r) => `<div class="agJrBar"><span class="agJrBarL">${esc(r.label.split(" / ")[0])}</span><span class="agJrBarB"><i style="width:${Math.max(6, Math.round((r.n / max) * 100))}%"></i></span><b>${r.n}</b></div>`).join("")}
+    ${st.things.length ? `<div class="agPt" style="margin-top:8px"><span>Lo que más se te traba</span></div>
+      <div class="agSkipChips">${st.things.map((g) => `<span class="agChip">${esc(g.label)} · ${g.n}</span>`).join("")}</div>` : ""}
+    ${st.insights.length ? `<div class="agIns">${st.insights.map((x) => `<div>${x.icon} ${x.html}</div>`).join("")}</div>` : st.total < 3 ? `<div class="agMuted" style="margin-top:6px">Con unos cuantos «no pude» más te digo a qué hora te pasa y qué lo dispara.</div>` : ""}
+    ${st.suggest ? `<div class="agBtns"><button class="agB" data-ag="jr-try" data-t="${esc(st.suggest.thing)}" data-m="${st.suggest.min}">${esc(st.suggest.label)}</button></div>` : ""}
+  </div>`;
+}
+
 function unplacedList(d, C) {
   const list = d.tasks.filter((t) => isOpen(t) && !t.plannedAt);
   if (!list.length) return "";
@@ -529,6 +603,7 @@ function viewDay(d, C, place, ctx) {
   return `
     ${weekStrip(d, C)}
     ${key === C.today ? nowCard(d, C, place) : ""}
+    ${journalCard(d, C, key)}
     ${key === C.today ? energyAsk(d, C) : ""}
     ${proposalCard(d)}
     ${key === C.today ? paymentsCard(d, ctx, C) : ""}
@@ -649,6 +724,7 @@ function viewMe(d, C) {
       <div class="agMuted">${like != null ? "De las horas que te propongo, cuántas aceptas o cumples sin mover (últimos 30 días)." : "Cuando aceptes, muevas o termines algunas tareas, te digo cuánto me parezco a ti."}<br/>Esta semana cerraste <b>${doneWeek.length}</b> ${doneWeek.length === 1 ? "cosa" : "cosas"}.</div>
     </div>
     ${energySection(d, C)}
+    ${journalSection(d, C)}
     ${skipSection(d, C)}
     ${proposalCard(d)}
     ${areas.map(([a, title]) => {
@@ -831,6 +907,7 @@ export function wireAgenda(root, ctx) {
         facts: d.facts, auto: autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now }),
         factor: C.factor, energyNow: energyNow(C), chat: liveChat(d).slice(0, -1), segments: C.segmentsFor(C.today),
         trackerLines: trackerPromptLines((d.trackers || []).filter((t) => t && !t.deleted), now),
+        journalLines: journalPromptLines(d.journal || [], d.tasks, now),
       });
       prompt.text = text;
       const r = await askAgenda(prompt);
@@ -858,6 +935,25 @@ export function wireAgenda(root, ctx) {
     ev.preventDefault();
     const kind = form.dataset.agForm;
     if (kind === "chat") { send(form.querySelector("#agMsg")?.value); return; }
+    if (kind === "journal") {
+      const text = String(form.querySelector("#agJrMsg")?.value || "").trim();
+      if (!text) return;
+      ui.jrDraft = "";
+      const msg = withData((d, now) => {
+        d.journal = d.journal || [];
+        const e = makeEntry({ text }, d, now);
+        if (!e) return "";
+        d.journal.push(e);
+        const t = e.taskId ? d.tasks.find((x) => x.id === e.taskId) : null;
+        if (e.kind === "blocked") { ui.blocking = e.id; return ""; }
+        ui.blocking = null;
+        if (t && e.kind === "done") { markDone(d, t, now); return `✓ Anotado y marqué «${t.text}» como hecha`; }
+        if (t && e.kind === "start" && !t.startedAt) { t.startedAt = now; t.updatedAt = now; return `▶ Anotado: empezaste «${t.text}»`; }
+        return "📝 Anotado";
+      });
+      if (msg) ctx.toast?.(msg);
+      return;
+    }
     if (kind === "fact") {
       const text = form.querySelector("[name=t]").value.trim();
       withData((d, now) => { const f = d.facts.find((x) => x.id === form.dataset.id); if (f && text) { f.text = text; f.updatedAt = now; } ui.editFact = null; }, { plan: false });
@@ -915,7 +1011,10 @@ export function wireAgenda(root, ctx) {
     }
   });
 
-  wrap.addEventListener("input", (ev) => { if (ev.target.id === "agMsg") ui.draft = ev.target.value; });
+  wrap.addEventListener("input", (ev) => {
+    if (ev.target.id === "agMsg") ui.draft = ev.target.value;
+    if (ev.target.id === "agJrMsg") ui.jrDraft = ev.target.value;
+  });
 
   wrap.addEventListener("change", (ev) => {
     const el = ev.target;
@@ -992,6 +1091,45 @@ export function wireAgenda(root, ctx) {
         const note = card?.querySelector("[data-skip-note]")?.value || "";
         withData((d, now) => { const t = d.tasks.find((x) => x.id === id); if (t) skipTask(d, t, { reason, note }, now); ui.skipping = null; ui.open = null; });
         ctx.toast?.(reason || note.trim() ? "🚫 Listo, lo anoté para aprender" : "🚫 Listo, ya no está en tu día");
+        break;
+      }
+      case "jr-quick": {
+        const inp = wrap.querySelector("#agJrMsg");
+        if (!inp) break;
+        const p = b.dataset.p || "";
+        // Si ya escribiste algo, el atajo va delante ("lavarme el cabello" → "No pude lavarme el cabello")
+        const cur = inp.value.trim().replace(/^(empec[eé]|termin[eé]|no pude|me distraje)\s*/i, "");
+        inp.value = p + (cur ? cur.charAt(0).toLowerCase() + cur.slice(1) : "");
+        ui.jrDraft = inp.value;
+        inp.focus();
+        try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (_e) {}
+        break;
+      }
+      case "jr-reason": b.classList.toggle("on"); break;
+      case "jr-open": ui.blocking = ui.blocking === id ? null : id; rerender(); break;
+      case "jr-skip": ui.blocking = null; rerender(); break;
+      case "jr-save": {
+        const card = b.closest("[data-jr-card]");
+        const reasons = [...(card?.querySelectorAll(".agChip.on") || [])].map((x) => x.dataset.r);
+        const note = card?.querySelector("[data-jr-note]")?.value || "";
+        withData((d, now) => { const e = (d.journal || []).find((x) => x.id === id); if (e) setReasons(e, reasons, note, now); ui.blocking = null; }, { plan: false });
+        ctx.toast?.(reasons.length || note.trim() ? "😩 Anotado. Con esto aprendo qué te frena" : "📝 Anotado");
+        break;
+      }
+      case "jr-del":
+        if (!confirm("¿Borrar esta entrada de la bitácora?")) break;
+        withData((d, now) => { const e = (d.journal || []).find((x) => x.id === id); if (e) { e.deleted = true; e.updatedAt = now; } if (ui.blocking === id) ui.blocking = null; }, { plan: false });
+        break;
+      case "jr-all": ui.jrAll = !ui.jrAll; rerender(); break;
+      case "jr-try": {
+        const m = Number(b.dataset.m);
+        const text = b.dataset.t || "";
+        if (!text || !Number.isFinite(m)) break;
+        withData((d, now) => {
+          const key = m > minOfDay(now) + 10 ? dayKey(now) : addDays(dayKey(now), 1);
+          d.tasks.push(makeTask({ text, emoji: "💡", minutes: 20, energy: 2, needs: "home", at: `${key}T${hm(m)}`, source: "bitacora" }, now));
+        });
+        ctx.toast?.(`💡 Lo puse en tu día a las ${hm(m)}`);
         break;
       }
       case "unskip":
@@ -1291,6 +1429,31 @@ function styles() {
   .agIns{font-size:12.5px;line-height:1.55;margin-top:6px;display:flex;flex-direction:column;gap:2px}
   .agAsk small{font-weight:500}
   .agBlk.trk{background:rgba(245,158,11,.2);border:1px solid rgba(245,158,11,.7)}
+  .agJr{padding:10px 12px;border-radius:16px;background:rgba(56,189,248,.06);border:1px solid rgba(56,189,248,.32);display:flex;flex-direction:column;gap:8px}
+  .agJrIn{display:flex;gap:6px}
+  .agJrIn input{flex:1;min-width:0;background:rgba(0,0,0,.25);border:1px solid rgba(255,255,255,.15);border-radius:12px;color:inherit;font-size:15px;padding:9px 11px;font-family:inherit;outline:none}
+  .agJrIn input:focus{border-color:#38bdf8}
+  .agJrSend{width:42px;border-radius:12px;background:#38bdf8;color:#04121c;border:0;font-size:15px;font-weight:900;cursor:pointer;flex:none}
+  .agJrQuick{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
+  .agJrQuick::-webkit-scrollbar{display:none}
+  .agJrList{display:flex;flex-direction:column}
+  .agJrE{display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-top:1px solid rgba(255,255,255,.06);font-size:13px}
+  .agJrT{width:40px;flex:none;opacity:.55;font-variant-numeric:tabular-nums;padding-top:1px}
+  .agJrM{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;text-align:left;background:none;border:0;padding:0;color:inherit;font:inherit;cursor:default}
+  button.agJrM{cursor:pointer}
+  .agJrE.blk .agJrTx{color:#fda4af}
+  .agJrTag{display:inline-block;font-size:10.5px;padding:1px 7px;margin-left:5px;border-radius:999px;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.12);color:#ccd}
+  .agJrTag.q{border-style:dashed;color:#fda4af}
+  .agJrCtx{font-size:11px;opacity:.55}
+  .agJrDel{background:none;border:0;color:inherit;opacity:.3;font-size:16px;line-height:1;padding:0 2px;cursor:pointer}
+  .agJrBlk{padding:10px;border-radius:14px;background:rgba(251,113,133,.08);border:1px solid rgba(251,113,133,.35);display:flex;flex-direction:column;gap:8px}
+  .agJrBlk .agK{color:#fda4af}
+  .agJrBlk .agChip.on{background:rgba(251,113,133,.25);border-color:#fb7185}
+  .agJrWhat{font-size:12px;margin-top:-4px}
+  .agJrBar{display:flex;align-items:center;gap:8px;font-size:12.5px}
+  .agJrBarL{width:150px;flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .agJrBarB{flex:1;height:9px;border-radius:5px;background:rgba(255,255,255,.06);overflow:hidden}
+  .agJrBarB i{display:block;height:100%;background:#fb7185;border-radius:5px}
   .agTrk{padding:10px 12px;border-radius:14px;background:rgba(245,158,11,.07);border:1px solid rgba(245,158,11,.3);display:flex;flex-direction:column;gap:6px}
   .agTrk--empty{padding:4px 12px;background:transparent;border-style:dashed}
   .agTrkTop{display:flex;justify-content:space-between;align-items:center}

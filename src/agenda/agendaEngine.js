@@ -847,7 +847,7 @@ export function localParse(text = "", now = Date.now()) {
 
 // ------------------------------------------------------------------ IA
 
-export function buildAgendaPrompt({ text, now = Date.now(), place = null, settings = DEFAULT_SETTINGS, tasks = [], facts = [], auto = [], factor = 1, energyNow = null, chat = [], segments = [], trackerLines = [] } = {}) {
+export function buildAgendaPrompt({ text, now = Date.now(), place = null, settings = DEFAULT_SETTINGS, tasks = [], facts = [], auto = [], factor = 1, energyNow = null, chat = [], segments = [], trackerLines = [], journalLines = [] } = {}) {
   const s = { ...DEFAULT_SETTINGS, ...settings };
   const d = new Date(now);
   const fecha = d.toLocaleDateString("es-PE", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
@@ -889,7 +889,7 @@ ${known || "- (todavía nada)"}
 
 Tareas abiertas:
 ${open || "- (ninguna)"}
-${trackerLines.length ? `\nCosas que sigue varios días (se marcan aparte, no las crees como tareas; usa su hora habitual al proponer horarios):\n${trackerLines.join("\n")}\n` : ""}${skipped ? `\nLo que decidió no hacer hace poco (y por qué):\n${skipped}\n` : ""}
+${trackerLines.length ? `\nCosas que sigue varios días (se marcan aparte, no las crees como tareas; usa su hora habitual al proponer horarios):\n${trackerLines.join("\n")}\n` : ""}${skipped ? `\nLo que decidió no hacer hace poco (y por qué):\n${skipped}\n` : ""}${journalLines.length ? `\nSu bitácora (lo que va haciendo y lo que no pudo; tenlo en cuenta para proponer horas y pasos, sin regañar):\n${journalLines.join("\n")}\n` : ""}
 
 Conversación reciente:
 ${recent || "(nada)"}
