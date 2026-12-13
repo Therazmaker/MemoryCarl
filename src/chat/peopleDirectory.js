@@ -119,16 +119,47 @@ export function savePeople(list) {
   }
 }
 
-/** Todos los nombres con los que se conoce a una persona (nombre + apodos), normalizados. */
-export function namesOf(p) {
-  return [p?.name, ...(p?.aliases || [])].map(normName).filter(Boolean);
+/** El nombre sin adornos: sin "(esposa)", emojis ni signos ("Fergis ❤️" → "fergis"). */
+function bareName(s = "") {
+  return normName(String(s || "").replace(/\([^)]*\)|\[[^\]]*\]/g, " ").replace(/[^\p{L}\p{N}\s'-]/gu, " "));
 }
 
-/** Persona del directorio que se llama así (por nombre o apodo), o null. */
+/** Todos los nombres con los que se conoce a una persona (nombre + apodos), normalizados. */
+export function namesOf(p) {
+  const out = [];
+  for (const n of [p?.name, ...(p?.aliases || [])]) {
+    for (const k of [normName(n), bareName(n)]) if (k && !out.includes(k)) out.push(k);
+  }
+  return out;
+}
+
+/** Primeros nombres de una persona ("Fergis Huamán" → "fergis"), para cuando se la nombra solo así. */
+function firstNamesOf(p) {
+  const out = [];
+  for (const n of [p?.name, ...(p?.aliases || [])]) {
+    const first = bareName(n).split(" ")[0];
+    if (first && first.length >= 3 && !out.includes(first)) out.push(first);
+  }
+  return out;
+}
+
+/** Personas vivas a las que se puede llamar solo por ese primer nombre. */
+function ownersOfFirstName(k, people) {
+  if (!k || k.includes(" ")) return [];
+  return people.filter((p) => !p.deleted && firstNamesOf(p).includes(k));
+}
+
+/**
+ * Persona del directorio que se llama así (por nombre o apodo), o null. Si se la nombra solo por
+ * su primer nombre ("Fergis" para "Fergis Huamán") también cuenta, mientras nadie más se llame así.
+ */
 export function findPerson(name, people = loadPeople()) {
   const k = normName(name);
   if (!k) return null;
-  return people.find((p) => !p.deleted && namesOf(p).includes(k)) || null;
+  const exact = people.find((p) => !p.deleted && namesOf(p).includes(k));
+  if (exact) return exact;
+  const owners = ownersOfFirstName(bareName(name), people);
+  return owners.length === 1 ? owners[0] : null;
 }
 
 /**
@@ -143,7 +174,9 @@ export function upsertPerson(input = {}, opts = {}) {
   const list = opts.list || loadPeople();
   const source = input.source || "user";
   const byId = input.id ? list.find((p) => p.id === input.id) : null;
-  const existing = byId || list.find((p) => !p.deleted && (namesOf(p).includes(normName(name)) || cleanAliases(input.aliases, name).some((a) => namesOf(p).includes(normName(a)))));
+  const existing = byId || list.find((p) => !p.deleted && (namesOf(p).includes(normName(name)) || cleanAliases(input.aliases, name).some((a) => namesOf(p).includes(normName(a)))))
+    // La IA que anota "Fergis" no crea otra persona si ya está "Fergis Huamán"
+    || (source !== "user" ? (() => { const o = ownersOfFirstName(bareName(name), list); return o.length === 1 ? o[0] : null; })() : null);
   const relation = String(input.relation || "").trim().slice(0, 300);
   const note = String(input.note || "").trim().slice(0, 400);
 
@@ -279,8 +312,10 @@ export function findMentions(text = "", people = loadPeople()) {
   const unknown = [];
   const lookalikes = [];
   const t = normName(text);
+  const said = (k) => new RegExp(`(^|[^a-z0-9])${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z0-9]|$)`).test(t);
   for (const p of live) {
-    if (namesOf(p).some((k) => new RegExp(`(^|[^a-z0-9])${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z0-9]|$)`).test(t))) known.push(p);
+    // Por nombre/apodo, o solo por el primer nombre si nadie más se llama así
+    if (namesOf(p).some(said) || firstNamesOf(p).some((k) => ownersOfFirstName(k, live).length === 1 && said(k))) known.push(p);
   }
   const words = String(text || "").match(/(^|[\s,;:¿¡("'])(\p{Lu}[\p{Ll}]{2,})(?=$|[\s,;:.!?)"'])/gu) || [];
   const sentenceStart = (idx) => idx === 0 || /[.!?¿¡\n]\s*$/.test(String(text).slice(0, idx));
@@ -293,7 +328,7 @@ export function findMentions(text = "", people = loadPeople()) {
     const k = normName(word);
     if (seen.has(k) || NOT_NAMES.has(k)) continue;
     seen.add(k);
-    if (live.some((p) => namesOf(p).includes(k))) continue;
+    if (live.some((p) => namesOf(p).includes(k)) || ownersOfFirstName(k, live).length) continue;
     const alike = live.find((p) => namesOf(p).some((n) => looksAlike(n, k)));
     if (alike) {
       lookalikes.push({ said: word, person: alike });
