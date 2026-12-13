@@ -212,3 +212,30 @@ test("🆕 el chat ofrece conocer a alguien nuevo (y no insiste si dices que no)
   localStorage.setItem("memorycarl_people_meet_dismissed_v1", JSON.stringify(["starbucks"]));
   assert.equal(computeMeetOffer("fui a un café y luego a Starbucks"), null);
 });
+
+test("🆕 a alguien registrado con apellido o adornos se le reconoce por su primer nombre", async () => {
+  const { computeMeetOffer } = await import("../src/chat/neurochat-ui.js");
+  for (const name of ["Fergis Huamán", "Fergis ❤️", "Fergis (esposa)"]) {
+    localStorage.clear();
+    const f = dir.upsertPerson({ name, relation: "pareja", source: "user" });
+    assert.equal(computeMeetOffer("hoy hablé con Fergis de la plata"), null, name);
+    const m = dir.findMentions("hoy hablé con Fergis");
+    assert.deepEqual(m.known.map((p) => p.id), [f.id], name);
+    assert.deepEqual(m.unknown, [], name);
+    assert.deepEqual(m.lookalikes, [], name);
+    assert.equal(dir.findPerson("Fergis")?.id, f.id, name);
+    assert.doesNotMatch(dir.buildPeopleBlock("hoy hablé con Fergis"), /NO es/, name);
+    // Carl anota "Fergis": no crea otra persona
+    assert.equal(dir.upsertPerson({ name: "Fergis", source: "carl" }).id, f.id, name);
+    assert.equal(dir.loadPeople().length, 1, name);
+  }
+  // Si dos personas comparten primer nombre no se adivina, pero tampoco se trata como desconocida
+  localStorage.clear();
+  dir.upsertPerson({ name: "Juan Pérez", source: "user" });
+  dir.upsertPerson({ name: "Juan Ríos", source: "user" });
+  assert.equal(dir.findPerson("Juan"), null);
+  assert.deepEqual(dir.findMentions("ayer vi a Juan").unknown, []);
+  assert.equal(computeMeetOffer("ayer vi a Juan"), null);
+  // Otro apellido sí es otra persona
+  assert.equal(dir.findPerson("Juan López"), null);
+});
