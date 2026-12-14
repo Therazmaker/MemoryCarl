@@ -4,6 +4,7 @@
  * queue management, shuffle, repeat, and AI playlist builder integration.
  */
 
+import { getPreferredGeminiModel } from "../ai/geminiModels.js";
 import { getAllTracks, toggleFavorite, isFavorite, savePlaylist } from "./musicStore.js";
 
 class MusicEngine {
@@ -450,7 +451,7 @@ Responde ÚNICAMENTE en formato JSON estricto con la siguiente estructura:
     let jsonResponse = null;
 
     if (provider === "gemini" && apiKey) {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(getPreferredGeminiModel())}:generateContent?key=${apiKey}`;
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

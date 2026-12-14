@@ -9,6 +9,7 @@
  * 4. Inferencia con Ollama Cloud para generar un briefing matutino humano, proactivo y personalizado.
  */
 
+import { DEFAULT_GEMINI_MODEL, resolveGeminiModel } from "../ai/geminiModels.js";
 import { getActiveMealInventory } from "../shopping/mealBundles.js";
 import { enrichAllProducts, getDaysSinceLastConsumed } from "../shopping/productIntelligence.js";
 import { isOllamaConfigured, getOllamaSettings } from "./ollamaClient.js";
@@ -515,7 +516,7 @@ export async function generateDailyBriefing(rootState = {}, now = new Date()) {
 
   // Intentar primero con Gemini si está configurado (inmune a CORS y ultrarrápido)
   let geminiKey = "";
-  let geminiModel = "gemini-2.5-flash";
+  let geminiModel = DEFAULT_GEMINI_MODEL;
   try {
     const chefS = JSON.parse(localStorage.getItem("memorycarl_chef_settings") || "{}");
     if (chefS.geminiApiKey) {
@@ -533,7 +534,7 @@ export async function generateDailyBriefing(rootState = {}, now = new Date()) {
 
   if (geminiKey && geminiKey.length > 5) {
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${geminiKey.trim()}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(resolveGeminiModel(geminiModel))}:generateContent?key=${geminiKey.trim()}`;
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

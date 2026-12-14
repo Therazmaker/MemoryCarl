@@ -8,6 +8,7 @@
  *   initNeuroChat()   → inicialización del módulo
  */
 
+import { resolveGeminiModel, geminiModelOptionsHtml } from "../ai/geminiModels.js";
 import { markSolvePlanSaved } from "./neurochat.js";
 import { INTENSITIES, STEPS, loadSolve, startSolve, stopSolve, setIntensity, declineOffer, planToTask } from "./solveMode.js";
 import { createTask as mtCreateTask, createStep as mtCreateStep } from "../todo/magicTodoEngine.js";
@@ -1050,7 +1051,8 @@ function renderSettingsModal() {
             <!-- Modelo Gemini -->
             <div class="ncSettingsField">
               <label class="ncSettingsLabel" for="ncsModel">Modelo Gemini</label>
-              <input type="text" id="ncsModel" class="ncSettingsInput" value="${esc(s.model)}" placeholder="gemini-2.5-flash" />
+              <select id="ncsModel" class="ncSettingsInput">${geminiModelOptionsHtml(s.model)}</select>
+              <div class="ncSettingsHint">Se usa en toda la app (Carl, Chef, Semana, Música, Tarot…). Neon y Carbon razonan mejor pero cuestan más.</div>
             </div>
 
             <!-- Daily limit -->
@@ -3308,7 +3310,7 @@ function wireSettingsModal(root) {
     const claudeKeyInput = root.querySelector("#ncsClaudeApiKey");
     const patch = {
       enabled:         root.querySelector("#ncsPremiumEnabled")?.checked ?? true,
-      model:           root.querySelector("#ncsModel")?.value?.trim() || "gemini-2.5-flash",
+      model:           resolveGeminiModel(root.querySelector("#ncsModel")?.value),
       claudeModel:     root.querySelector("#ncsClaudeModel")?.value?.trim() || "claude-opus-5-5",
       carlTools:       root.querySelector("#ncsCarlTools")?.checked ?? true,
       receptionist:    root.querySelector("#ncsReceptionist")?.checked ?? true,
@@ -3517,10 +3519,10 @@ function wireSettingsModal(root) {
     uiState.settingsMsg = { type: "info", text: "Probando conexión con Gemini…" };
     rerender();
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(s.model || "gemini-2.5-flash")}?key=${s.apiKey}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(resolveGeminiModel(s.model))}?key=${s.apiKey}`;
       const res = await fetch(url);
       if (res.ok) {
-        uiState.settingsMsg = { type: "success", text: `✓ Conexión OK con ${s.model}` };
+        uiState.settingsMsg = { type: "success", text: `✓ Conexión OK con ${resolveGeminiModel(s.model)}` };
       } else {
         const txt = await res.text().catch(() => "");
         uiState.settingsMsg = { type: "error", text: `Error ${res.status}: ${txt.slice(0, 100)}` };

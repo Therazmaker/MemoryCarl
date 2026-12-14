@@ -4,6 +4,7 @@
  * Moneda: Soles peruanos (S/)
  */
 
+import { DEFAULT_GEMINI_MODEL, resolveGeminiModel, getPreferredGeminiModel } from "../ai/geminiModels.js";
 import { getOllamaSettings, isOllamaConfigured } from "../services/ollamaClient.js";
 import { formatProductForAiPrompt, enrichAllProducts } from "./productIntelligence.js";
 import { formatMealInventoryForAiPrompt } from "./mealBundles.js";
@@ -312,7 +313,7 @@ export function getChefAiSettings() {
 
   // Heredar Gemini si está configurado en NeuroChat
   let geminiKey = chefCustom.geminiApiKey || "";
-  let geminiModel = chefCustom.geminiModel || "gemini-2.5-flash";
+  let geminiModel = resolveGeminiModel(chefCustom.geminiModel || getPreferredGeminiModel());
   if (!geminiKey) {
     try {
       const nc = JSON.parse(localStorage.getItem("memorycarl_neurochat_settings") || "{}");
@@ -508,11 +509,11 @@ export async function callClaude(messages, apiKey, model = "claude-haiku-4-5") {
 /**
  * Llama a Google Gemini API para responder.
  */
-async function callGemini(messages, apiKey, model = "gemini-2.5-flash") {
+async function callGemini(messages, apiKey, model = DEFAULT_GEMINI_MODEL) {
   if (!apiKey || apiKey.trim().length < 5) {
     throw new Error("Falta la API Key de Gemini. Pulsa el botón ⚙️ en Chef AI para configurarla.");
   }
-  const cleanModel = encodeURIComponent(model || "gemini-2.5-flash");
+  const cleanModel = encodeURIComponent(resolveGeminiModel(model));
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${apiKey.trim()}`;
 
   const systemMsg = messages.find(m => m.role === "system");

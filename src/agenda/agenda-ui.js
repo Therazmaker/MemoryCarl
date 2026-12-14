@@ -10,6 +10,7 @@
  * ctx = { state, persist, view, toast, duePayments?: () => [{ id, name, amount, dueDay, monthKey }] }
  */
 
+import { resolveGeminiModel } from "../ai/geminiModels.js";
 import {
   PLACES, PLACE_IDS, NEEDS, DEFAULT_SETTINGS, makeTask, isOpen, realMinutes, daySegments, learnRhythm, energyCurve,
   energyAt, planTasks, fixedBlocks, nowTask, dayLoad, durationFactor, postponePenalty, learnEnergyBias, autoFacts,
@@ -990,7 +991,7 @@ function aiKeys() {
   const c = getClaudeSettings() || {};
   let g = {};
   try { g = getNeuroChatSettings() || {}; } catch (_e) {}
-  return { claude: { apiKey: c.apiKey || "", model: c.model }, gemini: { apiKey: (g.apiKey || "").trim().length > 8 ? g.apiKey : "", model: g.model || "gemini-2.5-flash" } };
+  return { claude: { apiKey: c.apiKey || "", model: c.model }, gemini: { apiKey: (g.apiKey || "").trim().length > 8 ? g.apiKey : "", model: resolveGeminiModel(g.model) } };
 }
 
 /** Pregunta a la IA (Claude y, si falla, Gemini). Sin claves o si ambas fallan: entiende lo básico sin IA. */

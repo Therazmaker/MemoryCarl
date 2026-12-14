@@ -9,6 +9,7 @@
  * Si no hay clave o la IA falla, se usan las reglas locales.
  */
 
+import { DEFAULT_GEMINI_MODEL, resolveGeminiModel, geminiThinkingConfig } from "../ai/geminiModels.js";
 import { GROUP_IDS, classifyProductName } from "./productGroups.js";
 
 export const BRAIN_INTENTS = ["compra", "lista", "me_alcanza", "rutina", "pregunta"];
@@ -143,10 +144,12 @@ export function brainItemsToParsed(items = [], products = []) {
 }
 
 /** Llama a Gemini pidiendo JSON. */
-export async function geminiJson({ system, user, apiKey, model = "gemini-2.5-flash", fetchImpl = fetch, timeoutMs = 30000 }) {
+export async function geminiJson({ system, user, apiKey, model = DEFAULT_GEMINI_MODEL, fetchImpl = fetch, timeoutMs = 30000 }) {
+  model = resolveGeminiModel(model);
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${String(apiKey).trim()}`;
   const generationConfig = { temperature: 0.2, maxOutputTokens: 4096, responseMimeType: "application/json" };
-  if (/gemini-2\.5/i.test(model)) generationConfig.thinkingConfig = { thinkingBudget: /pro/i.test(model) ? 1024 : 512 };
+  const thinkingConfig = geminiThinkingConfig(model, { budget: 512, proBudget: 1024 });
+  if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
   const controller = new AbortController();
   const t = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -174,7 +177,7 @@ export async function askBrain({ text, context, claude = {}, gemini = {}, callCl
     tries.push(["Claude", async () => callClaude([{ role: "system", content: system }, { role: "user", content: text }], claude.apiKey, claude.model)]);
   }
   if (gemini.apiKey) {
-    tries.push(["Gemini", async () => geminiJson({ system, user: text, apiKey: gemini.apiKey, model: gemini.model || "gemini-2.5-flash", fetchImpl: fetchImpl || fetch })]);
+    tries.push(["Gemini", async () => geminiJson({ system, user: text, apiKey: gemini.apiKey, model: gemini.model || DEFAULT_GEMINI_MODEL, fetchImpl: fetchImpl || fetch })]);
   }
   if (!tries.length) return { result: null, provider: null, error: "sin clave de IA" };
   let lastErr = null;
@@ -202,7 +205,7 @@ export async function classifyWithAi({ products = [], claude = {}, gemini = {}, 
   const user = products.slice(0, 200).map((p) => `${p.id}: ${p.name}`).join("\n");
   const tries = [];
   if (claude.apiKey && typeof callClaude === "function") tries.push(() => callClaude([{ role: "system", content: system }, { role: "user", content: user }], claude.apiKey, claude.model));
-  if (gemini.apiKey) tries.push(() => geminiJson({ system, user, apiKey: gemini.apiKey, model: gemini.model || "gemini-2.5-flash", fetchImpl: fetchImpl || fetch }));
+  if (gemini.apiKey) tries.push(() => geminiJson({ system, user, apiKey: gemini.apiKey, model: gemini.model || DEFAULT_GEMINI_MODEL, fetchImpl: fetchImpl || fetch }));
   for (const run of tries) {
     try {
       const raw = String(await run() || "").replace(/^```(?:json)?\s*/i, "").replace(/\s*```\s*$/i, "");

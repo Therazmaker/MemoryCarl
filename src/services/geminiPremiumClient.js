@@ -16,6 +16,7 @@
  *   sanitizeGeminiNeuronPayload(payload)
  */
 
+import { resolveGeminiModel, geminiThinkingConfig } from "../ai/geminiModels.js";
 import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
 import { sanitizeNeuron, validateNeuron } from "../neuro/schemas.js";
 
@@ -211,7 +212,7 @@ export async function requestGeminiPremiumNeuronGeneration(payload, onRetryProgr
   }
 
   const prompt   = buildGenerationPrompt(payload);
-  const model    = settings.model    || "gemini-2.5-flash";
+  const model    = resolveGeminiModel(settings.model);
   const timeout  = settings.timeoutMs || 20000;
   const url      = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${settings.apiKey}`;
 
@@ -333,7 +334,7 @@ export async function requestGeminiDayRefine(payload = {}, deps = {}) {
   const doFetch = deps.fetchImpl || ((...a) => fetch(...a));
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
 
-  const model = settings.model || "gemini-2.5-flash";
+  const model = resolveGeminiModel(settings.model);
   const timeout = Math.max(Number(settings.timeoutMs) || 0, DAY_REFINE_MIN_TIMEOUT);
   const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${settings.apiKey}`;
 
@@ -374,8 +375,9 @@ ${JSON.stringify(compactDayPayload(payload))}
     maxOutputTokens: Math.max(Number(settings.maxOutputTokens) || 0, DAY_REFINE_MIN_TOKENS),
     responseMimeType: "application/json",
   };
-  // En 2.5 el razonamiento gasta del mismo presupuesto de salida: se limita para que quepa el JSON
-  if (/gemini-2\.5/i.test(model)) generationConfig.thinkingConfig = { thinkingBudget: /pro/i.test(model) ? 2048 : 1024 };
+  // El razonamiento gasta del mismo presupuesto de salida: se limita para que quepa el JSON
+  const thinkingConfig = geminiThinkingConfig(model);
+  if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
   const body = JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig });
 
   let lastError = null;
@@ -497,7 +499,7 @@ ${financePrompt}
 
 Tu tarea: mejora el borrador. Puedes hacerlo más específico, más empático, o añadir una observación que el borrador no incluye. Úsalo si detectas que situaciones de días previos se están repitiendo. NO lo hagas más largo de forma innecesaria. Máximo 3 frases adicionales. Mantén el tono del borrador. Responde SOLO con la respuesta mejorada, sin explicaciones.`;
 
-  const model = settings.model || "gemini-2.5-flash";
+  const model = resolveGeminiModel(settings.model);
   const timeout = settings.timeoutMs || 15000;
   const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${settings.apiKey}`;
 
@@ -573,7 +575,7 @@ export async function streamGeminiNeuronGeneration(payload, onChunk = () => {}) 
   }
 
   const prompt = buildGenerationPrompt(payload);
-  const model = settings.model || "gemini-2.5-flash";
+  const model = resolveGeminiModel(settings.model);
   const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${settings.apiKey}`;
 
   const body = {
@@ -696,7 +698,7 @@ FORMATO DE RESPUESTA (Solo JSON, sin markdown):
   } // Solo si isDraft es true
 }`;
 
-  const model = settings.model || "gemini-2.5-flash";
+  const model = resolveGeminiModel(settings.model);
   const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${settings.apiKey}`;
 
   const body = {

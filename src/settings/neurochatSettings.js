@@ -1,3 +1,4 @@
+import { DEFAULT_GEMINI_MODEL } from "../ai/geminiModels.js";
 /**
  * neurochatSettings.js — Configuración persistente de NeuroChat / Gemini Premium
  * MemoryCarl
@@ -16,7 +17,7 @@ const SETTINGS_KEY = "memorycarl_neurochat_settings";
 export const DEFAULT_SETTINGS = {
   enabled:                true,
   apiKey:                 "",
-  model:                  "gemini-2.5-flash",
+  model:                  DEFAULT_GEMINI_MODEL,
   claudeApiKey:           "",
   claudeModel:            "claude-opus-5-5",
   carlTools:              true,  // Carl puede buscar en tus memorias y neuronas (memoria larga)

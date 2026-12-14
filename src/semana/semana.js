@@ -1,3 +1,4 @@
+import { getPreferredGeminiModel } from "../ai/geminiModels.js";
 const SEMANA_GEMINI_KEY_LS = "memorycarl_v2_semana_gemini_api_key";
 const GEMINI_API_KEY = import.meta?.env?.VITE_GEMINI_KEY || "";
 
@@ -309,7 +310,7 @@ async function callGeminiCached(prompt, force = false){
   }
 
   const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(getPreferredGeminiModel())}:generateContent?key=${apiKey}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
