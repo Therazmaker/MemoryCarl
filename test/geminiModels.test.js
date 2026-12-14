@@ -25,6 +25,6 @@ test("gemini models: el selector marca el elegido y muestra uno fuera de lista",
 
 test("gemini models: razonamiento según la familia", () => {
   assert.deepEqual(geminiThinkingConfig("gemini-2.5-pro"), { thinkingBudget: 2048 });
-  assert.deepEqual(geminiThinkingConfig("gemini-4-hydrogen"), { thinkingLevel: "low" });
+  assert.deepEqual(geminiThinkingConfig("gemini-4-hydrogen"), { thinkingLevel: "LOW" });
   assert.equal(geminiThinkingConfig("gemini-4-carbon"), undefined);
 });

@@ -80,5 +80,5 @@ export function geminiThinkingConfig(model, { budget = 1024, proBudget = 2048 } 
   const id = resolveGeminiModel(model);
   if (/gemini-2\.5/i.test(id)) return { thinkingBudget: /pro/i.test(id) ? proBudget : budget };
   if (/gemini-4-(neon|carbon)/i.test(id)) return undefined;
-  return { thinkingLevel: "low" };
+  return { thinkingLevel: "LOW" };
 }

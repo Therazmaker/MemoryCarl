@@ -80,7 +80,7 @@ test("day refine: pide JSON, deja espacio de salida, limita el razonamiento y es
   const body = JSON.parse(calls[0].opts.body);
   assert.equal(body.generationConfig.responseMimeType, "application/json");
   assert.ok(body.generationConfig.maxOutputTokens >= 8192);
-  assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "low");
+  assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "LOW");
   assert.match(body.contents[0].parts[0].text, /Salí a caminar con Ana/);
 });
 
