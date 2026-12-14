@@ -24,6 +24,9 @@ import {
 import {
   KINDS, BLOCK_REASONS, QUICK, makeEntry, setReasons, entriesOn, contextBits, shortReason, blockStats, journalPromptLines,
 } from "./journalEngine.js";
+import {
+  dayGaps, pickNudge, GAP_ANSWERS, learnLevel, journalCalendar, discoveries, rememberSeen, voteLearned, answerNudge, learnedPromptLines,
+} from "./journalLearn.js";
 import { callClaude } from "../shopping/shoppingAi.js";
 import { geminiJson } from "../shopping/basketBrain.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
@@ -52,6 +55,8 @@ const ui = {
   jrDraft: "",        // 📝 lo que va escribiendo en la bitácora
   blocking: null,     // id de la entrada «no pude» con los motivos abiertos
   jrAll: false,       // ver todas las entradas del día
+  jrAt: null,         // ts al que va la próxima entrada (al tocar un hueco del gráfico)
+  openPin: null,      // id de la entrada abierta en el gráfico
 };
 
 /** Mensajes visibles (los vaciados quedan como marca para que la nube no los devuelva). */
@@ -284,12 +289,17 @@ function timeline(d, C, key) {
   // Hoy: desde una hora antes de ahora (lo de la mañana ya pasó)
   // …salvo que hayas marcado tu energía antes: entonces desde tu primera marca, para verla
   const firstCheck = d.checks.filter((c) => c && dayKey(c.ts) === key).reduce((m, c) => Math.min(m, minOfDay(c.ts)), 1440);
-  const startMin = key === C.today ? Math.max(wakeH, Math.min(Math.floor(minOfDay(C.now) / 60) * 60 - 60, Math.ceil((parseHM(s.sleep, 1380) || 1440) / 60) * 60 - 180, Math.floor(firstCheck / 60) * 60)) : wakeH;
+  // …y si anotaste algo en la bitácora, desde tu primera entrada, para ver el día completo
+  const dayEntries = entriesOn(d.journal || [], key);
+  const firstEntry = dayEntries.length ? minOfDay(dayEntries[0].ts) : 1440;
+  const startMin0 = key === C.today ? Math.max(wakeH, Math.min(Math.floor(minOfDay(C.now) / 60) * 60 - 60, Math.ceil((parseHM(s.sleep, 1380) || 1440) / 60) * 60 - 180, Math.floor(firstCheck / 60) * 60)) : wakeH;
+  const startMin = Math.min(startMin0, Math.floor(firstEntry / 60) * 60);
   const endMin = Math.ceil((parseHM(s.sleep, 1380) || 1440) / 60) * 60;
   const H = (endMin - startMin) * PX_PER_MIN;
   const y = (m) => (m - startMin) * PX_PER_MIN;
   const segs = C.segmentsFor(key);
   const curve = C.curveFor(key);
+  let bottomExtra = 0;
   // Ola de energía (de derecha a izquierda: más energía = más ancho)
   const W = 100;
   const curveV = curve.filter((p) => p.min >= startMin);
@@ -351,6 +361,25 @@ function timeline(d, C, key) {
     blocks.push({ start: Math.max(startMin, st), end: minOfDay(t.doneAt), html: (top, h) => `<button class="agBlk done" data-ag="open" data-id="${esc(t.id)}" style="top:${top}px;height:${h}px">✓ <div>${esc(t.text)}</div></button>` });
   }
   const nowLine = key === C.today ? `<div class="agNowLine" style="top:${y(minOfDay(C.now))}px"></div>` : "";
+  // 📝 Bitácora: etiquetas a su hora (sin encimarse) y los huecos sin anotar, rayados
+  let pinBottom = -99;
+  const pins = dayEntries.filter((e) => minOfDay(e.ts) >= startMin).map((e) => {
+    const m = minOfDay(e.ts);
+    const top = Math.max(y(m) - 9, pinBottom + 2);
+    pinBottom = top + 18;
+    const cls = e.kind === "blocked" ? " b" : e.kind === "distracted" ? " d" : "";
+    const short = e.kind === "blocked" ? `No pude: ${e.thing || e.text}` : e.text;
+    const open = ui.openPin === e.id;
+    return `<button class="agPin${cls}" data-ag="jr-pin" data-id="${esc(e.id)}" style="top:${top}px" title="${esc(e.text)}">${KINDS[e.kind]?.emoji ? `${KINDS[e.kind].emoji} ` : ""}${hm(m)} ${esc(short.length > 26 ? `${short.slice(0, 25)}…` : short)}</button>
+      ${open ? `<div class="agTip agPinTip${cls}" style="top:${top + 22}px"><b>${esc(e.text)}</b>${(e.reasons || []).length ? `<br/>${e.reasons.map((r) => esc(shortReason(r).toLowerCase())).join(" · ")}` : ""}${e.note ? `<br/>“${esc(e.note)}”` : ""}${contextBits(e, PLACES).length ? `<br/><span class="agMuted">${esc(contextBits(e, PLACES).join(" · "))}</span>` : ""}</div>` : ""}`;
+  }).join("");
+  if (pinBottom > 0) bottomExtra = pinBottom;
+  const showGaps = dayEntries.length || key === C.today;
+  const gaps = showGaps ? dayGaps(d, key, { now: C.now, settings: s }).gaps.filter((g) => g.end > startMin).map((g) => {
+    const a = Math.max(g.start, startMin);
+    const mid = Math.round((g.start + g.end) / 2);
+    return `<button class="agGap" data-ag="jr-gap" data-k="${esc(key)}" data-m="${mid}" style="top:${y(a)}px;height:${Math.max(16, (g.end - a) * PX_PER_MIN)}px"><span>🕳️ ${hm(g.start)}–${hm(g.end)} sin anotar${key === C.today || key === addDays(C.today, -1) ? `<small>toca para contarme qué hiciste</small>` : ""}</span></button>`;
+  }).join("") : "";
   // Las cortas tienen un alto mínimo: si se encimarían, van lado a lado (en su hora real)
   const items = blocks.filter((b) => b.end > startMin).sort((a, b) => a.start - b.start).map((b) => {
     const top = y(Math.max(b.start, startMin));
@@ -380,7 +409,7 @@ function timeline(d, C, key) {
     bottom = Math.max(bottom, gEnd);
     i = j;
   }
-  return `<div class="agTl" style="height:${Math.max(H, bottom) + 12}px">${wave}${calcLine}${hours.join("")}${ctxBars}${laid.join("")}${nowLine}${dots}</div>`;
+  return `<div class="agTl" style="height:${Math.max(H, bottom, bottomExtra) + 12}px">${wave}${calcLine}${hours.join("")}${ctxBars}${gaps}${laid.join("")}${nowLine}${dots}${pins}</div>`;
 }
 
 // ---------------------------------------------------------------- 📌 seguimiento (cosas de varios días)
@@ -491,6 +520,24 @@ function journalRow(e) {
   </div>`;
 }
 
+/** Un aviso a la vez: tarea sin noticias, hueco de ahora o lo de ayer. */
+function journalNudge(d, C) {
+  const n = pickNudge(d, { now: C.now, settings: C.settings, place: currentPlace(d, C.now) });
+  if (!n) return "";
+  const k = `data-key="${esc(n.key)}"`;
+  const x = `<button class="agNdX" data-ag="nd-skip" ${k} aria-label="Ahora no">×</button>`;
+  if (n.kind === "task") {
+    return `<div class="agNd t">${x}${esc(n.emoji || "📌")} Hoy tenías <b>${esc(n.text)}</b> a las ${hm(n.at)} y no anotaste nada. ¿Pudiste?
+      <div class="agNdB"><button class="agChip" data-ag="nd-yes" ${k} data-id="${esc(n.taskId)}">✓ Sí</button><button class="agChip" data-ag="nd-no" ${k} data-id="${esc(n.taskId)}">😩 No pude</button></div></div>`;
+  }
+  if (n.kind === "gap") {
+    return `<div class="agNd">${x}🕳️ ${n.firstOfDay ? `<b>Hoy no has anotado nada</b> desde que despertaste.` : `<b>Llevas ${n.hours} h sin anotar</b> (desde las ${hm(n.from)}).`} ¿Qué estuviste haciendo?
+      <div class="agNdB">${GAP_ANSWERS.map((a) => `<button class="agChip" data-ag="nd-gap" ${k} data-a="${a.id}" data-m="${n.from}">${esc(a.label)}</button>`).join("")}<button class="agChip" data-ag="nd-write" ${k} data-m="${n.from}">✏️ Escribir</button></div></div>`;
+  }
+  return `<div class="agNd">${x}🌅 <b>Ayer</b> no anotaste nada después de las ${hm(n.from)}. ¿Quieres contarme cómo te fue?
+    <div class="agNdB"><button class="agChip" data-ag="nd-yday" ${k} data-k="${esc(n.day)}" data-m="${n.from}">Contarlo</button><button class="agChip" data-ag="nd-skip" ${k}>No, gracias</button></div></div>`;
+}
+
 function journalCard(d, C, key) {
   const isToday = key === C.today;
   const list = entriesOn(d.journal || [], key).reverse();
@@ -500,6 +547,8 @@ function journalCard(d, C, key) {
   const label = isToday ? "hoy" : dateAt(key, 720).toLocaleDateString("es-PE", { weekday: "short", day: "numeric", month: "short" });
   return `<div class="agJr">
     <div class="agK">📝 Mi bitácora · ${esc(label)}</div>
+    ${isToday && !blk ? journalNudge(d, C) : ""}
+    ${isToday && ui.jrAt ? `<div class="agJrAt">🕑 Lo anoto para ${dayKey(ui.jrAt) === C.today ? "hoy" : esc(new Date(ui.jrAt).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" }))} a las <b>${hm(minOfDay(ui.jrAt))}</b> <button class="agLinkB" data-ag="jr-at-clear">✕ mejor ahora</button></div>` : ""}
     ${isToday ? `<form class="agJrIn" data-ag-form="journal">
       <input id="agJrMsg" autocomplete="off" maxlength="300" enterkeyhint="send" placeholder="¿Qué estás haciendo ahora?" value="${esc(ui.jrDraft)}"/>
       <button class="agJrSend" type="submit" aria-label="Anotar">➤</button>
@@ -587,13 +636,14 @@ function headerBar(d, C, place) {
   const pending = d.tasks.filter((t) => isOpen(t) && t.plannedAt && dayKey(t.plannedAt) === sel).length;
   const like = likeness(d.feedback, C.now);
   return `<div class="agTop">
-    <div><div class="agT">${ui.view === "chat" ? "Asistente" : ui.view === "me" ? "Lo que sé de ti" : "Mi Día"}</div>
-      <div class="agS">${ui.view === "day" ? `${esc(dt.toLocaleDateString("es-PE", { weekday: "long", day: "numeric", month: "short" }))} · ${pending} ${pending === 1 ? "cosa" : "cosas"}${place && sel === C.today ? ` · ${PLACES[place].emoji} ${esc(PLACES[place].verb)}` : ""}` : ui.view === "chat" ? "Suelta lo que tengas en la cabeza" : like != null ? `Me parezco a ti en un ${like}%` : "Todavía estoy aprendiendo"}</div></div>
+    <div><div class="agT">${ui.view === "chat" ? "Asistente" : ui.view === "me" ? "Lo que sé de ti" : ui.view === "learn" ? "Lo que voy aprendiendo" : "Mi Día"}</div>
+      <div class="agS">${ui.view === "learn" ? "De tu bitácora, día a día" : ui.view === "day" ? `${esc(dt.toLocaleDateString("es-PE", { weekday: "long", day: "numeric", month: "short" }))} · ${pending} ${pending === 1 ? "cosa" : "cosas"}${place && sel === C.today ? ` · ${PLACES[place].emoji} ${esc(PLACES[place].verb)}` : ""}` : ui.view === "chat" ? "Suelta lo que tengas en la cabeza" : like != null ? `Me parezco a ti en un ${like}%` : "Todavía estoy aprendiendo"}</div></div>
     ${battery(e, `data-ag="battery"`)}
   </div>
   <div class="agSeg">
     <button class="${ui.view === "day" ? "on" : ""}" data-ag="view" data-v="day">🗓️ Día</button>
     <button class="${ui.view === "chat" ? "on" : ""}" data-ag="view" data-v="chat">💬 Chat</button>
+    <button class="${ui.view === "learn" ? "on" : ""}" data-ag="view" data-v="learn">📝 Aprendo</button>
     <button class="${ui.view === "me" ? "on" : ""}" data-ag="view" data-v="me">🧠 Tú</button>
   </div>`;
 }
@@ -709,6 +759,41 @@ function skipSection(d, C) {
   </div>`;
 }
 
+/** 📝 Aprendo: nivel que crece, calendario, «Me di cuenta» y lo que te frena. */
+function viewLearn(d, C) {
+  const { list, locked, level: L } = discoveries(d, { now: C.now, settings: C.settings });
+  // NUEVO dura 3 días desde que lo ves por primera vez
+  if (rememberSeen(d, list, C.now)) saveAgenda(d);
+  const cal = journalCalendar(d, { now: C.now, settings: C.settings });
+  const today = cal[cal.length - 1];
+  const calColors = ["rgba(255,255,255,.06)", "#1f4d3d", "#2b7a5c", "#36d399"];
+  const pct = Math.round(L.progress * 100);
+  const dots = (n) => [1, 2, 3].map((i) => (i <= n ? "●" : "○")).join("");
+  return `
+    <div class="agPc agLv">
+      <div class="agLvTop">
+        <div class="agLvRing" style="background:conic-gradient(#36d399 0 ${pct}%,rgba(255,255,255,.1) ${pct}% 100%)"><i>${L.level.emoji}</i></div>
+        <div style="flex:1;min-width:0">
+          <b>${esc(L.level.name)} · nivel ${L.level.n}</b>
+          <div class="agMuted">${L.days} ${L.days === 1 ? "día anotado" : "días anotados"} · ${L.entries} ${L.entries === 1 ? "entrada" : "entradas"}${L.streak ? ` · racha 🔥 ${L.streak} ${L.streak === 1 ? "día" : "días"}` : ""}</div>
+          <div class="agLvBar"><i style="width:${pct}%"></i></div>
+          <div class="agMuted">${L.next ? `${L.daysToNext} ${L.daysToNext === 1 ? "día" : "días"} más anotando (3+ cosas al día) y llego a ${L.next.emoji} ${esc(L.next.name.toLowerCase())}` : "Ya estoy en el nivel más alto. Sigue contándome y afino lo que sé."}</div>
+        </div>
+      </div>
+      <div class="agPt" style="margin-top:10px"><span>Últimos 14 días</span><span class="agMuted">hoy cubriste ${Math.round((today.coverage || 0) * 100)}%</span></div>
+      <div class="agCal">${cal.map((c) => `<button class="agCalD${c.today ? " today" : ""}" data-ag="day" data-k="${esc(c.key)}" style="background:${calColors[c.level]}" title="${esc(c.key)}: ${c.n} ${c.n === 1 ? "entrada" : "entradas"}"></button>`).join("")}</div>
+      <div class="agMuted" style="margin-top:4px">Cada cuadro es un día: más verde = más anotado. Tócalo para ver ese día en el gráfico.</div>
+    </div>
+    <div class="agPc"><div class="agPt"><span>💡 Me di cuenta</span><span class="agMuted">últimas 4 semanas</span></div>
+      ${list.length ? list.map((x) => `<div class="agLrn">
+        <div><span>${x.icon} ${x.html}</span>${x.isNew ? `<span class="agNew2">NUEVO</span>` : ""}<span class="agConf2" title="Qué tan seguro estoy">${x.vote === 1 ? "✓" : dots(x.conf)}</span></div>
+        ${x.vote === 0 ? `<div class="agLrnB"><button class="agChip" data-ag="learn-vote" data-id="${esc(x.id)}" data-v="1">👍 Es cierto</button><button class="agChip" data-ag="learn-vote" data-id="${esc(x.id)}" data-v="-1">👎 No es así</button></div>` : ""}
+      </div>`).join("") : `<div class="agMuted">Todavía no me doy cuenta de nada: anota lo que vas haciendo y tus «no pude…» unos días y aquí van apareciendo.</div>`}
+      ${locked.map((l) => `<div class="agLrn lock">🔒 ${esc(l.text)}</div>`).join("")}
+    </div>
+    ${journalSection(d, C)}`;
+}
+
 function viewMe(d, C) {
   const like = likeness(d.feedback, C.now);
   const auto = autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now: C.now });
@@ -724,7 +809,6 @@ function viewMe(d, C) {
       <div class="agMuted">${like != null ? "De las horas que te propongo, cuántas aceptas o cumples sin mover (últimos 30 días)." : "Cuando aceptes, muevas o termines algunas tareas, te digo cuánto me parezco a ti."}<br/>Esta semana cerraste <b>${doneWeek.length}</b> ${doneWeek.length === 1 ? "cosa" : "cosas"}.</div>
     </div>
     ${energySection(d, C)}
-    ${journalSection(d, C)}
     ${skipSection(d, C)}
     ${proposalCard(d)}
     ${areas.map(([a, title]) => {
@@ -777,12 +861,12 @@ export function renderAgenda(state, ctx = {}) {
   const C = buildCtx(d, state, Date.now());
   if (Date.now() - ui.lastPlan > 60000) replan(d, C);
   const place = currentPlace(d, C.now);
-  const body = ui.view === "chat" ? viewChat(d, C) : ui.view === "me" ? viewMe(d, C) : viewDay(d, C, place, ctx);
+  const body = ui.view === "chat" ? viewChat(d, C) : ui.view === "me" ? viewMe(d, C) : ui.view === "learn" ? viewLearn(d, C) : viewDay(d, C, place, ctx);
   return `${styles()}<div class="agWrap">
     ${headerBar(d, C, place)}
     ${ui.error ? `<div class="agErr">${esc(ui.error)}</div>` : ""}
     ${body}
-    ${ui.view !== "me" ? dock(place) : ""}
+    ${ui.view !== "me" && ui.view !== "learn" ? dock(place) : ""}
     ${ui.open ? taskSheet(d, C) : ""}
     ${ui.openTrk ? trackerSheet(d, C) : ""}
   </div>`;
@@ -850,6 +934,8 @@ export function applyReply(d, r, C, now = Date.now()) {
   return msg;
 }
 
+const lowerFirst = (s) => { s = String(s || ""); return s.charAt(0).toLowerCase() + s.slice(1); };
+
 function markDone(d, t, now, actual = null) {
   const measured = t.startedAt && now - t.startedAt > 60000 && now - t.startedAt < 10 * 3600000 ? Math.round((now - t.startedAt) / 60000) : null;
   t.status = "done";
@@ -888,6 +974,23 @@ export function wireAgenda(root, ctx) {
     return res;
   };
 
+  /** Abre la bitácora de hoy lista para escribir lo de esa hora. */
+  function prefillJr(ts) {
+    ui.jrAt = Number.isFinite(ts) && ts < Date.now() ? ts : null;
+    ui.view = "day";
+    ui.day = null;
+    ui.blocking = null;
+    if (!ui.jrDraft.trim()) ui.jrDraft = "Estuve ";
+    rerender();
+    setTimeout(() => {
+      const inp = document.getElementById("agJrMsg");
+      if (!inp) return;
+      inp.scrollIntoView({ block: "center" });
+      inp.focus();
+      try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (_e) {}
+    }, 30);
+  }
+
   async function send(text) {
     text = String(text || "").trim();
     if (!text || ui.busy) return;
@@ -907,7 +1010,7 @@ export function wireAgenda(root, ctx) {
         facts: d.facts, auto: autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now }),
         factor: C.factor, energyNow: energyNow(C), chat: liveChat(d).slice(0, -1), segments: C.segmentsFor(C.today),
         trackerLines: trackerPromptLines((d.trackers || []).filter((t) => t && !t.deleted), now),
-        journalLines: journalPromptLines(d.journal || [], d.tasks, now),
+        journalLines: [...journalPromptLines(d.journal || [], d.tasks, now), ...(() => { const l = learnedPromptLines(d, { now, settings: C.settings }); return l.length ? ["Lo que aprendí de su bitácora:", ...l] : []; })()],
       });
       prompt.text = text;
       const r = await askAgenda(prompt);
@@ -941,9 +1044,13 @@ export function wireAgenda(root, ctx) {
       ui.jrDraft = "";
       const msg = withData((d, now) => {
         d.journal = d.journal || [];
-        const e = makeEntry({ text }, d, now);
+        const at = ui.jrAt && ui.jrAt < now ? ui.jrAt : null;
+        ui.jrAt = null;
+        const e = makeEntry({ text, ts: at || now }, d, now);
         if (!e) return "";
         d.journal.push(e);
+        d.journal.sort((a, b) => a.ts - b.ts);
+        if (at) { ui.blocking = e.kind === "blocked" ? e.id : null; return `📝 Anotado a las ${hm(minOfDay(at))}`; }
         const t = e.taskId ? d.tasks.find((x) => x.id === e.taskId) : null;
         if (e.kind === "blocked") { ui.blocking = e.id; return ""; }
         ui.blocking = null;
@@ -1121,6 +1228,61 @@ export function wireAgenda(root, ctx) {
         withData((d, now) => { const e = (d.journal || []).find((x) => x.id === id); if (e) { e.deleted = true; e.updatedAt = now; } if (ui.blocking === id) ui.blocking = null; }, { plan: false });
         break;
       case "jr-all": ui.jrAll = !ui.jrAll; rerender(); break;
+      case "jr-pin": ui.openPin = ui.openPin === id ? null : id; rerender(); break;
+      case "jr-gap": prefillJr(dateAt(b.dataset.k, Number(b.dataset.m)).getTime()); break;
+      case "jr-at-clear": ui.jrAt = null; rerender(); break;
+      case "nd-skip": withData((d, now) => answerNudge(d, b.dataset.key, "skip", now), { plan: false }); break;
+      case "nd-yes":
+        withData((d, now) => {
+          answerNudge(d, b.dataset.key, "done", now);
+          const t = d.tasks.find((x) => x.id === id);
+          if (!t) return;
+          const e = makeEntry({ text: `Terminé ${lowerFirst(t.text)}`, kind: "done" }, d, now);
+          if (e) { e.taskId = t.id; d.journal = d.journal || []; d.journal.push(e); }
+          if (isOpen(t)) markDone(d, t, now);
+        });
+        ctx.toast?.("✓ Bien ahí. Anotado");
+        break;
+      case "nd-no":
+        withData((d, now) => {
+          answerNudge(d, b.dataset.key, "no", now);
+          const t = d.tasks.find((x) => x.id === id);
+          if (!t) return;
+          const e = makeEntry({ text: `No pude ${lowerFirst(t.text)}`, kind: "blocked" }, d, now);
+          if (e) { e.taskId = t.id; d.journal = d.journal || []; d.journal.push(e); ui.blocking = e.id; }
+        }, { plan: false });
+        break;
+      case "nd-gap": {
+        const a = GAP_ANSWERS.find((x) => x.id === b.dataset.a);
+        if (!a) break;
+        withData((d, now) => {
+          answerNudge(d, b.dataset.key, "done", now);
+          const from = Number(b.dataset.m);
+          const ts = Math.max(dateAt(dayKey(now), Math.round((from + minOfDay(now)) / 2)).getTime(), now - 90 * 60000);
+          const e = makeEntry({ text: a.text, ts }, d, now);
+          if (e) { d.journal = d.journal || []; d.journal.push(e); d.journal.sort((x, y) => x.ts - y.ts); }
+        }, { plan: false });
+        ctx.toast?.("📝 Anotado");
+        break;
+      }
+      case "nd-write": {
+        const from = Number(b.dataset.m);
+        const nowMs = Date.now();
+        withData((d, now) => answerNudge(d, b.dataset.key, "done", now), { plan: false });
+        prefillJr(Math.max(dateAt(dayKey(nowMs), Math.round((from + minOfDay(nowMs)) / 2)).getTime(), nowMs - 90 * 60000));
+        break;
+      }
+      case "nd-yday": {
+        const from = Number(b.dataset.m);
+        withData((d, now) => answerNudge(d, b.dataset.key, "done", now), { plan: false });
+        const sleep = parseHM(loadAgenda().settings?.sleep, 1380) || 1380;
+        prefillJr(dateAt(b.dataset.k, Math.round((from + Math.max(sleep, from + 60)) / 2)).getTime());
+        break;
+      }
+      case "learn-vote":
+        withData((d, now) => voteLearned(d, id, Number(b.dataset.v), now), { plan: false });
+        ctx.toast?.(Number(b.dataset.v) > 0 ? "👍 Lo tengo por seguro" : "👎 Listo, lo descarto");
+        break;
       case "jr-try": {
         const m = Number(b.dataset.m);
         const text = b.dataset.t || "";
@@ -1295,7 +1457,7 @@ function styles() {
   .agBat::after{content:"";position:absolute;right:-4px;top:3px;width:2px;height:4px;background:rgba(255,255,255,.7);border-radius:1px}
   .agBat i{display:block;height:100%;border-radius:1px}
   .agSeg,.agScope{display:flex;gap:4px;padding:3px;border-radius:12px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1)}
-  .agSeg button,.agScope button{flex:1;border:0;background:transparent;color:inherit;font-size:13px;padding:7px;border-radius:9px;opacity:.65;cursor:pointer;font-weight:600}
+  .agSeg button,.agScope button{flex:1;border:0;background:transparent;color:inherit;font-size:12.5px;padding:7px 2px;white-space:nowrap;border-radius:9px;opacity:.65;cursor:pointer;font-weight:600}
   .agSeg .on,.agScope .on{background:rgba(124,92,255,.28);opacity:1;font-weight:800}
   .agScope button{font-size:12px;padding:5px}
   .agWeek{display:flex;gap:4px;align-items:stretch}
@@ -1454,6 +1616,32 @@ function styles() {
   .agJrBarL{width:150px;flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .agJrBarB{flex:1;height:9px;border-radius:5px;background:rgba(255,255,255,.06);overflow:hidden}
   .agJrBarB i{display:block;height:100%;background:#fb7185;border-radius:5px}
+  .agPin{position:absolute;right:4px;z-index:5;max-width:62%;display:block;text-align:left;font-size:10.5px;line-height:16px;padding:0 7px;border-radius:999px;background:#152131;border:1px solid rgba(56,189,248,.55);color:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;font-family:inherit}
+  .agPin.b{border-color:#fb7185;background:#2a1820;color:#fda4af}
+  .agPin.d{border-color:#fbbf24;background:#2a2414}
+  .agPinTip{z-index:6;max-width:78%}
+  .agPinTip.b{border-color:#fb7185}
+  .agGap{position:absolute;left:38px;right:0;z-index:1;border:0;border-left:3px dashed rgba(255,255,255,.3);background:repeating-linear-gradient(135deg,rgba(255,255,255,.05) 0 6px,transparent 6px 12px);color:inherit;text-align:left;padding:3px 8px;cursor:pointer;font-family:inherit;overflow:hidden}
+  .agGap span{font-size:10.5px;opacity:.75}
+  .agGap small{display:block;font-size:10px;opacity:.7}
+  .agNd{position:relative;padding:9px 26px 9px 10px;border-radius:14px;background:rgba(251,191,36,.08);border:1px solid rgba(251,191,36,.4);font-size:12.5px;line-height:1.45}
+  .agNd.t{background:rgba(251,113,133,.07);border-color:rgba(251,113,133,.45)}
+  .agNdB{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+  .agNdX{position:absolute;top:4px;right:6px;background:none;border:0;color:inherit;opacity:.45;font-size:16px;cursor:pointer}
+  .agJrAt{font-size:12px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .agLvTop{display:flex;align-items:center;gap:12px}
+  .agLvRing{width:62px;height:62px;flex:none;border-radius:50%;display:grid;place-items:center}
+  .agLvRing i{width:50px;height:50px;border-radius:50%;background:#12121f;display:grid;place-items:center;font-style:normal;font-size:24px}
+  .agLvBar{height:8px;border-radius:4px;background:rgba(255,255,255,.08);overflow:hidden;margin:6px 0 3px}
+  .agLvBar i{display:block;height:100%;background:#36d399;border-radius:4px}
+  .agCal{display:grid;grid-template-columns:repeat(14,1fr);gap:3px}
+  .agCalD{height:20px;border-radius:4px;border:0;padding:0;cursor:pointer}
+  .agCalD.today{outline:1.5px solid rgba(255,255,255,.8)}
+  .agLrn{padding:8px 0;border-top:1px solid rgba(255,255,255,.07);font-size:12.5px;line-height:1.45}
+  .agLrn.lock{opacity:.5}
+  .agNew2{font-size:9.5px;font-weight:900;background:#36d399;color:#05210f;border-radius:6px;padding:1px 5px;margin-left:5px;vertical-align:1px}
+  .agConf2{float:right;margin-left:6px;font-size:10px;letter-spacing:1px;opacity:.75}
+  .agLrnB{display:flex;gap:5px;margin-top:5px}
   .agTrk{padding:10px 12px;border-radius:14px;background:rgba(245,158,11,.07);border:1px solid rgba(245,158,11,.3);display:flex;flex-direction:column;gap:6px}
   .agTrk--empty{padding:4px 12px;background:transparent;border-style:dashed}
   .agTrkTop{display:flex;justify-content:space-between;align-items:center}

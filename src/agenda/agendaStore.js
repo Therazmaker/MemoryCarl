@@ -12,6 +12,8 @@
  *   chat:     [{ id, ts, role: "user" | "carl", text, taskIds? }]
  *   trackers: [{ id, text, emoji, minutes, needs, energy, startDay, days, logs: [{ id, ts }], status, updatedAt, deleted? }]  ← 📌 seguimiento de varios días
  *   journal:  [{ id, ts, text, kind: now|start|done|blocked|distracted, thing, reasons[], note?, place?, energy?, prev?, taskId?, updatedAt, deleted? }]  ← 📝 bitácora
+ *   learned:  [{ id, firstSeen, vote: 1 | -1 | 0, updatedAt }]          ← 💡 lo que la bitácora descubrió (NUEVO / 👍 / 👎)
+ *   nudges:   [{ id, key, ts, answer: "done" | "no" | "skip", updatedAt }]  ← avisos de la bitácora ya respondidos
  *   settings: { wake, sleep, workStart, workEnd, workDays, commuteMin, walkMin, flexibleWork }
  * }
  * Se sube a Supabase como módulo "agenda" y se une por id al bajar.
@@ -21,10 +23,10 @@ import { markAppStateChanged } from "../services/syncOutbox.js";
 import { DEFAULT_SETTINGS, mergeById, uid } from "./agendaEngine.js";
 
 export const AGENDA_KEY = "memorycarl_agenda_v1";
-const LISTS = ["tasks", "places", "checks", "facts", "feedback", "worklog", "chat", "trackers", "journal"];
-const LIMITS = { places: 1500, checks: 800, feedback: 1500, worklog: 1500, chat: 300, facts: 300, tasks: 1500, trackers: 200, journal: 4000 };
+const LISTS = ["tasks", "places", "checks", "facts", "feedback", "worklog", "chat", "trackers", "journal", "learned", "nudges"];
+const LIMITS = { places: 1500, checks: 800, feedback: 1500, worklog: 1500, chat: 300, facts: 300, tasks: 1500, trackers: 200, journal: 4000, learned: 200, nudges: 400 };
 
-const empty = () => ({ tasks: [], places: [], checks: [], facts: [], feedback: [], worklog: [], chat: [], trackers: [], journal: [], settings: { ...DEFAULT_SETTINGS }, settingsAt: 0 });
+const empty = () => ({ tasks: [], places: [], checks: [], facts: [], feedback: [], worklog: [], chat: [], trackers: [], journal: [], learned: [], nudges: [], settings: { ...DEFAULT_SETTINGS }, settingsAt: 0 });
 
 export function loadAgenda() {
   try {
