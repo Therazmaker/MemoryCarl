@@ -9,7 +9,7 @@ import { dayGaps, pickNudge } from "../src/agenda/journalLearn.js";
 import {
   activityKey, activityText, assignActivity, activitySpans, currentActivity, durationToAsk, answerDuration, stopCurrent,
   typicalDurations, limitFor, timeStats, buildActivityPrompt, parseActivityReply, applyActivityReply, durationOptions, guessEmoji,
-  learnHabits, isHabitFor, habitSuggestions, habitPromptLines,
+  learnHabits, isHabitFor, habitSuggestions, habitPromptLines, isSleepText, SLEEP_ACT,
 } from "../src/agenda/journalActivity.js";
 
 const at = (key, h, m = 0) => dateAt(key, h * 60 + m).getTime();
@@ -232,4 +232,48 @@ test("Aviso: la tarea de tu costumbre cuenta como hecha si escribiste esa activi
   d.tasks.push({ id: "tk", text: "Cocinar algo rico", emoji: "🍳", minutes: 30, status: "pending", accepted: true, plannedAt: new Date(at("2026-12-10", 19)).toISOString(), source: `habit:${cookAct}` });
   add(d, "2026-12-10", 19, 5, "cocinando");
   assert.notEqual(pickNudge(d, { now: at("2026-12-10", 20, 0), settings: S })?.kind, "task");
+});
+
+test("«Me voy a dormir» cierra lo anterior y no pregunta «¿cuánto te demoró?»", () => {
+  for (const t of ["me voy a dormir", "A dormir", "me acuesto", "Buenas noches", "voy a dormir ya", "me voy a la cama"]) assert.ok(isSleepText(t), t);
+  for (const t of ["cocinando", "viendo tiktok", "ordenando el cuarto"]) assert.ok(!isSleepText(t), t);
+  const d = { journal: [], activities: [] };
+  const tv = add(d, "2026-12-13", 22, 0, "viendo una serie");
+  const zz = add(d, "2026-12-13", 23, 10, "me voy a dormir");
+  assert.equal(zz.act, SLEEP_ACT);
+  // De noche y a la mañana siguiente (8 h después) sigue durmiendo, sin preguntar
+  for (const now of [at("2026-12-13", 23, 40), at("2026-12-14", 7, 10)]) {
+    const sp = activitySpans(d.journal, now);
+    assert.deepEqual([sp[0].e.id, sp[0].status, sp[0].dur], [tv.id, "ok", 70], "lo de antes se cierra a la hora de dormir");
+    assert.equal(sp[1].status, "open");
+    assert.equal(durationToAsk(d.journal, now), null);
+    assert.equal(currentActivity(d.journal, now).e.id, zz.id);
+  }
+  // Al escribir en la mañana, dormir se cierra ahí
+  add(d, "2026-12-14", 7, 30, "desayunando");
+  const sp = activitySpans(d.journal, at("2026-12-14", 7, 40));
+  assert.deepEqual([sp[1].status, sp[1].dur], ["ok", 500]);
+  assert.equal(durationToAsk(d.journal, at("2026-12-14", 7, 40)), null);
+  // Las variantes son la misma actividad
+  const bn = add(d, "2026-12-14", 23, 0, "buenas noches");
+  assert.equal(bn.act, SLEEP_ACT);
+  assert.equal(d.activities.filter((a) => a.id === SLEEP_ACT).length, 1);
+});
+
+test("Dormir sin escribir nada en más de 16 h queda sin tiempo, pero tampoco pregunta", () => {
+  const d = { journal: [], activities: [] };
+  add(d, "2026-12-13", 23, 0, "a dormir");
+  const now = at("2026-12-14", 17, 0);
+  assert.equal(activitySpans(d.journal, now)[0].status, "unknown");
+  assert.equal(durationToAsk(d.journal, now), null);
+});
+
+test("Dormir termina con lo primero que escribes al despertar, aunque sea un «no pude»", () => {
+  const d = { journal: [], activities: [] };
+  add(d, "2026-12-13", 23, 0, "me voy a dormir");
+  add(d, "2026-12-14", 7, 0, "No pude levantarme");
+  add(d, "2026-12-14", 7, 40, "desayunando");
+  const sp = activitySpans(d.journal, at("2026-12-14", 8, 0));
+  assert.deepEqual([sp[0].status, sp[0].dur], ["ok", 480]);
+  assert.equal(currentActivity(d.journal, at("2026-12-14", 8, 0)).e.text, "desayunando");
 });
