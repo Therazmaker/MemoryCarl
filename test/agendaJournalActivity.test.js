@@ -195,3 +195,41 @@ test("💡 Para hoy: sugiere lo de este tipo de día, y no lo hecho, lo agendado
   d.nudges = [{ id: "n", key: eat.key, ts: thu, answer: "skip" }];
   assert.ok(!habitSuggestions(d, { now: thu, settings: S }).some((x) => x.label === "Comiendo"));
 });
+
+test("⭐ Lo importante entra solo a tu día (una vez), y escribirlo lo cumple", async () => {
+  const { toggleImportant, importantToSchedule, taskForActivity, isStrongHabit, importantPromptLines, dayTypeOf } = await import("../src/agenda/journalActivity.js");
+  const d = weeks();
+  const thu = at("2026-12-10", 9);
+  const cookAct = d.journal.find((e) => e.text === "cocinando").act;
+  const cook = learnHabits(d, { now: thu, settings: S }).find((h) => h.act === cookAct);
+  assert.ok(isStrongHabit(cook, "week"), "7 de 8 días: candidato a ⭐");
+  assert.deepEqual(importantToSchedule(d, { now: thu, settings: S }), [], "sin ⭐ no se agrega nada solo");
+  assert.equal(toggleImportant(d, cookAct, "week", thu), true);
+  assert.equal(dayTypeOf("2026-12-10", S), "week");
+  const list = importantToSchedule(d, { now: thu, settings: S });
+  assert.deepEqual(list.map((x) => [x.label, x.at]), [["Cocinando", 19 * 60]]);
+  assert.match(importantPromptLines(d)[0], /⭐ Cocinando: importante los días de semana/);
+  // El sábado no: es importante solo entre semana
+  assert.deepEqual(importantToSchedule(d, { now: at("2026-12-12", 9), settings: S }), []);
+  // Una vez agregado (queda la marca), no se repite
+  d.nudges = [{ id: "n1", key: list[0].key, ts: thu, answer: "auto" }];
+  assert.deepEqual(importantToSchedule(d, { now: thu, settings: S }), []);
+  // Con la tarea en el día, escribir «estoy cocinando» la cumple
+  d.tasks.push({ id: "tk", text: "Cocinando", status: "pending", plannedAt: new Date(at("2026-12-10", 19)).toISOString(), source: `habit:${cookAct}`, important: true });
+  const e = add(d, "2026-12-10", 18, 50, "estoy cocinando");
+  assert.equal(taskForActivity(d, e)?.id, "tk");
+  // Si ya pasó hace más de 2 h, no la agrega
+  d.nudges = [];
+  d.tasks = [];
+  d.journal = d.journal.filter((x) => x !== e);
+  assert.deepEqual(importantToSchedule(d, { now: at("2026-12-10", 21, 30), settings: S }), []);
+  assert.equal(importantToSchedule(d, { now: at("2026-12-10", 20, 30), settings: S }).length, 1, "1 h 30 tarde todavía se agrega");
+});
+
+test("Aviso: la tarea de tu costumbre cuenta como hecha si escribiste esa actividad", () => {
+  const d = weeks();
+  const cookAct = d.journal.find((e) => e.text === "cocinando").act;
+  d.tasks.push({ id: "tk", text: "Cocinar algo rico", emoji: "🍳", minutes: 30, status: "pending", accepted: true, plannedAt: new Date(at("2026-12-10", 19)).toISOString(), source: `habit:${cookAct}` });
+  add(d, "2026-12-10", 19, 5, "cocinando");
+  assert.notEqual(pickNudge(d, { now: at("2026-12-10", 20, 0), settings: S })?.kind, "task");
+});
