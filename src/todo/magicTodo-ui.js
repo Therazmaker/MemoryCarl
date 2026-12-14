@@ -7,6 +7,7 @@
  * tardas de verdad, cuánto detalle te sirve y qué pasos sueles agregar o quitar.
  */
 
+import { resolveGeminiModel } from "../ai/geminiModels.js";
 import {
   DETAIL_LEVELS, MAX_DEPTH, createTask, findNode, toggleNode, editNode, deleteNode, addStep, moveNode,
   applyBreakdown, estimateMinutes, progress, historyEntry, learnings, buildBreakdownPrompt, parseBreakdown,
@@ -203,7 +204,7 @@ function aiKeys() {
   const c = getClaudeSettings() || {};
   let g = {};
   try { g = getNeuroChatSettings() || {}; } catch (_e) {}
-  return { claude: { apiKey: c.apiKey || "", model: c.model }, gemini: { apiKey: (g.apiKey || "").trim().length > 8 ? g.apiKey : "", model: g.model || "gemini-2.5-flash" } };
+  return { claude: { apiKey: c.apiKey || "", model: c.model }, gemini: { apiKey: (g.apiKey || "").trim().length > 8 ? g.apiKey : "", model: resolveGeminiModel(g.model) } };
 }
 
 /** Pide los pasos a la IA: Claude y, si falla, Gemini. */

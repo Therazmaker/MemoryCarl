@@ -8,6 +8,7 @@
  * y qué desregula). No diagnostica.
  */
 
+import { resolveGeminiModel } from "../ai/geminiModels.js";
 import { STATES, SIGNALS, FACTORS, detectLocal, autoFactors, dailyView, patterns, signalCounts, parseTdhaReply, tdhaSystemPrompt, factorInfo, signalInfo, hookStatus, hookSpending, hookStats, forgetStats, forgetInfo, FORGET_KINDS } from "./tdhaEngine.js";
 import { loadTdha, addEntry, updateEntry, deleteEntry, pushChat, clearChat, upsertHook, updateHook, deleteHook, addForget, updateForget, deleteForget, activeTest, startTest, addTestQuestion, answerTestQuestion, finishTest, cancelTest, setInsightStatus, deleteInsight } from "./tdhaStore.js";
 import { TEST_FOCUS, INSIGHT_KINDS, MAX_QUESTIONS, buildDataDigest, pastQuestions, testSystemPrompt, buildTestTurn, parseTestReply, insightsPromptBlock } from "./tdhaTest.js";
@@ -382,7 +383,7 @@ async function askTest(testId, { forceFinish = false } = {}) {
   const system = testSystemPrompt();
   const tries = [];
   if (c.apiKey) tries.push(() => callClaude([{ role: "system", content: system }, { role: "user", content: user }], c.apiKey, c.model));
-  if ((g.apiKey || "").trim().length > 8) tries.push(() => geminiJson({ system, user, apiKey: g.apiKey, model: g.model || "gemini-2.5-flash" }));
+  if ((g.apiKey || "").trim().length > 8) tries.push(() => geminiJson({ system, user, apiKey: g.apiKey, model: resolveGeminiModel(g.model) }));
   if (!tries.length) return { error: "El test necesita IA: configura la clave de Claude (o Gemini) en Ajustes." };
   let lastErr = "";
   for (const run of tries) {
@@ -436,7 +437,7 @@ async function askAi(text) {
   const system = `${tdhaSystemPrompt()}\n\nHoy: ${now.toLocaleString("es-PE", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}.\nÚltimos días:\n${recentDays || "(sin registros)"}\nPatrones: ${pat}${insightsPromptBlock(insights)}\nConversación reciente:\n${history || "(nueva)"}`;
   const tries = [];
   if (c.apiKey) tries.push(() => callClaude([{ role: "system", content: system }, { role: "user", content: text }], c.apiKey, c.model));
-  if ((g.apiKey || "").trim().length > 8) tries.push(() => geminiJson({ system, user: text, apiKey: g.apiKey, model: g.model || "gemini-2.5-flash" }));
+  if ((g.apiKey || "").trim().length > 8) tries.push(() => geminiJson({ system, user: text, apiKey: g.apiKey, model: resolveGeminiModel(g.model) }));
   for (const run of tries) {
     try { const r = parseTdhaReply(await run()); if (r) return r; } catch (_e) { /* siguiente */ }
   }

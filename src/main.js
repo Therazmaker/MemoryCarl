@@ -1,3 +1,4 @@
+import { resolveGeminiModel, geminiModelOptionsHtml } from "./ai/geminiModels.js";
 import './finance/finance_core_v2.js?v=2109';
 import { buildPools, expensePoolId, expensesWithoutPool, resolvePoolRootId, poolExpiryOf, suggestPoolExpiry, stalePools, localDay } from './finance/finance_pools.js';
 // Si se llega aquí, todos los módulos cargaron bien (lo revisa el vigilante de index.html)
@@ -2936,7 +2937,7 @@ let state = {
   shoppingAiDayDate: load(LS.shoppingAiDayDate, ""),
   // Tarot Settings
   tarotGeminiKey: load(LS.tarotGeminiKey, ""),
-  tarotGeminiModel: load(LS.tarotGeminiModel, "gemini-2.0-flash"),
+  tarotGeminiModel: load(LS.tarotGeminiModel, ""),
 };
 
 normalizeHouse();
@@ -16860,8 +16861,7 @@ function openChefSettingsModal() {
           <div>
             <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">Modelo Gemini</label>
             <select id="chefGeminiModel" class="input">
-              <option value="gemini-2.5-flash" ${s.geminiModel==="gemini-2.5-flash"?"selected":""}>Gemini 2.5 Flash (Ultrarrápido / Recomendado)</option>
-              <option value="gemini-2.5-pro" ${s.geminiModel==="gemini-2.5-pro"?"selected":""}>Gemini 2.5 Pro (Máximo Razonamiento)</option>
+              ${geminiModelOptionsHtml(s.geminiModel)}
             </select>
           </div>
 
@@ -16948,7 +16948,7 @@ function openChefSettingsModal() {
   // Test Gemini
   modal.querySelector("#btnTestChefGemini")?.addEventListener("click", async () => {
     const key = modal.querySelector("#chefGeminiKey")?.value?.trim();
-    const model = modal.querySelector("#chefGeminiModel")?.value?.trim() || "gemini-2.5-flash";
+    const model = resolveGeminiModel(modal.querySelector("#chefGeminiModel")?.value);
     const statusDiv = modal.querySelector("#chefSettingsStatus");
     if (!key) {
       statusDiv.style.display = "block";
@@ -17036,7 +17036,7 @@ function openChefSettingsModal() {
   modal.querySelector("#btnSaveChefSettings")?.addEventListener("click", () => {
     const selectedProvider = modal.querySelector('input[name="chefProvider"]:checked')?.value || "gemini";
     const geminiApiKey = modal.querySelector("#chefGeminiKey")?.value?.trim() || "";
-    const geminiModel = modal.querySelector("#chefGeminiModel")?.value?.trim() || "gemini-2.5-flash";
+    const geminiModel = resolveGeminiModel(modal.querySelector("#chefGeminiModel")?.value);
     const claudeApiKey = modal.querySelector("#chefClaudeKey")?.value?.trim() || "";
     const claudeModel = modal.querySelector("#chefClaudeModel")?.value?.trim() || "claude-haiku-4-5";
     const ollamaApiKey = modal.querySelector("#chefOllamaKey")?.value?.trim() || "";

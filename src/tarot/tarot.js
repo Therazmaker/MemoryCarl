@@ -1,6 +1,7 @@
 /**
  * MemoryCarl - Tarot Module (Vista de página completa)
  */
+import { resolveGeminiModel, getPreferredGeminiModel, geminiModelOptionsHtml } from "../ai/geminiModels.js";
 import { getOllamaSettings, isOllamaConfigured } from "../services/ollamaClient.js";
 
 const MAJOR_ARCANA = [
@@ -181,7 +182,7 @@ export function viewTarot() {
   // ── PANTALLA PRINCIPAL ──
   const recentReadings = log.slice(-3).reverse();
   const k = window.state?.tarotGeminiKey || "";
-  const m = window.state?.tarotGeminiModel || "gemini-2.0-flash";
+  const m = resolveGeminiModel(window.state?.tarotGeminiModel || getPreferredGeminiModel());
 
   return `
     <div class="tarotPage">
@@ -195,9 +196,7 @@ export function viewTarot() {
             <div style="font-size:12px; font-weight:700; color:rgba(255,255,255,0.5); text-transform:uppercase; margin-bottom:12px;">Motor de IA (Gemini)</div>
             <input type="password" id="tarotGeminiKey" class="tarotTextarea" placeholder="AIza... (Google Gemini API Key)" style="height:40px; min-height:40px; margin-bottom:12px;" value="${escapeHtml(k)}">
             <select id="tarotGeminiModel" class="tarotSelect" style="margin-bottom:12px;">
-              <option value="gemini-2.0-flash" ${m==="gemini-2.0-flash"?"selected":""}>Gemini 2.0 Flash ⚡ (Rápido, gratis)</option>
-              <option value="gemini-2.5-flash" ${m==="gemini-2.5-flash"?"selected":""}>Gemini 2.5 Flash 🧠 (Inteligente, gratis)</option>
-              <option value="gemini-2.5-pro" ${m==="gemini-2.5-pro"?"selected":""}>Gemini 2.5 Pro 👑 (El mejor, cuota gratis)</option>
+              ${geminiModelOptionsHtml(m)}
             </select>
             <div style="display:flex; gap:8px;">
               <button id="btnTarotSaveSettings" class="tarotMainBtn" style="flex:1; padding:10px;">Guardar</button>
@@ -331,11 +330,11 @@ Mi pregunta/tema es: ${q || "Lectura general"}`;
 
       // Gemini API Call
       const apiKey = window.state?.tarotGeminiKey;
-      const model = window.state?.tarotGeminiModel || "gemini-2.0-flash";
+      const model = resolveGeminiModel(window.state?.tarotGeminiModel || getPreferredGeminiModel());
       
       if (!apiKey) throw new Error("No has configurado tu API Key de Gemini. Toca el ícono ⚙️ en la pantalla principal del Tarot.");
 
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${apiKey}`;
       const payload = {
         contents: [
           { role: "user", parts: [{ text: systemPrompt + "\n\n" + userPrompt }] }

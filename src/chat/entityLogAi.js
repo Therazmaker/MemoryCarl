@@ -6,6 +6,7 @@
  * Motor: Claude Haiku → si no hay Claude, Gemini → si no, Ollama.
  */
 
+import { resolveGeminiModel } from "../ai/geminiModels.js";
 import { getClaudeSettings, isClaudeConfigured } from "../services/claudeClient.js";
 import { claudeCallParams, claudeReplyText } from "../services/claudeModels.js";
 import { getGeminiPremiumSettings, isGeminiPremiumConfigured } from "../services/geminiPremiumClient.js";
@@ -40,7 +41,7 @@ export function resolveAiEngine() {
   try {
     if (isGeminiPremiumConfigured()) {
       const s = getGeminiPremiumSettings();
-      return { kind: "gemini", label: "Gemini", apiKey: s.apiKey.trim(), model: s.model || "gemini-2.5-flash" };
+      return { kind: "gemini", label: "Gemini", apiKey: s.apiKey.trim(), model: resolveGeminiModel(s.model) };
     }
   } catch (_e) {}
   try {
