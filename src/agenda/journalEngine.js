@@ -43,8 +43,6 @@ export const shortReason = (id) => blockReasonLabel(id).replace(/^\S+\s/, "").sp
 
 /** Atajos para escribir menos: prellenan la caja. */
 export const QUICK = [
-  { kind: "start", prefix: "Empecé " },
-  { kind: "done", prefix: "Terminé " },
   { kind: "blocked", prefix: "No pude " },
   { kind: "distracted", prefix: "Me distraje " },
 ];

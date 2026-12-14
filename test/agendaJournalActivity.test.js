@@ -1,0 +1,197 @@
+/**
+ * agendaJournalActivity.test.js — Mi Día: lo que escribes en la bitácora dura hasta lo siguiente
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { dateAt, DEFAULT_SETTINGS } from "../src/agenda/agendaEngine.js";
+import { makeEntry } from "../src/agenda/journalEngine.js";
+import { dayGaps, pickNudge } from "../src/agenda/journalLearn.js";
+import {
+  activityKey, activityText, assignActivity, activitySpans, currentActivity, durationToAsk, answerDuration, stopCurrent,
+  typicalDurations, limitFor, timeStats, buildActivityPrompt, parseActivityReply, applyActivityReply, durationOptions, guessEmoji,
+  learnHabits, isHabitFor, habitSuggestions, habitPromptLines,
+} from "../src/agenda/journalActivity.js";
+
+const at = (key, h, m = 0) => dateAt(key, h * 60 + m).getTime();
+const S = { ...DEFAULT_SETTINGS, wake: "07:00", sleep: "23:00" };
+const add = (d, key, h, m, text) => { const e = makeEntry({ text, ts: at(key, h, m) }, d, at(key, h, m)); assignActivity(d, e, e.ts); d.journal.push(e); return e; };
+
+test("«cocinando», «estoy cocinando» y «cocinar» son la misma actividad (sin IA)", () => {
+  assert.equal(activityKey("cocinando"), activityKey("Estoy cocinando"));
+  assert.equal(activityKey("cocinando"), activityKey("cocinar"));
+  assert.equal(activityKey("viendo TikTok"), activityKey("estoy viendo tiktok"));
+  assert.notEqual(activityKey("lavando la ropa"), activityKey("lavando los platos"));
+  assert.equal(activityText("estoy cocinando."), "Cocinando");
+  assert.equal(guessEmoji("cocinando"), "🍳");
+  const d = { journal: [], activities: [] };
+  const a = add(d, "2026-12-12", 19, 0, "cocinando");
+  const b = add(d, "2026-12-13", 19, 0, "Estoy cocinando");
+  assert.equal(a.act, b.act);
+  assert.equal(d.activities.length, 1);
+});
+
+test("Dura hasta que escribes otra cosa; «no pude» no la corta", () => {
+  const d = { journal: [], activities: [] };
+  const cook = add(d, "2026-12-13", 19, 5, "cocinando");
+  add(d, "2026-12-13", 19, 30, "No pude lavarme el cabello");
+  add(d, "2026-12-13", 19, 50, "viendo tiktok");
+  const sp = activitySpans(d.journal, at("2026-12-13", 20, 10));
+  assert.equal(sp.length, 2, "el «no pude» es un momento, no una actividad");
+  assert.deepEqual([sp[0].status, sp[0].dur], ["ok", 45]);
+  assert.deepEqual([sp[1].status, sp[1].dur], ["open", 20]);
+  assert.equal(sp[0].e.id, cook.id);
+  assert.equal(currentActivity(d.journal, at("2026-12-13", 20, 10)).e.text, "viendo tiktok");
+});
+
+test("⏹ Ya terminé cierra lo de ahora; «Terminé…» también", () => {
+  const d = { journal: [], activities: [] };
+  add(d, "2026-12-13", 19, 5, "cocinando");
+  const r = stopCurrent(d.journal, at("2026-12-13", 19, 50));
+  assert.ok(r.stopped);
+  const sp = activitySpans(d.journal, at("2026-12-13", 21));
+  assert.deepEqual([sp[0].status, sp[0].dur], ["ok", 45]);
+  assert.equal(currentActivity(d.journal, at("2026-12-13", 21)), null);
+  assert.equal(stopCurrent(d.journal, at("2026-12-13", 21)), null);
+});
+
+test("Si quedó abierta demasiado es un olvido: no aprende, pregunta y el resto es hueco", () => {
+  const d = { journal: [], activities: [] };
+  const cook = add(d, "2026-12-13", 13, 0, "cocinando");
+  add(d, "2026-12-13", 19, 0, "viendo tiktok");
+  const now = at("2026-12-13", 19, 30);
+  let sp = activitySpans(d.journal, now);
+  assert.equal(sp[0].status, "ask");
+  assert.equal(typicalDurations(d.journal, now)[cook.act], undefined, "no aprende 6 h de cocina");
+  assert.equal(durationToAsk(d.journal, now).e.id, cook.id);
+  assert.equal(pickNudge(d, { now, settings: S })?.kind, undefined, "el aviso de hueco no tapa la pregunta (la UI pregunta primero)");
+  // Hueco: de 13:00 a 19:00 (no cuenta como cocinando)
+  assert.deepEqual(dayGaps(d, "2026-12-13", { now, settings: S }).gaps.map((g) => [g.start, g.end]), [[420, 780], [780, 1140]]);
+  answerDuration(d.journal, cook.id, 40, now);
+  sp = activitySpans(d.journal, now);
+  assert.deepEqual([sp[0].status, sp[0].dur], ["ok", 40]);
+  assert.equal(durationToAsk(d.journal, now), null);
+  assert.deepEqual(dayGaps(d, "2026-12-13", { now, settings: S }).gaps.map((g) => [g.start, g.end]), [[420, 780], [820, 1140]], "el resto queda como hueco hasta lo siguiente");
+});
+
+test("«No sé» no cuenta y «Sigo en eso» sigue contando", () => {
+  const d = { journal: [], activities: [] };
+  const w = add(d, "2026-12-13", 9, 0, "trabajando en el informe");
+  const now = at("2026-12-13", 12, 30);
+  const sp = activitySpans(d.journal, now);
+  assert.equal(sp[0].status, "ask");
+  assert.ok(sp[0].open);
+  assert.ok(currentActivity(d.journal, now), "sigue siendo lo de ahora hasta que respondas");
+  answerDuration(d.journal, w.id, "still", now);
+  assert.equal(activitySpans(d.journal, now + 3600000)[0].status, "open");
+  answerDuration(d.journal, w.id, "unknown", now + 3600000);
+  assert.equal(activitySpans(d.journal, now + 3600000)[0].status, "unknown");
+  assert.equal(timeStats(d, now + 3600000).rows.length, 0);
+});
+
+test("Lo normal se aprende: con 3+ veces, el límite se ajusta a ti", () => {
+  const d = { journal: [], activities: [] };
+  for (const [k, m] of [["2026-12-08", 30], ["2026-12-09", 40], ["2026-12-10", 35]]) {
+    add(d, k, 19, 0, "cocinando");
+    add(d, k, 19, m, "comiendo");
+  }
+  const now = at("2026-12-11", 8);
+  const typ = typicalDurations(d.journal, now);
+  const cook = d.journal[0].act;
+  assert.deepEqual(typ[cook], { n: 3, median: 35 });
+  assert.equal(limitFor(typ[cook]), 88);
+  assert.equal(limitFor(undefined), 180);
+  assert.ok(durationOptions(typ[cook]).includes(35));
+  // Ahora 2 h cocinando ya es raro para ti
+  add(d, "2026-12-11", 12, 0, "cocinando");
+  add(d, "2026-12-11", 14, 0, "comiendo");
+  assert.equal(activitySpans(d.journal, at("2026-12-11", 14, 30)).find((x) => x.start === at("2026-12-11", 12)).status, "ask");
+});
+
+test("⏱ En qué se te va el tiempo: minutos por actividad en 7 días", () => {
+  const d = { journal: [], activities: [] };
+  for (const k of ["2026-12-10", "2026-12-11", "2026-12-12"]) {
+    add(d, k, 19, 0, "viendo tiktok en la cama");
+    add(d, k, 20, 30, "cocinando");
+    const e = add(d, k, 21, 0, "comiendo");
+    e.endTs = at(k, 21, 20);
+  }
+  const st = timeStats(d, at("2026-12-13", 9), 7);
+  assert.equal(st.rows[0].label, "Viendo tiktok en la cama");
+  assert.equal(st.rows[0].min, 270);
+  assert.equal(st.rows[0].typical, 90);
+  assert.equal(st.rows.find((r) => r.label === "Cocinando").min, 90);
+  assert.equal(st.total, 270 + 90 + 60);
+});
+
+test("Haiku junta con una conocida, o le pone nombre a la nueva", () => {
+  const d = { journal: [], activities: [{ id: "cocinar", label: "Cocinar", emoji: "🍳", aliases: ["cocin"], source: "ia" }] };
+  const e = add(d, "2026-12-13", 19, 0, "haciendo la cena");
+  assert.notEqual(e.act, "cocinar", "por palabras no se parecen");
+  const p = buildActivityPrompt(e.text, d.activities);
+  assert.match(p.user, /cocinar: 🍳 Cocinar/);
+  assert.match(p.user, /haciendo la cena/);
+  assert.equal(parseActivityReply("nada"), null);
+  const r = parseActivityReply('Claro: {"id": "Cocinar", "label": "Cocinar", "emoji": "🍳"}');
+  assert.deepEqual(r, { id: "cocinar", label: "Cocinar", emoji: "🍳" });
+  assert.ok(applyActivityReply(d, e.id, r, 1));
+  assert.equal(e.act, "cocinar");
+  assert.ok(d.activities.find((a) => a.id === "cocinar").aliases.length >= 2);
+  // La próxima vez lo reconoce sin IA
+  const e2 = add(d, "2026-12-14", 19, 0, "haciendo la cena");
+  assert.equal(e2.act, "cocinar");
+  // Nueva: la provisional recibe el nombre bonito
+  const e3 = add(d, "2026-12-14", 20, 0, "lavando los platos");
+  applyActivityReply(d, e3.id, { id: "lavar-platos", label: "Lavar los platos", emoji: "🍽️" }, 2);
+  const a3 = d.activities.find((a) => a.id === e3.act);
+  assert.equal(a3.label, "Lavar los platos");
+  assert.equal(a3.source, "ia");
+});
+
+function weeks() {
+  // Lun 23 nov – Dom 13 dic 2026: entre semana cocina a las 19:00 casi siempre; el finde casi nunca
+  const d = { journal: [], activities: [], tasks: [] };
+  const week = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09"];
+  week.forEach((k, i) => {
+    add(d, k, 8, 0, "desayunando");
+    if (i !== 3) { add(d, k, 19, i % 2 ? 15 : 0, "cocinando"); add(d, k, 19, 50, "comiendo"); }
+  });
+  for (const k of ["2026-12-05", "2026-12-06", "2026-12-12"]) { add(d, k, 11, 0, "limpiando la casa"); add(d, k, 13, 0, "viendo una serie"); }
+  return d;
+}
+
+test("🔁 Aprende lo que sueles hacer, distinto entre semana y el finde", () => {
+  const d = weeks();
+  const now = at("2026-12-10", 9); // jueves
+  const hs = learnHabits(d, { now, settings: S });
+  const cook = hs.find((h) => h.label === "Cocinando");
+  assert.deepEqual([cook.week.days, cook.week.of], [7, 8]);
+  assert.equal(cook.week.at, 19 * 60);
+  assert.equal(cook.weekend, undefined);
+  assert.ok(isHabitFor(cook, "week"));
+  const clean = hs.find((h) => h.label === "Limpiando la casa");
+  assert.ok(isHabitFor(clean, "weekend"));
+  assert.ok(!isHabitFor(clean, "week"));
+  assert.ok(habitPromptLines(d, { now, settings: S }).some((l) => /Cocinando: días de semana 7\/8 días, ~19:00/.test(l)));
+});
+
+test("💡 Para hoy: sugiere lo de este tipo de día, y no lo hecho, lo agendado ni lo descartado", () => {
+  const d = weeks();
+  const thu = at("2026-12-10", 9);
+  let sug = habitSuggestions(d, { now: thu, settings: S });
+  assert.deepEqual(sug.map((x) => x.label), ["Cocinando", "Comiendo"], "en orden de hora");
+  assert.ok(sug.some((x) => x.label === "Cocinando" && x.at === 19 * 60 && x.type === "week"));
+  assert.ok(!sug.some((x) => x.label === "Desayunando"), "ya pasó la hora");
+  assert.ok(!sug.some((x) => x.label === "Limpiando la casa"), "eso es del finde");
+  // Sábado: limpiar sí, cocinar no
+  const sat = at("2026-12-12", 9);
+  const satSug = habitSuggestions(d, { now: sat, settings: S });
+  assert.ok(!satSug.some((x) => x.label === "Cocinando"));
+  // Ya en el día como tarea → no se repite
+  d.tasks.push({ id: "t1", text: "Cocinar", status: "pending", plannedAt: new Date(at("2026-12-10", 19)).toISOString(), source: "habit:" + sug.find((x) => x.label === "Cocinando").act });
+  sug = habitSuggestions(d, { now: thu, settings: S });
+  assert.ok(!sug.some((x) => x.label === "Cocinando"));
+  // Descartado hoy → no vuelve
+  const eat = sug.find((x) => x.label === "Comiendo");
+  d.nudges = [{ id: "n", key: eat.key, ts: thu, answer: "skip" }];
+  assert.ok(!habitSuggestions(d, { now: thu, settings: S }).some((x) => x.label === "Comiendo"));
+});
