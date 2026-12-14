@@ -8,6 +8,9 @@
  * Si algo queda abierto más de lo normal es un olvido: no se aprende de ese tiempo, se pregunta
  * «¿cuánto te demoró?» y el resto queda como hueco hasta que vuelves a escribir.
  *
+ * Dormir («me voy a dormir», «me acuesto», «buenas noches»…) es especial: cierra lo anterior a esa hora,
+ * dura hasta lo primero que escribes al despertar y nunca se pregunta «¿cuánto te demoró?».
+ *
  * Entrada (además de lo de journalEngine): act (id de la actividad), endTs?, endSrc?: "stop"|"asked",
  *   durUnknown?, stillAt? (dijiste «sigo en eso»)
  * Catálogo d.activities: [{ id, label, emoji, aliases: [claves locales], source: "local"|"ia", updatedAt }]
@@ -20,6 +23,15 @@ const MIN = 60000;
 export const DEFAULT_LIMIT_MIN = 180;
 /** Estas sí son actividades (duran); «no pude» y «terminé» son momentos. */
 export const isActivity = (e) => !!e && !e.deleted && (e.kind === "now" || e.kind === "start" || e.kind === "distracted");
+
+/** Dormir y sus variantes. */
+const SLEEP_RE = /\b(?:dormir|a\s+dormir|durmiendo|me\s+duermo|a\s+mimir|mimir|me\s+(?:voy\s+a\s+)?acuest\w*|acostarme|me\s+voy\s+a\s+la\s+cama|a\s+la\s+cama|buenas\s+noches|hasta\s+ma[nñ]ana|siesta)\b/;
+export const SLEEP_ACT = "dormir";
+/** Más que esto sin escribir nada ya no cuenta como dormir (se deja sin tiempo, sin preguntar). */
+export const SLEEP_MAX_MIN = 16 * 60;
+export const isSleepText = (text) => SLEEP_RE.test(String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase());
+/** ¿Esta entrada es irse a dormir? */
+export const isSleep = (e) => isActivity(e) && e.kind !== "distracted" && (e.act === SLEEP_ACT || isSleepText(e.text));
 
 const LEAD = /^(?:ahora\s+)?(?:estoy|estuve|sigo|segu[ií]|ando|anduve|me\s+puse\s+a|voy\s+a|empec[eé]\s+a|empec[eé]|empezando\s+a|comenc[eé]\s+a|me\s+distraje\s+(?:con|en|viendo)?)\s*/i;
 const STOP = new Set(["el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "a", "al", "y", "en", "con", "mi", "mis", "me", "lo", "que", "por", "para", "se", "su", "sus", "hoy", "ya", "otra", "vez", "un", "poco", "rato", "ahora"]);
@@ -63,12 +75,15 @@ export function findActivity(d, key) {
  */
 export function assignActivity(d, e, now = Date.now()) {
   if (!isActivity(e)) return { activity: null, isNew: false };
-  const key = activityKey(e.kind === "distracted" ? e.thing || e.text : e.text);
+  const sleep = isSleep(e);
+  const key = sleep ? SLEEP_ACT : activityKey(e.kind === "distracted" ? e.thing || e.text : e.text);
   d.activities = d.activities || [];
   let a = findActivity(d, key);
   let isNew = false;
   if (!a) {
-    a = { id: key, label: activityText(e.kind === "distracted" ? e.thing || e.text : e.text).slice(0, 40), emoji: guessEmoji(e.text), aliases: [key], source: "local", updatedAt: now };
+    a = sleep
+      ? { id: SLEEP_ACT, label: "Dormir", emoji: "😴", aliases: [SLEEP_ACT], source: "ia", updatedAt: now }
+      : { id: key, label: activityText(e.kind === "distracted" ? e.thing || e.text : e.text).slice(0, 40), emoji: guessEmoji(e.text), aliases: [key], source: "local", updatedAt: now };
     d.activities.push(a);
     isNew = true;
   }
@@ -160,7 +175,7 @@ export function typicalDurations(list = [], now = Date.now()) {
     if (!e.act || e.durUnknown) continue;
     let dur = null;
     if (e.endTs) dur = (e.endTs - e.ts) / MIN;
-    else if (next && (next.ts - e.ts) / MIN <= DEFAULT_LIMIT_MIN) dur = (next.ts - e.ts) / MIN;
+    else if (next && (next.ts - e.ts) / MIN <= (isSleep(e) ? SLEEP_MAX_MIN : DEFAULT_LIMIT_MIN)) dur = (next.ts - e.ts) / MIN;
     if (dur != null && dur >= 1) (by[e.act] ||= []).push(Math.round(dur));
   }
   const out = {};
@@ -176,9 +191,17 @@ export function typicalDurations(list = [], now = Date.now()) {
  */
 export function activitySpans(list = [], now = Date.now(), typical = typicalDurations(list, now)) {
   return rawSpans(list, now).map(({ e, next }) => {
-    const limit = limitFor(typical[e.act]);
     const start = e.ts;
-    if (e.endTs) return { e, start, end: e.endTs, dur: Math.round((e.endTs - start) / MIN), status: "ok", limit };
+    if (e.endTs) return { e, start, end: e.endTs, dur: Math.round((e.endTs - start) / MIN), status: "ok", limit: limitFor(typical[e.act]) };
+    if (isSleep(e)) {
+      // Dormir dura hasta lo que escribes al despertar; nunca se pregunta.
+      const limit = SLEEP_MAX_MIN, sleep = true;
+      const end = next ? next.ts : now;
+      const dur = (end - start) / MIN;
+      if (dur > limit) return { e, start, end: start, dur: null, status: "unknown", limit, sleep };
+      return { e, start, end, dur: Math.round(dur), status: next ? "ok" : "open", limit, sleep };
+    }
+    const limit = limitFor(typical[e.act]);
     if (e.durUnknown) return { e, start, end: start, dur: null, status: "unknown", limit };
     if (next) {
       const dur = (next.ts - start) / MIN;
