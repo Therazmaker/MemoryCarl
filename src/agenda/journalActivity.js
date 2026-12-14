@@ -175,7 +175,10 @@ export function typicalDurations(list = [], now = Date.now()) {
     if (!e.act || e.durUnknown) continue;
     let dur = null;
     if (e.endTs) dur = (e.endTs - e.ts) / MIN;
-    else if (next && (next.ts - e.ts) / MIN <= (isSleep(e) ? SLEEP_MAX_MIN : DEFAULT_LIMIT_MIN)) dur = (next.ts - e.ts) / MIN;
+    else if (isSleep(e)) {
+      const wake = liveJournal(list).find((x) => x.ts > e.ts && x.ts <= now);
+      if (wake && (wake.ts - e.ts) / MIN <= SLEEP_MAX_MIN) dur = (wake.ts - e.ts) / MIN;
+    } else if (next && (next.ts - e.ts) / MIN <= DEFAULT_LIMIT_MIN) dur = (next.ts - e.ts) / MIN;
     if (dur != null && dur >= 1) (by[e.act] ||= []).push(Math.round(dur));
   }
   const out = {};
@@ -190,12 +193,14 @@ export function typicalDurations(list = [], now = Date.now()) {
  * @returns {[{ e, start, end, dur, status, limit }]} (start/end en ms; en "ask"/"unknown" end = start)
  */
 export function activitySpans(list = [], now = Date.now(), typical = typicalDurations(list, now)) {
+  const live = liveJournal(list).filter((x) => x.ts <= now);
   return rawSpans(list, now).map(({ e, next }) => {
     const start = e.ts;
     if (e.endTs) return { e, start, end: e.endTs, dur: Math.round((e.endTs - start) / MIN), status: "ok", limit: limitFor(typical[e.act]) };
     if (isSleep(e)) {
-      // Dormir dura hasta lo que escribes al despertar; nunca se pregunta.
+      // Dormir dura hasta lo primero que escribes al despertar (aunque sea un «no pude»); nunca se pregunta.
       const limit = SLEEP_MAX_MIN, sleep = true;
+      next = live.find((x) => x.ts > start) || null;
       const end = next ? next.ts : now;
       const dur = (end - start) / MIN;
       if (dur > limit) return { e, start, end: start, dur: null, status: "unknown", limit, sleep };

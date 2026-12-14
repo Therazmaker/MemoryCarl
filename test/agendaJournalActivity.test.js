@@ -267,3 +267,13 @@ test("Dormir sin escribir nada en más de 16 h queda sin tiempo, pero tampoco pr
   assert.equal(activitySpans(d.journal, now)[0].status, "unknown");
   assert.equal(durationToAsk(d.journal, now), null);
 });
+
+test("Dormir termina con lo primero que escribes al despertar, aunque sea un «no pude»", () => {
+  const d = { journal: [], activities: [] };
+  add(d, "2026-12-13", 23, 0, "me voy a dormir");
+  add(d, "2026-12-14", 7, 0, "No pude levantarme");
+  add(d, "2026-12-14", 7, 40, "desayunando");
+  const sp = activitySpans(d.journal, at("2026-12-14", 8, 0));
+  assert.deepEqual([sp[0].status, sp[0].dur], ["ok", 480]);
+  assert.equal(currentActivity(d.journal, at("2026-12-14", 8, 0)).e.text, "desayunando");
+});
