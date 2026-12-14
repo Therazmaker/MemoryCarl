@@ -27,6 +27,11 @@ import {
 import {
   dayGaps, pickNudge, GAP_ANSWERS, learnLevel, journalCalendar, discoveries, rememberSeen, voteLearned, answerNudge, learnedPromptLines,
 } from "./journalLearn.js";
+import {
+  isActivity, assignActivity, buildActivityPrompt, parseActivityReply, applyActivityReply, ACTIVITY_MODEL, activitySpans, currentActivity,
+  durationToAsk, durationOptions, answerDuration, stopCurrent, typicalDurations, timeStats, liveActivities,
+  learnHabits, isHabitFor, habitSuggestions, habitPromptLines, DAY_TYPE_LABEL,
+} from "./journalActivity.js";
 import { callClaude } from "../shopping/shoppingAi.js";
 import { geminiJson } from "../shopping/basketBrain.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
@@ -362,18 +367,33 @@ function timeline(d, C, key) {
   }
   const nowLine = key === C.today ? `<div class="agNowLine" style="top:${y(minOfDay(C.now))}px"></div>` : "";
   // 📝 Bitácora: etiquetas a su hora (sin encimarse) y los huecos sin anotar, rayados
+  // Actividades con su duración: barras a la derecha, de su inicio a su fin
+  const spans = activitySpans(d.journal || [], C.now);
+  const spanById = Object.fromEntries(spans.map((x) => [x.e.id, x]));
+  const actBars = spans.filter((x) => (x.status === "ok" || x.status === "open") && (dayKey(x.start) === key || dayKey(x.end) === key)).map((x) => {
+    const a0 = dayKey(x.start) === key ? minOfDay(x.start) : 0;
+    const b0 = dayKey(x.end) === key ? minOfDay(x.end) : 1440;
+    if (b0 <= startMin) return "";
+    const a1 = Math.max(a0, startMin);
+    const h = Math.max(18, (b0 - a1) * PX_PER_MIN - 2);
+    const ac = actOf(d, x.e);
+    return `<button class="agAct${x.e.kind === "distracted" ? " d" : ""}${x.status === "open" ? " open" : ""}" data-ag="jr-pin" data-id="${esc(x.e.id)}" style="top:${y(a1)}px;height:${h}px" title="${esc(x.e.text)}">
+      <span>${esc(ac?.emoji || "⏺️")} ${esc(ac?.label || x.e.text)}</span>${h >= 30 ? `<small>${hm(a0)}–${x.status === "open" ? "ahora" : hm(b0)} · ${fmtDur(x.dur)}</small>` : ""}</button>`;
+  }).join("");
   let pinBottom = -99;
-  const pins = dayEntries.filter((e) => minOfDay(e.ts) >= startMin).map((e) => {
+  const pins = dayEntries.filter((e) => minOfDay(e.ts) >= startMin && !(isActivity(e) && spanById[e.id] && (spanById[e.id].status === "ok" || spanById[e.id].status === "open"))).map((e) => {
     const m = minOfDay(e.ts);
     const top = Math.max(y(m) - 9, pinBottom + 2);
     pinBottom = top + 18;
     const cls = e.kind === "blocked" ? " b" : e.kind === "distracted" ? " d" : "";
-    const short = e.kind === "blocked" ? `No pude: ${e.thing || e.text}` : e.text;
+    const short = e.kind === "blocked" ? `No pude: ${e.thing || e.text}` : `${e.text}${spanById[e.id]?.status === "ask" ? " · ¿cuánto?" : ""}`;
     const open = ui.openPin === e.id;
     return `<button class="agPin${cls}" data-ag="jr-pin" data-id="${esc(e.id)}" style="top:${top}px" title="${esc(e.text)}">${KINDS[e.kind]?.emoji ? `${KINDS[e.kind].emoji} ` : ""}${hm(m)} ${esc(short.length > 26 ? `${short.slice(0, 25)}…` : short)}</button>
       ${open ? `<div class="agTip agPinTip${cls}" style="top:${top + 22}px"><b>${esc(e.text)}</b>${(e.reasons || []).length ? `<br/>${e.reasons.map((r) => esc(shortReason(r).toLowerCase())).join(" · ")}` : ""}${e.note ? `<br/>“${esc(e.note)}”` : ""}${contextBits(e, PLACES).length ? `<br/><span class="agMuted">${esc(contextBits(e, PLACES).join(" · "))}</span>` : ""}</div>` : ""}`;
   }).join("");
   if (pinBottom > 0) bottomExtra = pinBottom;
+  const openSpan = ui.openPin && spanById[ui.openPin] && (spanById[ui.openPin].status === "ok" || spanById[ui.openPin].status === "open") ? spanById[ui.openPin] : null;
+  const actTip = openSpan && (dayKey(openSpan.start) === key) ? `<div class="agTip agPinTip" style="top:${y(Math.max(minOfDay(openSpan.start), startMin)) + 20}px"><b>${esc(actName(d, openSpan.e))}</b> · ${fmtDur(openSpan.dur)}<br/>«${esc(openSpan.e.text)}» ${hm(minOfDay(openSpan.start))}–${openSpan.status === "open" ? "ahora" : hm(minOfDay(openSpan.end))}${contextBits(openSpan.e, PLACES).length ? `<br/><span class="agMuted">${esc(contextBits(openSpan.e, PLACES).join(" · "))}</span>` : ""}</div>` : "";
   const showGaps = dayEntries.length || key === C.today;
   const gaps = showGaps ? dayGaps(d, key, { now: C.now, settings: s }).gaps.filter((g) => g.end > startMin).map((g) => {
     const a = Math.max(g.start, startMin);
@@ -409,7 +429,7 @@ function timeline(d, C, key) {
     bottom = Math.max(bottom, gEnd);
     i = j;
   }
-  return `<div class="agTl" style="height:${Math.max(H, bottom, bottomExtra) + 12}px">${wave}${calcLine}${hours.join("")}${ctxBars}${gaps}${laid.join("")}${nowLine}${dots}${pins}</div>`;
+  return `<div class="agTl" style="height:${Math.max(H, bottom, bottomExtra) + 12}px">${wave}${calcLine}${hours.join("")}${ctxBars}${gaps}${laid.join("")}${actBars}${nowLine}${dots}${pins}${actTip}</div>`;
 }
 
 // ---------------------------------------------------------------- 📌 seguimiento (cosas de varios días)
@@ -506,11 +526,13 @@ function journalBlockForm(e, d) {
   </div>`;
 }
 
-function journalRow(e) {
+function journalRow(e, sp, d) {
   const blk = e.kind === "blocked";
+  const durTxt = !sp ? "" : sp.status === "open" ? ` · ahora (${fmtDur(sp.dur)})` : sp.status === "ok" ? ` · ${fmtDur(sp.dur)}` : sp.status === "ask" ? " · ¿cuánto?" : "";
   const emoji = KINDS[e.kind]?.emoji || "";
   const ctxLine = contextBits(e, PLACES);
-  const inner = `<span class="agJrTx">${emoji ? `${emoji} ` : ""}${esc(e.text)}${(e.reasons || []).filter((r) => !(e.kind === "distracted" && r === "distraje")).map((r) => `<span class="agJrTag">${esc(shortReason(r).toLowerCase())}</span>`).join("")}${blk && !(e.reasons || []).length ? `<span class="agJrTag q">¿qué te frenó?</span>` : ""}</span>
+  const a = sp ? actOf(d, e) : null;
+  const inner = `<span class="agJrTx">${a ? `${esc(a.emoji)} ` : emoji ? `${emoji} ` : ""}${esc(e.text)}${durTxt ? `<span class="agJrDur">${esc(durTxt)}</span>` : ""}${(e.reasons || []).filter((r) => !(e.kind === "distracted" && r === "distraje")).map((r) => `<span class="agJrTag">${esc(shortReason(r).toLowerCase())}</span>`).join("")}${blk && !(e.reasons || []).length ? `<span class="agJrTag q">¿qué te frenó?</span>` : ""}</span>
     ${e.note ? `<span class="agSkipNote">“${esc(e.note)}”</span>` : ""}
     ${ctxLine.length && blk ? `<span class="agJrCtx">${esc(ctxLine.join(" · "))}</span>` : ""}`;
   return `<div class="agJrE${blk ? " blk" : ""}">
@@ -521,7 +543,22 @@ function journalRow(e) {
 }
 
 /** Un aviso a la vez: tarea sin noticias, hueco de ahora o lo de ayer. */
+const actOf = (d, e) => (e?.act ? liveActivities(d).find((a) => a.id === e.act) : null);
+const actName = (d, e) => { const a = actOf(d, e); return a ? `${a.emoji} ${a.label}` : e?.text || ""; };
+const fmtDur = (m) => (m == null ? "" : m < 1 ? "<1 min" : fmtMin(m));
+
 function journalNudge(d, C) {
+  // ⏱ Lo que quedó abierto demasiado: fue un olvido, no aprendo de ese tiempo
+  const ask = durationToAsk(d.journal || [], C.now);
+  if (ask) {
+    const typ = typicalDurations(d.journal || [], C.now)[ask.e.act];
+    const when = dayKey(ask.start) === C.today ? `a las ${hm(minOfDay(ask.start))}` : `ayer a las ${hm(minOfDay(ask.start))}`;
+    return `<div class="agNd">⏱ <b>${esc(actName(d, ask.e))}</b> empezó ${when} y ${ask.open ? "sigue abierto" : "quedó abierto"} mucho rato. ¿Cuánto te demoró?
+      <div class="agNdB">${durationOptions(typ).map((m) => `<button class="agChip" data-ag="dur" data-id="${esc(ask.e.id)}" data-v="${m}">${fmtMin(m)}</button>`).join("")}
+        ${ask.open ? `<button class="agChip" data-ag="dur" data-id="${esc(ask.e.id)}" data-v="still">🔄 Sigo en eso</button>` : ""}
+        <button class="agChip" data-ag="dur" data-id="${esc(ask.e.id)}" data-v="unknown">🤷 No sé</button></div>
+      <div class="agMuted" style="margin-top:4px">${typ?.n >= 3 ? `Normalmente te toma ${fmtMin(typ.median)}. ` : ""}El resto queda como hueco hasta lo siguiente que escribiste.</div></div>`;
+  }
   const n = pickNudge(d, { now: C.now, settings: C.settings, place: currentPlace(d, C.now) });
   if (!n) return "";
   const k = `data-key="${esc(n.key)}"`;
@@ -543,21 +580,24 @@ function journalCard(d, C, key) {
   const list = entriesOn(d.journal || [], key).reverse();
   if (!isToday && !list.length) return "";
   const shown = ui.jrAll ? list : list.slice(0, 5);
+  const spanById = Object.fromEntries(activitySpans(d.journal || [], C.now).map((x) => [x.e.id, x]));
+  const cur = isToday ? currentActivity(d.journal || [], C.now) : null;
   const blk = ui.blocking ? (d.journal || []).find((e) => e && e.id === ui.blocking && !e.deleted) : null;
   const label = isToday ? "hoy" : dateAt(key, 720).toLocaleDateString("es-PE", { weekday: "short", day: "numeric", month: "short" });
   return `<div class="agJr">
     <div class="agK">📝 Mi bitácora · ${esc(label)}</div>
     ${isToday && !blk ? journalNudge(d, C) : ""}
     ${isToday && ui.jrAt ? `<div class="agJrAt">🕑 Lo anoto para ${dayKey(ui.jrAt) === C.today ? "hoy" : esc(new Date(ui.jrAt).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" }))} a las <b>${hm(minOfDay(ui.jrAt))}</b> <button class="agLinkB" data-ag="jr-at-clear">✕ mejor ahora</button></div>` : ""}
+    ${cur && cur.status === "open" ? `<div class="agJrNow"><span>▶ Ahora: <b>${esc(actName(d, cur.e))}</b> <small>desde ${hm(minOfDay(cur.start))} (${fmtDur(cur.dur)})</small></span><button class="agB" data-ag="jr-stop">⏹ Ya terminé</button></div>` : ""}
     ${isToday ? `<form class="agJrIn" data-ag-form="journal">
-      <input id="agJrMsg" autocomplete="off" maxlength="300" enterkeyhint="send" placeholder="¿Qué estás haciendo ahora?" value="${esc(ui.jrDraft)}"/>
+      <input id="agJrMsg" autocomplete="off" maxlength="300" enterkeyhint="send" placeholder="${cur && cur.status === "open" ? "¿Y ahora qué haces? (cierra lo de arriba)" : "¿Qué estás haciendo ahora?"}" value="${esc(ui.jrDraft)}"/>
       <button class="agJrSend" type="submit" aria-label="Anotar">➤</button>
     </form>
     <div class="agJrQuick">${QUICK.map((q) => `<button type="button" class="agChip" data-ag="jr-quick" data-p="${esc(q.prefix)}">${KINDS[q.kind].emoji} ${esc(q.prefix.trim())}…</button>`).join("")}</div>` : ""}
     ${blk ? journalBlockForm(blk, d) : ""}
-    ${shown.length ? `<div class="agJrList">${shown.map(journalRow).join("")}</div>` : ""}
+    ${shown.length ? `<div class="agJrList">${shown.map((e) => journalRow(e, spanById[e.id], d)).join("")}</div>` : ""}
     ${list.length > 5 ? `<button class="agLinkB" data-ag="jr-all">${ui.jrAll ? "Ver menos" : `Ver las ${list.length} de ${isToday ? "hoy" : "ese día"} ›`}</button>` : ""}
-    ${isToday && !list.length ? `<div class="agMuted">Escribe lo que vas haciendo, al toque. Si algo no te sale, escribe «no pude…» y te pregunto qué te frenó.</div>` : ""}
+    ${isToday && !list.length ? `<div class="agMuted">Escribe lo que estás haciendo («cocinando»): dura hasta que escribas otra cosa, y así mido cuánto te toma cada cosa. Si algo no te sale, escribe «no pude…» y te pregunto qué te frenó.</div>` : ""}
   </div>`;
 }
 
@@ -654,6 +694,7 @@ function viewDay(d, C, place, ctx) {
     ${weekStrip(d, C)}
     ${key === C.today ? nowCard(d, C, place) : ""}
     ${journalCard(d, C, key)}
+    ${key === C.today ? habitCard(d, C) : ""}
     ${key === C.today ? energyAsk(d, C) : ""}
     ${proposalCard(d)}
     ${key === C.today ? paymentsCard(d, ctx, C) : ""}
@@ -791,7 +832,51 @@ function viewLearn(d, C) {
       </div>`).join("") : `<div class="agMuted">Todavía no me doy cuenta de nada: anota lo que vas haciendo y tus «no pude…» unos días y aquí van apareciendo.</div>`}
       ${locked.map((l) => `<div class="agLrn lock">🔒 ${esc(l.text)}</div>`).join("")}
     </div>
+    ${habitSection(d, C)}
+    ${timeSection(d, C)}
     ${journalSection(d, C)}`;
+}
+
+/** 💡 Para hoy: lo que sueles hacer este tipo de día y aún no está en tu día. */
+function habitCard(d, C) {
+  const list = habitSuggestions(d, { now: C.now, settings: C.settings });
+  if (!list.length) return "";
+  return `<div class="agHab"><div class="agK">💡 Para hoy, según lo que sueles hacer los ${esc(DAY_TYPE_LABEL[list[0].type])}</div>
+    ${list.map((h) => `<div class="agHabR"><span>${esc(h.emoji)} <b>${esc(h.label)}</b><small>sueles a las ${hm(h.at)}${h.dur ? ` · ${fmtMin(h.dur)}` : ""} · ${h.days} de ${h.of} días</small></span>
+      <button class="agB p" data-ag="habit-add" data-act="${esc(h.act)}" data-l="${esc(h.label)}" data-e="${esc(h.emoji)}" data-m="${h.at}" data-d="${h.dur}">＋ A mi día</button>
+      <button class="agNdX" style="position:static" data-ag="habit-no" data-key="${esc(h.key)}" aria-label="Hoy no">×</button></div>`).join("")}
+  </div>`;
+}
+
+/** 🔁 Lo que sueles hacer, separado por días de semana y fines de semana. */
+function habitSection(d, C) {
+  const hs = learnHabits(d, { now: C.now, settings: C.settings });
+  if (!hs.length) {
+    return `<div class="agPc"><div class="agPt"><span>🔁 Lo que sueles hacer</span></div>
+      <div class="agMuted">Cuando algo se repita en tu bitácora (3 días de semana o 2 fines de semana), lo verás aquí y te lo sugeriré en tu día a su hora.</div></div>`;
+  }
+  const cell = (h, t) => (h[t] ? `<span class="${isHabitFor(h, t) ? "on" : ""}">${h[t].days}/${h[t].of} · ${hm(h[t].at)}</span>` : `<span class="agMuted">—</span>`);
+  return `<div class="agPc"><div class="agPt"><span>🔁 Lo que sueles hacer</span><span class="agMuted">4 semanas</span></div>
+    <div class="agHabT"><span></span><b>Semana</b><b>Finde</b>
+      ${hs.slice(0, 10).map((h) => `<span>${esc(h.emoji)} ${esc(h.label)}</span>${cell(h, "week")}${cell(h, "weekend")}`).join("")}</div>
+    <div class="agMuted" style="margin-top:6px">En verde lo que ya es costumbre ese tipo de día: te lo sugiero en «Para hoy». Días = en cuántos de tus días anotados lo hiciste.</div>
+  </div>`;
+}
+
+/** ⏱ En qué se te va el tiempo (7 días) y cuánto te toma cada cosa. */
+function timeSection(d, C) {
+  const st = timeStats(d, C.now, 7);
+  if (!st.rows.length) {
+    return `<div class="agPc"><div class="agPt"><span>⏱ En qué se te va el tiempo</span></div>
+      <div class="agMuted">Escribe lo que estás haciendo («cocinando», «en el celular»…): cada cosa dura hasta que escribes la siguiente, y aquí verás cuánto tiempo le das a cada una.</div></div>`;
+  }
+  const max = st.rows[0].min || 1;
+  const typ = st.rows.filter((r) => r.typical);
+  return `<div class="agPc"><div class="agPt"><span>⏱ En qué se te va el tiempo</span><span class="agMuted">7 días · ${fmtMin(st.total)}</span></div>
+    ${st.rows.slice(0, 8).map((r) => `<div class="agTimeRow"><span class="l">${esc(r.emoji)} ${esc(r.label)}</span><span class="b"><i style="width:${Math.max(4, Math.round((r.min / max) * 100))}%"></i></span><span class="v">${fmtMin(r.min)}${r.perDay >= 5 ? `<br/><small class="agMuted">${fmtMin(r.perDay)}/día</small>` : ""}</span></div>`).join("")}
+    ${typ.length ? `<div class="agIns">${typ.slice(0, 4).map((r) => `<div>⏱ ${esc(r.emoji)} ${esc(r.label)} te toma <b>${fmtMin(r.typical)}</b> normalmente.</div>`).join("")}</div>` : `<div class="agMuted" style="margin-top:6px">Cuando hagas algo 3 veces te digo cuánto te toma normalmente.</div>`}
+    <div class="agMuted" style="margin-top:6px">Lo que se quedó abierto de más no cuenta: te pregunto cuánto te demoró.</div>
+  </div>`;
 }
 
 function viewMe(d, C) {
@@ -974,6 +1059,19 @@ export function wireAgenda(root, ctx) {
     return res;
   };
 
+  /** Haiku: ¿esta actividad es una que ya conozco? (en silencio; sin clave se queda la de palabras) */
+  async function classifyActivity(entryId, text) {
+    const key = aiKeys().claude;
+    if (!key.apiKey) return;
+    try {
+      const p = buildActivityPrompt(text, liveActivities(loadAgenda()));
+      const r = parseActivityReply(await callClaude([{ role: "system", content: p.system }, { role: "user", content: p.user }], key.apiKey, ACTIVITY_MODEL));
+      if (!r) return;
+      const d = loadAgenda();
+      if (applyActivityReply(d, entryId, r, Date.now())) { saveAgenda(d); rerender(); }
+    } catch (_e) { /* sin internet o sin saldo: queda agrupada por palabras */ }
+  }
+
   /** Abre la bitácora de hoy lista para escribir lo de esa hora. */
   function prefillJr(ts) {
     ui.jrAt = Number.isFinite(ts) && ts < Date.now() ? ts : null;
@@ -1010,7 +1108,7 @@ export function wireAgenda(root, ctx) {
         facts: d.facts, auto: autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now }),
         factor: C.factor, energyNow: energyNow(C), chat: liveChat(d).slice(0, -1), segments: C.segmentsFor(C.today),
         trackerLines: trackerPromptLines((d.trackers || []).filter((t) => t && !t.deleted), now),
-        journalLines: [...journalPromptLines(d.journal || [], d.tasks, now), ...(() => { const l = learnedPromptLines(d, { now, settings: C.settings }); return l.length ? ["Lo que aprendí de su bitácora:", ...l] : []; })()],
+        journalLines: [...journalPromptLines(d.journal || [], d.tasks, now), ...(() => { const l = learnedPromptLines(d, { now, settings: C.settings }); const t = timeStats(d, now, 7).rows.slice(0, 6).map((r) => `${r.label} ${fmtMin(r.min)}${r.typical ? ` (le toma ~${fmtMin(r.typical)} cada vez)` : ""}`); const h = habitPromptLines(d, { now, settings: C.settings }); return [...(l.length ? ["Lo que aprendí de su bitácora:", ...l] : []), ...(t.length ? [`En qué se le fue el tiempo esta semana: ${t.join(", ")}.`] : []), ...(h.length ? ["Sus costumbres (días anotados en que lo hizo / total, hora habitual de inicio):", ...h] : [])]; })()],
       });
       prompt.text = text;
       const r = await askAgenda(prompt);
@@ -1039,6 +1137,7 @@ export function wireAgenda(root, ctx) {
     const kind = form.dataset.agForm;
     if (kind === "chat") { send(form.querySelector("#agMsg")?.value); return; }
     if (kind === "journal") {
+      let pendingAct = null;
       const text = String(form.querySelector("#agJrMsg")?.value || "").trim();
       if (!text) return;
       ui.jrDraft = "";
@@ -1048,6 +1147,10 @@ export function wireAgenda(root, ctx) {
         ui.jrAt = null;
         const e = makeEntry({ text, ts: at || now }, d, now);
         if (!e) return "";
+        // «Terminé…» cierra lo que estabas haciendo
+        if (e.kind === "done" && !at) stopCurrent(d.journal, now);
+        const asg = assignActivity(d, e, now);
+        if (asg.isNew) pendingAct = { id: e.id, text: e.kind === "distracted" ? e.thing || e.text : e.text };
         d.journal.push(e);
         d.journal.sort((a, b) => a.ts - b.ts);
         if (at) { ui.blocking = e.kind === "blocked" ? e.id : null; return `📝 Anotado a las ${hm(minOfDay(at))}`; }
@@ -1059,6 +1162,7 @@ export function wireAgenda(root, ctx) {
         return "📝 Anotado";
       });
       if (msg) ctx.toast?.(msg);
+      if (pendingAct) { classifyActivity(pendingAct.id, pendingAct.text); pendingAct = null; }
       return;
     }
     if (kind === "fact") {
@@ -1205,7 +1309,7 @@ export function wireAgenda(root, ctx) {
         if (!inp) break;
         const p = b.dataset.p || "";
         // Si ya escribiste algo, el atajo va delante ("lavarme el cabello" → "No pude lavarme el cabello")
-        const cur = inp.value.trim().replace(/^(empec[eé]|termin[eé]|no pude|me distraje)\s*/i, "");
+        const cur = inp.value.trim().replace(/^(no pude|me distraje)\s*/i, "");
         inp.value = p + (cur ? cur.charAt(0).toLowerCase() + cur.slice(1) : "");
         ui.jrDraft = inp.value;
         inp.focus();
@@ -1228,6 +1332,28 @@ export function wireAgenda(root, ctx) {
         withData((d, now) => { const e = (d.journal || []).find((x) => x.id === id); if (e) { e.deleted = true; e.updatedAt = now; } if (ui.blocking === id) ui.blocking = null; }, { plan: false });
         break;
       case "jr-all": ui.jrAll = !ui.jrAll; rerender(); break;
+      case "habit-add": {
+        const m = Number(b.dataset.m);
+        withData((d, now) => {
+          const key = m >= minOfDay(now) - 30 ? dayKey(now) : addDays(dayKey(now), 1);
+          const at = Math.max(m, key === dayKey(now) ? Math.ceil((minOfDay(now) + 5) / 5) * 5 : m);
+          d.tasks.push(makeTask({ text: b.dataset.l, emoji: b.dataset.e, minutes: Number(b.dataset.d) || 30, energy: 2, at: `${key}T${hm(at)}`, source: `habit:${b.dataset.act}` }, now));
+        });
+        ctx.toast?.(`💡 Lo puse en tu día a las ${hm(Math.max(m, minOfDay(Date.now())))}`);
+        break;
+      }
+      case "habit-no": withData((d, now) => answerNudge(d, b.dataset.key, "skip", now), { plan: false }); break;
+      case "jr-stop": {
+        const r = withData((d, now) => stopCurrent(d.journal || [], now), { plan: false });
+        if (r?.stopped) ctx.toast?.("⏹ Listo, anotado cuánto te tomó");
+        break;
+      }
+      case "dur": {
+        const v = b.dataset.v;
+        withData((d, now) => answerDuration(d.journal || [], id, v, now), { plan: false });
+        ctx.toast?.(v === "still" ? "🔄 Sigue contando" : v === "unknown" ? "🤷 Listo, no lo cuento" : `⏱ Anotado: ${fmtMin(Number(v))}`);
+        break;
+      }
       case "jr-pin": ui.openPin = ui.openPin === id ? null : id; rerender(); break;
       case "jr-gap": prefillJr(dateAt(b.dataset.k, Number(b.dataset.m)).getTime()); break;
       case "jr-at-clear": ui.jrAt = null; rerender(); break;
@@ -1621,6 +1747,28 @@ function styles() {
   .agPin.d{border-color:#fbbf24;background:#2a2414}
   .agPinTip{z-index:6;max-width:78%}
   .agPinTip.b{border-color:#fb7185}
+  .agAct{position:absolute;right:4px;width:38%;z-index:4;box-sizing:border-box;text-align:left;border-radius:9px;padding:2px 7px;background:rgba(56,189,248,.16);border:1px solid rgba(56,189,248,.5);color:inherit;font-family:inherit;font-size:10.5px;line-height:14px;overflow:hidden;cursor:pointer;display:flex;flex-direction:column}
+  .agAct span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:700}
+  .agAct small{opacity:.7;font-size:10px}
+  .agAct.d{background:rgba(251,191,36,.14);border-color:rgba(251,191,36,.5)}
+  .agAct.open{border-style:dashed;border-bottom:0;border-radius:9px 9px 0 0}
+  .agJrNow{display:flex;align-items:center;gap:8px;justify-content:space-between;padding:7px 9px;border-radius:12px;background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.4);font-size:13px}
+  .agJrNow small{opacity:.65}
+  .agJrNow .agB{flex:0;margin:0;padding:7px 10px}
+  .agJrDur{opacity:.55;font-size:11.5px;margin-left:4px}
+  .agTimeRow{display:flex;align-items:center;gap:8px;font-size:12.5px;padding:3px 0}
+  .agTimeRow .l{width:140px;flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .agTimeRow .b{flex:1;height:9px;border-radius:5px;background:rgba(255,255,255,.06);overflow:hidden}
+  .agTimeRow .b i{display:block;height:100%;background:#38bdf8;border-radius:5px}
+  .agTimeRow .v{width:78px;flex:none;text-align:right;opacity:.8;font-size:11.5px}
+  .agHab{padding:10px 12px;border-radius:16px;background:rgba(124,92,255,.08);border:1px solid rgba(124,92,255,.35);display:flex;flex-direction:column;gap:6px}
+  .agHabR{display:flex;align-items:center;gap:8px;font-size:13px}
+  .agHabR>span{flex:1;min-width:0}
+  .agHabR small{display:block;font-size:11px;opacity:.6}
+  .agHabR .agB{flex:0;margin:0;padding:7px 10px}
+  .agHabT{display:grid;grid-template-columns:1fr auto auto;gap:5px 12px;font-size:12.5px;align-items:center}
+  .agHabT b{font-size:10.5px;opacity:.6;text-transform:uppercase;letter-spacing:.5px}
+  .agHabT .on{color:#36d399;font-weight:800}
   .agGap{position:absolute;left:38px;right:0;z-index:1;border:0;border-left:3px dashed rgba(255,255,255,.3);background:repeating-linear-gradient(135deg,rgba(255,255,255,.05) 0 6px,transparent 6px 12px);color:inherit;text-align:left;padding:3px 8px;cursor:pointer;font-family:inherit;overflow:hidden}
   .agGap span{font-size:10.5px;opacity:.75}
   .agGap small{display:block;font-size:10px;opacity:.7}

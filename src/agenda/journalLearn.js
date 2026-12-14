@@ -10,6 +10,7 @@
 
 import { dayKey, minOfDay, parseHM, addDays, isOpen, realMinutes, DEFAULT_SETTINGS } from "./agendaEngine.js";
 import { liveJournal, blockStats, shortReason, similarity, PHONE_RE, strip } from "./journalEngine.js";
+import { dayActivityIntervals } from "./journalActivity.js";
 
 const DAY_MS = 86400000;
 export const GAP_MIN = 180;
@@ -41,9 +42,15 @@ export function dayGaps(d = {}, key, { now = Date.now(), settings = DEFAULT_SETT
   if (key === today) to = Math.min(to, minOfDay(now));
   const span = Math.max(0, to - from);
   if (span <= 0) return { gaps: [], coverage: 0, span: 0, entries: mins.length };
-  const pts = [from, ...mins.filter((m) => m >= from && m <= to), to];
+  // Lo que estuviste haciendo (actividades con su duración) también cubre esas horas
+  const iv = [...mins.map((m) => [m, m]), ...dayActivityIntervals(d.journal, key, now)]
+    .map(([a, b]) => [Math.max(from, a), Math.min(to, b)]).filter(([a, b]) => b >= a).sort((x, y) => x[0] - y[0]);
   const gaps = [];
-  for (let i = 1; i < pts.length; i++) if (pts[i] - pts[i - 1] >= minGap) gaps.push({ start: pts[i - 1], end: pts[i] });
+  let cur = from;
+  for (const [a, b] of [...iv, [to, to]]) {
+    if (a - cur >= minGap) gaps.push({ start: cur, end: a });
+    cur = Math.max(cur, b);
+  }
   const missing = gaps.reduce((s, g) => s + (g.end - g.start), 0);
   return { gaps, coverage: Math.max(0, Math.min(1, 1 - missing / span)), span, entries: mins.length };
 }
@@ -86,7 +93,7 @@ export function pickNudge(d = {}, { now = Date.now(), settings = DEFAULT_SETTING
   // 2) Hueco de ahora: despierto, no en el bus ni caminando, 3 h sin nada
   const recentGapSkip = (d.nudges || []).some((n) => n && !n.deleted && n.key.startsWith("gap:") && n.answer === "skip" && now - n.ts < 3 * 3600000);
   if (nowMin >= wake + 60 && nowMin < sleep && place !== "bus" && place !== "walk" && !recentGapSkip) {
-    const mins = activityMins(d, today).filter((m) => m <= nowMin);
+    const mins = [...activityMins(d, today), ...dayActivityIntervals(d.journal, today, now).map((x) => x[1])].filter((m) => m <= nowMin).sort((a, b) => a - b);
     const last = mins.length ? mins[mins.length - 1] : wake;
     if (nowMin - last >= GAP_MIN) {
       const key = `gap:${today}:${last}`;
