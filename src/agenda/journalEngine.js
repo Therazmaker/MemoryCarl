@@ -138,6 +138,8 @@ export function setReasons(e, reasons = [], note = "", now = Date.now()) {
 export const entriesOn = (list, key) => liveJournal(list).filter((e) => dayKey(e.ts) === key);
 
 /** La línea de contexto de una entrada: "🏠 en casa · energía 2 · venías de: 📱 Viendo TikTok (1 h 40)". */
+export { PHONE_RE, tokens, strip };
+
 export function contextBits(e, places = {}) {
   const bits = [];
   if (e.place && places[e.place]) bits.push(`${places[e.place].emoji} ${places[e.place].verb || places[e.place].label}`);
@@ -180,23 +182,23 @@ export function blockStats(list = [], tasks = [], now = Date.now(), days = 28) {
     const late = blocked.filter((e) => minOfDay(e.ts) >= 20 * 60 || minOfDay(e.ts) < 4 * 60);
     if (late.length / total >= 0.5) {
       const home = late.filter((e) => e.place === "home").length;
-      insights.push({ icon: "🌙", html: `${late.length} de ${total} pasan <b>después de las 20:00</b>${home >= late.length / 2 ? ", ya en casa" : ""}.` });
+      insights.push({ id: "blk-time", n: total, icon: "🌙", html: `${late.length} de ${total} pasan <b>después de las 20:00</b>${home >= late.length / 2 ? ", ya en casa" : ""}.` });
     } else {
       const med = median(blocked.map((e) => minOfDay(e.ts)));
       const near = blocked.filter((e) => Math.abs(minOfDay(e.ts) - med) <= 90).length;
-      if (near / total >= 0.6) insights.push({ icon: "🕑", html: `${near} de ${total} pasan cerca de las <b>${hm(Math.round(med / 30) * 30)}</b>.` });
+      if (near / total >= 0.6) insights.push({ id: "blk-time", n: total, icon: "🕑", html: `${near} de ${total} pasan cerca de las <b>${hm(Math.round(med / 30) * 30)}</b>.` });
     }
     const low = blocked.filter((e) => e.energy && e.energy <= 2);
     if (low.length >= 3) {
       const rc = {};
       for (const e of low) for (const r of e.reasons || []) rc[r] = (rc[r] || 0) + 1;
       const top = Object.entries(rc).sort((a, b) => b[1] - a[1])[0];
-      insights.push({ icon: "🪫", html: top && top[1] >= low.length / 2
+      insights.push({ id: "blk-energy", n: low.length, icon: "🪫", html: top && top[1] >= low.length / 2
         ? `Cuando marcas energía <b>2 o menos</b>, casi siempre es «${shortReason(top[0]).toLowerCase()}».`
         : `${low.length} de ${total} pasan con la energía en <b>2 o menos</b>.` });
     }
     const phone = blocked.filter((e) => e.prev && (e.prev.kind === "distracted" || PHONE_RE.test(e.prev.text)));
-    if (phone.length >= 2) insights.push({ icon: "📱", html: `Antes de ${phone.length} de ellas escribiste algo del celular o la cama.` });
+    if (phone.length >= 2) insights.push({ id: "blk-phone", n: phone.length, icon: "📱", html: `Antes de ${phone.length} de ellas escribiste algo del celular o la cama.` });
   }
 
   // Cuándo sí te sale lo que más se traba: hechos (bitácora o tareas) de la misma cosa
@@ -214,7 +216,7 @@ export function blockStats(list = [], tasks = [], now = Date.now(), days = 28) {
       const lim = before ? Math.max(...doneMins) : Math.min(...doneMins);
       const edge = before ? Math.ceil((lim + 1) / 60) * 60 : Math.floor(lim / 60) * 60;
       const hits = doneMins.length;
-      insights.push({ icon: "✅", html: `${esc(topThing.label)} sí te salió <b>${hits} ${hits === 1 ? "vez" : "veces"}</b> cuando lo hiciste ${before ? "antes" : "después"} de las ${hm(edge)}.` });
+      insights.push({ id: "blk-success", n: doneMins.length + topThing.n, icon: "✅", html: `${esc(topThing.label)} sí te salió <b>${hits} ${hits === 1 ? "vez" : "veces"}</b> cuando lo hiciste ${before ? "antes" : "después"} de las ${hm(edge)}.` });
       suggest = { thing: topThing.label, min: Math.round(dMed / 15) * 15 };
       suggest.label = `💡 Probar: ${topThing.label.toLowerCase()} a las ${hm(suggest.min)}`;
     }
