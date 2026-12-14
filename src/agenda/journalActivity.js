@@ -344,3 +344,56 @@ export function habitPromptLines(d = {}, opts = {}) {
   return learnHabits(d, opts).slice(0, 8).map((h) => `- ${h.label}: ${["week", "weekend"].filter((t) => h[t]).map((t) => `${DAY_TYPE_LABEL[t]} ${h[t].days}/${h[t].of} días, ~${String(Math.floor(h[t].at / 60)).padStart(2, "0")}:${String(h[t].at % 60).padStart(2, "0")}`).join(" · ")}`);
 }
 
+
+// ---------------------------------------------------------------- ⭐ lo importante de cada tipo de día
+
+export const dayTypeOf = (key, settings = DEF_SETTINGS) => dayType(key, settings);
+
+/** ¿Marcaste esta actividad como importante ese tipo de día? */
+export const isImportant = (a, t) => !!a?.important?.[t];
+
+/** ⭐ Marca o quita «importante» para días de semana o fines de semana. */
+export function toggleImportant(d, act, t, now = Date.now()) {
+  const a = liveActivities(d).find((x) => x.id === act);
+  if (!a || (t !== "week" && t !== "weekend")) return null;
+  a.important = { ...(a.important || {}), [t]: !a.important?.[t] };
+  a.updatedAt = now;
+  return a.important[t];
+}
+
+/** Lo que es muy costumbre y aún no marcaste: candidato a ⭐ (3 de 4 días o más). */
+export const isStrongHabit = (h, t) => !!h[t] && h[t].share >= 0.75 && h[t].days >= (t === "week" ? 4 : 3);
+
+/**
+ * Lo importante de hoy que hay que poner en tu día (una vez por día y actividad):
+ * su hora habitual todavía no pasó hace más de 2 h, no lo hiciste y no está ya como tarea.
+ * @returns {[{ act, label, emoji, at, dur, key }]}
+ */
+export function importantToSchedule(d = {}, { now = Date.now(), settings = DEF_SETTINGS } = {}) {
+  const today = dayKey(now);
+  const t = dayType(today, settings);
+  const nowMin = minOfDay(now);
+  const acts = Object.fromEntries(liveActivities(d).map((a) => [a.id, a]));
+  const done = new Set(liveJournal(d.journal).filter((e) => dayKey(e.ts) === today && e.act).map((e) => e.act));
+  const keys = new Set((d.nudges || []).filter((n) => n && !n.deleted).map((n) => n.key));
+  const tasks = (d.tasks || []).filter((x) => x && !x.deleted);
+  return learnHabits(d, { now, settings }).filter((h) => isImportant(acts[h.act], t) && h[t]).map((h) => ({
+    act: h.act, label: h.label, emoji: h.emoji, at: h[t].at, dur: h[t].dur || 30, key: `habit-auto:${h.act}:${today}`,
+  })).filter((s) => s.at + 120 >= nowMin && !done.has(s.act) && !keys.has(s.key)
+    && !tasks.some((x) => (x.source === `habit:${s.act}` || similarity(x.text, s.label) >= 0.5) && ((x.plannedAt && dayKey(x.plannedAt) === today) || (x.doneAt && dayKey(x.doneAt) === today))));
+}
+
+/** Escribir «comiendo» cumple la tarea «Comer» de hoy (si viene de tu costumbre o se parece). */
+export function taskForActivity(d = {}, e) {
+  if (!e?.act) return null;
+  const today = dayKey(e.ts);
+  const a = liveActivities(d).find((x) => x.id === e.act);
+  return (d.tasks || []).find((x) => isOpen(x) && (!x.plannedAt || dayKey(x.plannedAt) === today)
+    && (x.source === `habit:${e.act}` || (a && similarity(x.text, a.label) >= 0.5))) || null;
+}
+
+/** Para el asistente: lo que marcaste como importante. */
+export function importantPromptLines(d = {}) {
+  return liveActivities(d).filter((a) => a.important?.week || a.important?.weekend)
+    .map((a) => `- ⭐ ${a.label}: importante ${a.important.week && a.important.weekend ? "todos los días" : a.important.week ? "los días de semana" : "los fines de semana"}`);
+}

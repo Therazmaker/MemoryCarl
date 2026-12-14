@@ -31,6 +31,7 @@ import {
   isActivity, assignActivity, buildActivityPrompt, parseActivityReply, applyActivityReply, ACTIVITY_MODEL, activitySpans, currentActivity,
   durationToAsk, durationOptions, answerDuration, stopCurrent, typicalDurations, timeStats, liveActivities,
   learnHabits, isHabitFor, habitSuggestions, habitPromptLines, DAY_TYPE_LABEL,
+  dayTypeOf, isImportant, toggleImportant, isStrongHabit, importantToSchedule, taskForActivity, importantPromptLines,
 } from "./journalActivity.js";
 import { callClaude } from "../shopping/shoppingAi.js";
 import { geminiJson } from "../shopping/basketBrain.js";
@@ -156,6 +157,24 @@ function replan(d, C, { save = true } = {}) {
 
 const energyNow = (C) => energyAt(C.curveFor(C.today), minOfDay(C.now));
 
+/** ⭐ Lo importante de hoy entra solo a tu día, a su hora (una vez por día). @returns {boolean} si agregó algo */
+function ensureImportant(d, now = Date.now()) {
+  const settings = { ...DEFAULT_SETTINGS, ...d.settings };
+  const list = importantToSchedule(d, { now, settings });
+  if (!list.length) return false;
+  const today = dayKey(now);
+  const soon = Math.ceil((minOfDay(now) + 5) / 5) * 5;
+  for (const h of list) {
+    const at = Math.min(Math.max(h.at, soon), 23 * 60 + 55);
+    const t = makeTask({ text: h.label, emoji: h.emoji, minutes: h.dur, energy: 2, at: `${today}T${hm(at)}`, source: `habit:${h.act}` }, now);
+    t.important = true;
+    d.tasks.push(t);
+    d.nudges = d.nudges || [];
+    d.nudges.push({ id: uid("nd"), key: h.key, ts: now, answer: "auto", updatedAt: now });
+  }
+  return true;
+}
+
 // ---------------------------------------------------------------- piezas de la vista
 
 const batteryColor = (e) => (e >= 60 ? "#36d399" : e >= 35 ? "#fbbf24" : "#fb7185");
@@ -175,6 +194,7 @@ function whenLabel(iso, now = Date.now()) {
 
 function taskTags(t, C, { place = true } = {}) {
   const tags = [`⏱ ${fmtMin(realMinutes(t, C.factor))}`, `🔋 ${["", "poca", "poca", "media", "alta", "mucha"][t.energy]} energía`];
+  if (t.important) tags.unshift("⭐ importante hoy");
   if (place && t.needs !== "any") tags.push(`${NEEDS[t.needs]?.emoji || ""} ${NEEDS[t.needs]?.label || t.needs}`);
   if (t.due) tags.push(`📅 vence ${new Date(dateAt(t.due, 720)).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" })}`);
   if (t.scope === "work") tags.push("💼 trabajo");
@@ -564,7 +584,8 @@ function journalNudge(d, C) {
   const k = `data-key="${esc(n.key)}"`;
   const x = `<button class="agNdX" data-ag="nd-skip" ${k} aria-label="Ahora no">×</button>`;
   if (n.kind === "task") {
-    return `<div class="agNd t">${x}${esc(n.emoji || "📌")} Hoy tenías <b>${esc(n.text)}</b> a las ${hm(n.at)} y no anotaste nada. ¿Pudiste?
+    const imp = (d.tasks || []).find((t) => t.id === n.taskId)?.important;
+    return `<div class="agNd t">${x}${imp ? "⭐ " : ""}${esc(n.emoji || "📌")} Hoy tenías <b>${esc(n.text)}</b> a las ${hm(n.at)} y no anotaste nada. ¿Pudiste?
       <div class="agNdB"><button class="agChip" data-ag="nd-yes" ${k} data-id="${esc(n.taskId)}">✓ Sí</button><button class="agChip" data-ag="nd-no" ${k} data-id="${esc(n.taskId)}">😩 No pude</button></div></div>`;
   }
   if (n.kind === "gap") {
@@ -842,7 +863,7 @@ function habitCard(d, C) {
   const list = habitSuggestions(d, { now: C.now, settings: C.settings });
   if (!list.length) return "";
   return `<div class="agHab"><div class="agK">💡 Para hoy, según lo que sueles hacer los ${esc(DAY_TYPE_LABEL[list[0].type])}</div>
-    ${list.map((h) => `<div class="agHabR"><span>${esc(h.emoji)} <b>${esc(h.label)}</b><small>sueles a las ${hm(h.at)}${h.dur ? ` · ${fmtMin(h.dur)}` : ""} · ${h.days} de ${h.of} días</small></span>
+    ${list.map((h) => `<div class="agHabR"><button class="agStar" data-ag="imp" data-act="${esc(h.act)}" data-t="${h.type}" aria-label="Marcar como importante los ${esc(DAY_TYPE_LABEL[h.type])}" title="⭐ Importante los ${esc(DAY_TYPE_LABEL[h.type])}: lo pongo solo en tu día">☆</button><span>${esc(h.emoji)} <b>${esc(h.label)}</b><small>sueles a las ${hm(h.at)}${h.dur ? ` · ${fmtMin(h.dur)}` : ""} · ${h.days} de ${h.of} días${h.days / h.of >= 0.75 ? " · ¿es importante? toca ☆" : ""}</small></span>
       <button class="agB p" data-ag="habit-add" data-act="${esc(h.act)}" data-l="${esc(h.label)}" data-e="${esc(h.emoji)}" data-m="${h.at}" data-d="${h.dur}">＋ A mi día</button>
       <button class="agNdX" style="position:static" data-ag="habit-no" data-key="${esc(h.key)}" aria-label="Hoy no">×</button></div>`).join("")}
   </div>`;
@@ -855,11 +876,16 @@ function habitSection(d, C) {
     return `<div class="agPc"><div class="agPt"><span>🔁 Lo que sueles hacer</span></div>
       <div class="agMuted">Cuando algo se repita en tu bitácora (3 días de semana o 2 fines de semana), lo verás aquí y te lo sugeriré en tu día a su hora.</div></div>`;
   }
-  const cell = (h, t) => (h[t] ? `<span class="${isHabitFor(h, t) ? "on" : ""}">${h[t].days}/${h[t].of} · ${hm(h[t].at)}</span>` : `<span class="agMuted">—</span>`);
+  const acts = Object.fromEntries(liveActivities(d).map((a) => [a.id, a]));
+  const cell = (h, t) => {
+    const imp = isImportant(acts[h.act], t);
+    const star = `<button class="agStar${imp ? " on" : isStrongHabit(h, t) ? " sug" : ""}" data-ag="imp" data-act="${esc(h.act)}" data-t="${t}" aria-label="${imp ? "Quitar importante" : "Marcar importante"}">${imp ? "⭐" : "☆"}</button>`;
+    return h[t] ? `<span class="agHabC${isHabitFor(h, t) ? " on" : ""}">${star}${h[t].days}/${h[t].of} · ${hm(h[t].at)}</span>` : `<span class="agHabC">${imp ? star : ""}<span class="agMuted">—</span></span>`;
+  };
   return `<div class="agPc"><div class="agPt"><span>🔁 Lo que sueles hacer</span><span class="agMuted">4 semanas</span></div>
     <div class="agHabT"><span></span><b>Semana</b><b>Finde</b>
       ${hs.slice(0, 10).map((h) => `<span>${esc(h.emoji)} ${esc(h.label)}</span>${cell(h, "week")}${cell(h, "weekend")}`).join("")}</div>
-    <div class="agMuted" style="margin-top:6px">En verde lo que ya es costumbre ese tipo de día: te lo sugiero en «Para hoy». Días = en cuántos de tus días anotados lo hiciste.</div>
+    <div class="agMuted" style="margin-top:6px">⭐ = importante ese tipo de día: lo pongo solo en tu día a su hora (y te llega el recordatorio), y si se pasa sin que lo anotes te pregunto. ☆ brillante = lo haces casi siempre: ¿lo marcas? En verde lo que ya es costumbre: te lo sugiero en «Para hoy».</div>
   </div>`;
 }
 
@@ -943,6 +969,7 @@ function viewMe(d, C) {
 
 export function renderAgenda(state, ctx = {}) {
   const d = loadAgenda();
+  if (ensureImportant(d)) { saveAgenda(d); ui.lastPlan = 0; }
   const C = buildCtx(d, state, Date.now());
   if (Date.now() - ui.lastPlan > 60000) replan(d, C);
   const place = currentPlace(d, C.now);
@@ -1108,7 +1135,7 @@ export function wireAgenda(root, ctx) {
         facts: d.facts, auto: autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now }),
         factor: C.factor, energyNow: energyNow(C), chat: liveChat(d).slice(0, -1), segments: C.segmentsFor(C.today),
         trackerLines: trackerPromptLines((d.trackers || []).filter((t) => t && !t.deleted), now),
-        journalLines: [...journalPromptLines(d.journal || [], d.tasks, now), ...(() => { const l = learnedPromptLines(d, { now, settings: C.settings }); const t = timeStats(d, now, 7).rows.slice(0, 6).map((r) => `${r.label} ${fmtMin(r.min)}${r.typical ? ` (le toma ~${fmtMin(r.typical)} cada vez)` : ""}`); const h = habitPromptLines(d, { now, settings: C.settings }); return [...(l.length ? ["Lo que aprendí de su bitácora:", ...l] : []), ...(t.length ? [`En qué se le fue el tiempo esta semana: ${t.join(", ")}.`] : []), ...(h.length ? ["Sus costumbres (días anotados en que lo hizo / total, hora habitual de inicio):", ...h] : [])]; })()],
+        journalLines: [...journalPromptLines(d.journal || [], d.tasks, now), ...(() => { const l = learnedPromptLines(d, { now, settings: C.settings }); const t = timeStats(d, now, 7).rows.slice(0, 6).map((r) => `${r.label} ${fmtMin(r.min)}${r.typical ? ` (le toma ~${fmtMin(r.typical)} cada vez)` : ""}`); const h = [...importantPromptLines(d), ...habitPromptLines(d, { now, settings: C.settings })]; return [...(l.length ? ["Lo que aprendí de su bitácora:", ...l] : []), ...(t.length ? [`En qué se le fue el tiempo esta semana: ${t.join(", ")}.`] : []), ...(h.length ? ["Sus costumbres (días anotados en que lo hizo / total, hora habitual de inicio):", ...h] : [])]; })()],
       });
       prompt.text = text;
       const r = await askAgenda(prompt);
@@ -1152,6 +1179,9 @@ export function wireAgenda(root, ctx) {
         const asg = assignActivity(d, e, now);
         if (asg.isNew) pendingAct = { id: e.id, text: e.kind === "distracted" ? e.thing || e.text : e.text };
         d.journal.push(e);
+        // «comiendo» cumple tu «Comer» de hoy
+        const ht = !at && isActivity(e) ? taskForActivity(d, e) : null;
+        if (ht) { e.taskId = ht.id; markDone(d, ht, now); d.journal.sort((a, b) => a.ts - b.ts); ui.blocking = null; return `✓ Anotado y cumpliste «${ht.text}»${ht.important ? " ⭐" : ""}`; }
         d.journal.sort((a, b) => a.ts - b.ts);
         if (at) { ui.blocking = e.kind === "blocked" ? e.id : null; return `📝 Anotado a las ${hm(minOfDay(at))}`; }
         const t = e.taskId ? d.tasks.find((x) => x.id === e.taskId) : null;
@@ -1342,6 +1372,12 @@ export function wireAgenda(root, ctx) {
         ctx.toast?.(`💡 Lo puse en tu día a las ${hm(Math.max(m, minOfDay(Date.now())))}`);
         break;
       }
+      case "imp": {
+        const t = b.dataset.t;
+        const on = withData((d, now) => toggleImportant(d, b.dataset.act, t, now));
+        ctx.toast?.(on ? `⭐ Importante los ${DAY_TYPE_LABEL[t]}: lo pondré solo en tu día` : "☆ Ya no es importante");
+        break;
+      }
       case "habit-no": withData((d, now) => answerNudge(d, b.dataset.key, "skip", now), { plan: false }); break;
       case "jr-stop": {
         const r = withData((d, now) => stopCurrent(d.journal || [], now), { plan: false });
@@ -1491,6 +1527,8 @@ export function wireAgenda(root, ctx) {
 /** Para los widgets: tareas con hora de la agenda (las próximas 2 semanas). */
 export function agendaWidgetTasks(now = Date.now()) {
   const d = loadAgenda();
+  // Lo importante de hoy también llega al celular aunque no hayas abierto Mi día
+  if (ensureImportant(d, now)) saveAgenda(d);
   const factor = durationFactor(d.tasks);
   const horizon = now + 14 * 86400000;
   return d.tasks
@@ -1769,6 +1807,10 @@ function styles() {
   .agHabT{display:grid;grid-template-columns:1fr auto auto;gap:5px 12px;font-size:12.5px;align-items:center}
   .agHabT b{font-size:10.5px;opacity:.6;text-transform:uppercase;letter-spacing:.5px}
   .agHabT .on{color:#36d399;font-weight:800}
+  .agHabC{display:flex;align-items:center;gap:3px;white-space:nowrap}
+  .agStar{background:none;border:0;padding:0 2px;color:inherit;font-size:15px;line-height:1;cursor:pointer;opacity:.45;flex:none}
+  .agStar.on{opacity:1}
+  .agStar.sug{opacity:1;color:#fbbf24;text-shadow:0 0 6px rgba(251,191,36,.7)}
   .agGap{position:absolute;left:38px;right:0;z-index:1;border:0;border-left:3px dashed rgba(255,255,255,.3);background:repeating-linear-gradient(135deg,rgba(255,255,255,.05) 0 6px,transparent 6px 12px);color:inherit;text-align:left;padding:3px 8px;cursor:pointer;font-family:inherit;overflow:hidden}
   .agGap span{font-size:10.5px;opacity:.75}
   .agGap small{display:block;font-size:10px;opacity:.7}

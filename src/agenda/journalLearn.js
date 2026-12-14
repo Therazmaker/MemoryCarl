@@ -85,7 +85,8 @@ export function pickNudge(d = {}, { now = Date.now(), settings = DEFAULT_SETTING
     if (end > now - 15 * 60000 || now - end > 4 * 3600000) continue;
     const key = `task:${t.id}:${dayKey(at)}`;
     if (answered(d, key)) continue;
-    const said = journal.some((e) => e.ts >= at - 30 * 60000 && (e.taskId === t.id || similarity(e.thing || e.text, t.text) >= 0.5));
+    const habitAct = String(t.source || "").startsWith("habit:") ? t.source.slice(6) : null;
+    const said = journal.some((e) => e.ts >= at - 30 * 60000 && (e.taskId === t.id || (habitAct && e.act === habitAct) || similarity(e.thing || e.text, t.text) >= 0.5));
     if (said) continue;
     return { key, kind: "task", taskId: t.id, text: t.text, emoji: t.emoji, at: minOfDay(at) };
   }
