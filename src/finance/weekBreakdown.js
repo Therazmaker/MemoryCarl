@@ -9,6 +9,7 @@
  */
 
 import { classifyProductName, isGroup, groupEmoji } from "../shopping/productGroups.js";
+import { movementItemLines } from "./purchaseChat.js";
 
 export const TOP_CATS = [
   { id: "mercado",    emoji: "🛒", label: "Mercado y compras" },
@@ -138,6 +139,16 @@ export function classifyLines(dayEntries, { history = [], products = [], classCa
         continue;
       }
       const { top, group } = placeEntry(e, classCache);
+      // 🛒 Compra escrita en el chat de Finanzas: una línea por producto
+      const parts = movementItemLines(e);
+      if (parts && parts.length) {
+        parts.forEach((p, i) => {
+          const g = classifyProductName(p.name) || classCache[p.name.toLowerCase()];
+          const asMarket = (!e.weekType || e.weekType === "mercado") && (top === "mercado" || isGroup(g));
+          out.push({ day, top: asMarket ? "mercado" : top, group: asMarket ? (isGroup(g) ? g : "Compras sin detalle") : group, name: p.name, amount: p.amount, qty: Number(e.items[i]?.qty) || 1, entryId: e.id, first: i === 0 });
+        });
+        continue;
+      }
       out.push({ day, top, group, name: entryName(e), amount, qty: 1, entryId: e.id, first: true });
     }
   }

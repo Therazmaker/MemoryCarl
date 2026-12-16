@@ -247,7 +247,9 @@ window.FINANCE = (function(){
     commitmentId,
     commitmentInstanceId,
     debtId,
-    paymentSourceId
+    paymentSourceId,
+    items,
+    journalId
   }){
 
     const acc = getAccount(accountId);
@@ -294,7 +296,10 @@ window.FINANCE = (function(){
       ...(commitmentId ? { commitmentId } : {}),
       ...(commitmentInstanceId ? { commitmentInstanceId } : {}),
       ...(debtId ? { debtId } : {}),
-      ...(paymentSourceId ? { paymentSourceId } : {})
+      ...(paymentSourceId ? { paymentSourceId } : {}),
+      // 🛒 Productos escritos en el chat de compras y la entrada de la bitácora de donde salió cuándo/dónde
+      ...(Array.isArray(items) && items.length ? { items } : {}),
+      ...(journalId ? { journalId } : {})
     };
 
     const isNoDebit = !!noAccountDebit || !!isExternalPayment || accountId === "ext_fergis" || accountId === "ext_historical";

@@ -1,5 +1,5 @@
 import { resolveGeminiModel, geminiModelOptionsHtml } from "./ai/geminiModels.js";
-import './finance/finance_core_v2.js?v=2109';
+import './finance/finance_core_v2.js?v=2117';
 import { buildPools, expensePoolId, expensesWithoutPool, resolvePoolRootId, poolExpiryOf, suggestPoolExpiry, stalePools, localDay } from './finance/finance_pools.js';
 // Si se llega aquí, todos los módulos cargaron bien (lo revisa el vigilante de index.html)
 window.__mcBooted = true;
@@ -104,6 +104,11 @@ import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./sho
 import { proposeGroups, groupEmoji, classifyProductName } from "./shopping/productGroups.js";
 import { classifyWithAi } from "./shopping/basketBrain.js";
 import { getClaudeSettings } from "./services/claudeClient.js";
+import {
+  PURCHASE_MODEL, PURCHASE_CATS_KEY, buildPurchasePrompt, parsePurchaseReply, localParsePurchase, resolveMoment,
+  splitByCategory, itemsSummary, itemsTotal, allPriced, itemLabel, learnCategory, localParts,
+} from "./finance/purchaseChat.js?v=2117";
+import { loadAgenda } from "./agenda/agendaStore.js";
 import { getNeuroChatSettings } from "./settings/neurochatSettings.js";
 import { STREET_CATEGORY, streetNote, runway as streetRunway } from "./finance/streetFood.js";
 import { routinesOf as routinesOfProducts } from "./finance/routines.js";
@@ -384,7 +389,7 @@ import { getTransitSwissSignals, swissTransitsAvailable, getSwissDailyCached, sw
 import "./finance/neuron_financiera.js";
 import { checkMovementAnomaly } from "./finance/finance_habits.js";
 import { renderQuincenaPlanSection, quincenaPlanCardFor, renderRoadmapTab } from "./finance/finance_quincena_ui.js";
-import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js?v=2112";
+import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js?v=2117";
 import { computeQuincenaPlan } from "./finance/finance_quincena_plan.js";
 import { commitmentCardSpark, ensureCommitmentSparkStyles } from "./finance/finance_commitment_profile_ui.js";
 import "./sleep_radial_chart.js";
@@ -19577,7 +19582,10 @@ function addFinanceEntry(payload){
     ...(payload.commitmentId ? { commitmentId: payload.commitmentId } : {}),
     ...(payload.commitmentInstanceId ? { commitmentInstanceId: payload.commitmentInstanceId } : {}),
     ...(payload.debtId ? { debtId: payload.debtId } : {}),
-    ...(payload.paymentSourceId ? { paymentSourceId: payload.paymentSourceId } : {})
+    ...(payload.paymentSourceId ? { paymentSourceId: payload.paymentSourceId } : {}),
+    // 🛒 Compra escrita en el chat: sus productos y la entrada de la bitácora que dijo cuándo/dónde
+    ...(Array.isArray(payload.items) && payload.items.length ? { items: payload.items } : {}),
+    ...(payload.journalId ? { journalId: payload.journalId } : {})
   };
 
   if(window.FINANCE){
@@ -20173,6 +20181,16 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
         <div class="finProTypeBtn transfer ${draft.type==='transfer'?'active':''}" data-type="transfer">Traspaso</div>
       </div>
 
+      ${existing ? "" : `
+      <div id="finChatWrap" class="finChatBox" style="display:${draft.type==='expense'?'block':'none'};">
+        <div class="finChatHead">🛒 Cuéntame qué compraste <span>Haiku lo ordena y tu bitácora dice cuándo y dónde</span></div>
+        <div class="finChatRow">
+          <textarea id="finChatText" rows="2" placeholder="2 leches Gloria 8.40, 1 kg de pollo 12, detergente Ariel 15"></textarea>
+          <button type="button" id="finChatGo" title="Entender">✨</button>
+        </div>
+        <div id="finChatOut"></div>
+      </div>`}
+
       <div id="finProIncomeOpts" style="display:${draft.type==='income'?'block':'none'}; margin: 12px 0; background: #1c1c1e; padding: 12px; border-radius: 12px; border: 1px solid #333;">
         ${(() => {
           // Tipo de ingreso respecto a los pozos: una sola opción a la vez
@@ -20454,6 +20472,8 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
       backdrop.querySelectorAll('.finProTypeBtn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       draft.type = btn.getAttribute('data-type');
+      const chatWrap = backdrop.querySelector('#finChatWrap');
+      if (chatWrap) chatWrap.style.display = draft.type === 'expense' ? 'block' : 'none';
       if (draft.type === 'income') {
         if (incomeOpts) incomeOpts.style.display = 'block';
         if (expenseOpts) expenseOpts.style.display = 'none';
@@ -20621,6 +20641,146 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
 
   renderCatGrid(draft.category);
 
+  // ─── 🛒 Chat de compras: productos + categorías (Haiku) + cuándo/dónde (bitácora de Mi día) ───
+  draft.chat = null;
+  const chatOut = backdrop.querySelector('#finChatOut');
+  const chatCats = () => (state.financeEntryCategories || []);
+  const loadPurchaseCats = () => { try { return JSON.parse(localStorage.getItem(PURCHASE_CATS_KEY) || "{}") || {}; } catch(_e) { return {}; } };
+  const catIcon = (name) => (chatCats().find(c => c.name === name)?.icon || '🏷️');
+  const momentLabel = (m) => {
+    if (!m) return '';
+    const p = localParts(m.ts);
+    const today = localParts(Date.now()).date;
+    const yest = localParts(Date.now() - 86400000).date;
+    const day = p.date === today ? 'hoy' : p.date === yest ? 'ayer' : p.date.split('-').reverse().slice(0,2).join('/');
+    return `${day} ${p.time}`;
+  };
+  // Dónde: lo que dijo el texto siempre; lo de la bitácora solo si José deja marcado usarla
+  const chatStore = (c) => (c?.where || (c?.useMoment ? c?.moment?.store : null) || null);
+  // Lo que el chat dejó en el formulario (para poder deshacerlo si José lo cambia)
+  const applyChatToForm = () => {
+    const c = draft.chat;
+    if (!c) return;
+    const amountEl = backdrop.querySelector('#finEntryAmount');
+    const total = allPriced(c.items) ? itemsTotal(c.items) : (c.total || null);
+    if (total && amountEl) { amountEl.value = String(total); updatePoolHint(); }
+    const nameEl = backdrop.querySelector('#finEntryName');
+    const st = chatStore(c);
+    if (nameEl) nameEl.value = (st ? `${st}: ` : '') + itemsSummary(c.items);
+    if (c.useMoment && c.moment) {
+      const p = localParts(c.moment.ts);
+      const dEl = backdrop.querySelector('#finEntryDate'); const tEl = backdrop.querySelector('#finEntryTime');
+      if (dEl) dEl.value = p.date; if (tEl) tEl.value = p.time;
+    } else {
+      const p = localParts(Date.now());
+      const dEl = backdrop.querySelector('#finEntryDate'); const tEl = backdrop.querySelector('#finEntryTime');
+      if (dEl) dEl.value = p.date; if (tEl) tEl.value = p.time;
+    }
+    // La categoría del formulario = la que más pesa en la compra
+    const groups = splitByCategory(c.items, Number(total) || c.items.length);
+    if (groups[0]) { draft.category = groups[0].category; renderCatGrid(draft.category); }
+  };
+  const renderChat = () => {
+    if (!chatOut) return;
+    const c = draft.chat;
+    if (!c) { chatOut.innerHTML = ''; return; }
+    if (c.busy) { chatOut.innerHTML = `<div class="finChatNote">✨ Ordenando tu compra…</div>`; return; }
+    const cats = chatCats();
+    const amt = financeParseAmount(backdrop.querySelector('#finEntryAmount')?.value || 0) || itemsTotal(c.items);
+    const groups = splitByCategory(c.items, amt);
+    const m = c.moment;
+    const where = m ? [
+      m.store ? `📍 ${escapeHtml(m.store)}` : '',
+      m.from !== 'ahora' ? `🕒 ${momentLabel(m)}` : '',
+    ].filter(Boolean).join(' · ') : '';
+    const fromTxt = m?.from === 'bitacora' && m.entry ? `de tu bitácora: «${escapeHtml(String(m.entry.text).slice(0, 60))}»` : m?.from === 'texto' ? 'de lo que escribiste' : '';
+    chatOut.innerHTML = `
+      ${c.error ? `<div class="finChatNote warn">${escapeHtml(c.error)}</div>` : ''}
+      <div class="finChatItems">
+        ${c.items.map((it, i) => `
+          <div class="finChatItem">
+            <div class="finChatItemName">${escapeHtml(itemLabel(it))}</div>
+            <input class="finChatItemPrice" data-i="${i}" inputmode="decimal" placeholder="S/" value="${it.price ?? ''}">
+            <select class="finChatItemCat" data-i="${i}">
+              ${cats.map(cat => `<option value="${escapeHtml(cat.name)}" ${cat.name===it.category?'selected':''}>${cat.icon} ${escapeHtml(cat.name)}</option>`).join('')}
+            </select>
+            <button type="button" class="finChatItemDel" data-i="${i}" title="Quitar">✕</button>
+          </div>`).join('')}
+      </div>
+      ${where ? `
+        <label class="finChatMoment">
+          <input type="checkbox" id="finChatUseMoment" ${c.useMoment?'checked':''}>
+          <span>${where}${fromTxt ? `<small>${fromTxt}</small>` : ''}</span>
+        </label>` : `<div class="finChatNote">No encontré en tu bitácora cuándo fue: queda con la hora de ahora.</div>`}
+      <div class="finChatNote">${groups.length > 1
+        ? `Se guardará en ${groups.length} movimientos: ${groups.map(g => `${catIcon(g.category)} ${escapeHtml(g.category)} S/ ${_financeFmt(g.amount)}`).join(' · ')}`
+        : groups[0] ? `Se guardará como ${catIcon(groups[0].category)} ${escapeHtml(groups[0].category)}${allPriced(c.items) ? '' : ' (pon el total arriba si faltan precios)'}` : ''}
+        · ${c.source === 'ia' ? '✨ Haiku' : '⚙️ sin IA'}</div>`;
+    chatOut.querySelectorAll('.finChatItemCat').forEach(sel => sel.addEventListener('change', () => {
+      const it = c.items[Number(sel.dataset.i)];
+      if (!it) return;
+      it.category = sel.value;
+      c.learned = learnCategory(c.learned || {}, it.name, sel.value);
+      applyChatToForm(); renderChat();
+    }));
+    chatOut.querySelectorAll('.finChatItemPrice').forEach(inp => inp.addEventListener('change', () => {
+      const it = c.items[Number(inp.dataset.i)];
+      if (!it) return;
+      const v = financeParseAmount(inp.value);
+      it.price = v > 0 ? v : null;
+      applyChatToForm(); renderChat();
+    }));
+    chatOut.querySelectorAll('.finChatItemDel').forEach(b => b.addEventListener('click', () => {
+      c.items.splice(Number(b.dataset.i), 1);
+      if (!c.items.length) { draft.chat = null; renderChat(); return; }
+      applyChatToForm(); renderChat();
+    }));
+    chatOut.querySelector('#finChatUseMoment')?.addEventListener('change', (e) => {
+      c.useMoment = !!e.target.checked;
+      applyChatToForm(); renderChat();
+    });
+  };
+  const runPurchaseChat = async () => {
+    const text = (backdrop.querySelector('#finChatText')?.value || '').trim();
+    if (!text || draft.chat?.busy) return;
+    const now = Date.now();
+    const cats = chatCats();
+    const learned = loadPurchaseCats();
+    let journal = [];
+    try { journal = loadAgenda().journal || []; } catch(_e) {}
+    draft.chat = { busy: true, items: [] };
+    renderChat();
+    let parsed = null, error = '';
+    const apiKey = getClaudeSettings()?.apiKey || getChefAiSettings()?.claudeApiKey || '';
+    if (apiKey) {
+      try {
+        const p = buildPurchasePrompt({ text, categories: cats, journal, learned, now });
+        const reply = await callClaude([{ role: 'system', content: p.system }, { role: 'user', content: p.user }], apiKey, PURCHASE_MODEL);
+        parsed = parsePurchaseReply(reply, { categories: cats, journal, learned, now });
+        if (!parsed) error = 'Haiku no respondió claro; lo ordené sin IA.';
+      } catch(err) {
+        error = `Sin Haiku (${String(err?.message || err).slice(0, 80)}); lo ordené sin IA.`;
+      }
+    } else {
+      error = 'Sin clave de Claude lo ordeno con reglas simples (configúrala en Ajustes).';
+    }
+    if (!parsed) parsed = localParsePurchase(text, cats, learned);
+    if (!parsed.items.length) {
+      draft.chat = null;
+      if (chatOut) chatOut.innerHTML = `<div class="finChatNote warn">No entendí productos ahí. Prueba: «2 leches 8.40, pan 3».</div>`;
+      return;
+    }
+    const moment = resolveMoment(parsed, journal, now);
+    draft.chat = { ...parsed, text, moment, useMoment: moment.from !== 'ahora', learned: {}, error };
+    applyChatToForm();
+    renderChat();
+  };
+  backdrop.querySelector('#finChatGo')?.addEventListener('click', runPurchaseChat);
+  backdrop.querySelector('#finChatText')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); runPurchaseChat(); }
+  });
+  backdrop.querySelector('#finEntryAmount')?.addEventListener('input', () => { if (draft.chat && !draft.chat.busy) renderChat(); });
+
   backdrop.querySelector('#finEntryDelete')?.addEventListener('click', ()=>{
     if(!existing) return;
     const ok = confirm('¿Eliminar este movimiento?');
@@ -20734,6 +20894,26 @@ backdrop.querySelector('#finEntrySave')?.addEventListener('click', ()=>{
     updateFinanceEntry(existing.id, entryPayload);
     financeAddUnifiedTransaction({ date: dateISO, amount, direction: draft.type==='income'?'inflow':'outflow', obligationId:null, sourceId, paidBy, responsibleParty, impactMode, notes: note, tags:[category] });
     toast('Actualizado ✅');
+  }else if(draft.type === 'expense' && draft.chat && !draft.chat.busy && draft.chat.items?.length){
+    // 🛒 Compra del chat: un movimiento por categoría, cada uno con sus productos
+    const c = draft.chat;
+    const store = chatStore(c);
+    const journalId = c.useMoment && c.moment?.entry ? c.moment.entry.id : null;
+    const groups = splitByCategory(c.items, amount);
+    // Si José cambió a mano la categoría del formulario y todo es de una sola categoría, manda la suya
+    if (groups.length === 1 && draft.category && draft.category !== groups[0].category) groups[0].category = draft.category;
+    for (const g of groups) {
+      const gName = (store ? `${store}: ` : '') + g.name;
+      const gNote = noteText ? `${gName} · ${noteText}` : gName;
+      addFinanceEntry({ ...entryPayload, amount: g.amount, category: g.category, note: gNote, items: g.items, store, journalId });
+      financeAddUnifiedTransaction({ date: dateISO, amount: g.amount, direction: 'outflow', obligationId:null, sourceId, paidBy, responsibleParty, impactMode, notes: gNote, tags:[g.category] });
+    }
+    // Lo que José corrigió se recuerda para la próxima
+    if (c.learned && Object.keys(c.learned).length) {
+      try { localStorage.setItem(PURCHASE_CATS_KEY, JSON.stringify({ ...loadPurchaseCats(), ...c.learned })); } catch(_e) {}
+    }
+    toast(groups.length > 1 ? `Guardado en ${groups.length} movimientos ✅` : 'Guardado ✅');
+    try { if (typeof window.neuronasRunDayUpdate === 'function') window.neuronasRunDayUpdate(); } catch(_e) {}
   }else{
     const savedEntry = addFinanceEntry(entryPayload);
     financeAddUnifiedTransaction({ date: dateISO, amount, direction: draft.type==='income'?'inflow':'outflow', obligationId:null, sourceId, paidBy, responsibleParty, impactMode, notes: note, tags:[category] });
