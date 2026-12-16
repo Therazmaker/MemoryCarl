@@ -33,6 +33,7 @@ import {
   durationToAsk, durationOptions, answerDuration, stopCurrent, typicalDurations, timeStats, liveActivities,
   learnHabits, isHabitFor, habitSuggestions, habitPromptLines, DAY_TYPE_LABEL,
   dayTypeOf, isImportant, toggleImportant, isStrongHabit, importantToSchedule, taskForActivity, importantPromptLines,
+  settingsWithDays, stampWork, tagWorkEntry, stopWork, workToday, WORK_ACT,
 } from "./journalActivity.js";
 import { callClaude } from "../shopping/shoppingAi.js";
 import { geminiJson } from "../shopping/basketBrain.js";
@@ -97,7 +98,9 @@ function tdhaToday(now = Date.now()) {
 
 /** Todo lo que el planificador y la vista necesitan, calculado una vez. */
 function buildCtx(d, state, now = Date.now()) {
-  const settings = { ...DEFAULT_SETTINGS, ...d.settings };
+  // Tu horario + lo que dijiste en la bitácora («hoy no trabajo», trabajar un sábado)
+  const settings = settingsWithDays(d.settings, d.journal || []);
+  stampWork(d.journal || [], settings);
   const rhythm = learnRhythm(d.places, settings, now);
   const factor = durationFactor(d.tasks);
   const bias = learnEnergyBias(d.checks, now);
@@ -160,7 +163,7 @@ const energyNow = (C) => energyAt(C.curveFor(C.today), minOfDay(C.now));
 
 /** ⭐ Lo importante de hoy entra solo a tu día, a su hora (una vez por día). @returns {boolean} si agregó algo */
 function ensureImportant(d, now = Date.now()) {
-  const settings = { ...DEFAULT_SETTINGS, ...d.settings };
+  const settings = settingsWithDays(d.settings, d.journal || []);
   const list = importantToSchedule(d, { now, settings });
   if (!list.length) return false;
   const today = dayKey(now);
@@ -398,8 +401,8 @@ function timeline(d, C, key) {
     const a1 = Math.max(a0, startMin);
     const h = Math.max(18, (b0 - a1) * PX_PER_MIN - 2);
     const ac = actOf(d, x.e);
-    return `<button class="agAct${x.e.kind === "distracted" ? " d" : ""}${x.status === "open" ? " open" : ""}" data-ag="jr-pin" data-id="${esc(x.e.id)}" style="top:${y(a1)}px;height:${h}px" title="${esc(x.e.text)}">
-      <span>${esc(ac?.emoji || "⏺️")} ${esc(ac?.label || x.e.text)}</span>${h >= 30 ? `<small>${hm(a0)}–${x.status === "open" ? "ahora" : hm(b0)} · ${fmtDur(x.dur)}</small>` : ""}</button>`;
+    return `<button class="agAct${x.e.kind === "distracted" ? " d" : ""}${x.sub ? " sub" : ""}${x.work ? " w" : ""}${x.status === "open" ? " open" : ""}" data-ag="jr-pin" data-id="${esc(x.e.id)}" style="top:${y(a1)}px;height:${h}px" title="${esc(x.e.text)}">
+      <span>${esc(ac?.emoji || "⏺️")} ${esc(ac?.label || x.e.text)}</span>${h >= 30 ? `<small>${hm(a0)}–${x.status === "open" ? (x.work ? `ahora · sales ${hm(minOfDay(x.until))}` : "ahora") : hm(b0)} · ${fmtDur(x.dur)}</small>` : ""}</button>`;
   }).join("");
   let pinBottom = -99;
   const pins = dayEntries.filter((e) => minOfDay(e.ts) >= startMin && !(isActivity(e) && spanById[e.id] && (spanById[e.id].status === "ok" || spanById[e.id].status === "open"))).map((e) => {
@@ -533,6 +536,15 @@ function trackerSheet(d, C) {
 
 // ---------------------------------------------------------------- 📝 bitácora
 
+/** 🏖️ Por qué no trabajas hoy (se anota en la bitácora y el día se arma como fin de semana). */
+const DAY_OFF_REASONS = [
+  { id: "enfermo", label: "🤒 Estoy enfermo", note: "enfermo" },
+  { id: "libre", label: "🏖️ Día libre", note: "día libre" },
+  { id: "feriado", label: "🎉 Feriado", note: "feriado" },
+  { id: "vacaciones", label: "✈️ Vacaciones", note: "vacaciones" },
+  { id: "otro", label: "✏️ Otra cosa", note: "" },
+];
+
 function journalBlockForm(e, d) {
   const t = e.taskId ? d.tasks.find((x) => x.id === e.taskId) : null;
   return `<div class="agJrBlk" data-jr-card="${esc(e.id)}">
@@ -547,17 +559,17 @@ function journalBlockForm(e, d) {
   </div>`;
 }
 
-function journalRow(e, sp, d) {
+function journalRow(e, sp, d, inWork = false) {
   const blk = e.kind === "blocked";
-  const durTxt = !sp ? "" : sp.status === "open" ? ` · ahora (${fmtDur(sp.dur)})` : sp.status === "ok" ? ` · ${fmtDur(sp.dur)}` : sp.status === "ask" ? " · ¿cuánto?" : "";
+  const durTxt = !sp ? "" : sp.status === "open" ? ` · ahora (${fmtDur(sp.dur)}${sp.work ? `, sales ${hm(minOfDay(sp.until))}` : ""})` : sp.status === "ok" ? ` · ${sp.work ? `${hm(minOfDay(sp.start))}–${hm(minOfDay(sp.end))}, ` : ""}${fmtDur(sp.dur)}` : sp.status === "ask" ? " · ¿cuánto?" : "";
   const emoji = KINDS[e.kind]?.emoji || "";
   const ctxLine = contextBits(e, PLACES);
   const a = sp ? actOf(d, e) : null;
   const inner = `<span class="agJrTx">${a ? `${esc(a.emoji)} ` : emoji ? `${emoji} ` : ""}${esc(e.text)}${durTxt ? `<span class="agJrDur">${esc(durTxt)}</span>` : ""}${(e.reasons || []).filter((r) => !(e.kind === "distracted" && r === "distraje")).map((r) => `<span class="agJrTag">${esc(shortReason(r).toLowerCase())}</span>`).join("")}${blk && !(e.reasons || []).length ? `<span class="agJrTag q">¿qué te frenó?</span>` : ""}</span>
     ${e.note ? `<span class="agSkipNote">“${esc(e.note)}”</span>` : ""}
     ${ctxLine.length && blk ? `<span class="agJrCtx">${esc(ctxLine.join(" · "))}</span>` : ""}`;
-  return `<div class="agJrE${blk ? " blk" : ""}">
-    <span class="agJrT">${hm(minOfDay(e.ts))}</span>
+  return `<div class="agJrE${blk ? " blk" : ""}${inWork ? " sub" : ""}${sp?.work ? " w" : ""}">
+    <span class="agJrT">${inWork ? "↳ " : ""}${hm(minOfDay(e.ts))}</span>
     ${blk ? `<button class="agJrM" data-ag="jr-open" data-id="${esc(e.id)}">${inner}</button>` : `<div class="agJrM">${inner}</div>`}
     <button class="agJrDel" data-ag="jr-del" data-id="${esc(e.id)}" aria-label="Borrar esta entrada">×</button>
   </div>`;
@@ -602,22 +614,31 @@ function journalCard(d, C, key) {
   const list = entriesOn(d.journal || [], key).reverse();
   if (!isToday && !list.length) return "";
   const shown = ui.jrAll ? list : list.slice(0, 5);
-  const spanById = Object.fromEntries(activitySpans(d.journal || [], C.now).map((x) => [x.e.id, x]));
+  const spans = activitySpans(d.journal || [], C.now);
+  const spanById = Object.fromEntries(spans.map((x) => [x.e.id, x]));
+  // Lo anotado dentro de una jornada va con sangría, debajo del 💼
+  const works = spans.filter((x) => x.work);
+  const inWork = (e) => works.some((w) => e.ts > w.start && e.ts < (w.status === "open" ? C.now + 1 : w.end));
   const cur = isToday ? currentActivity(d.journal || [], C.now) : null;
+  const wt = isToday ? workToday(d.journal || [], C.now, d.settings) : null;
   const blk = ui.blocking ? (d.journal || []).find((e) => e && e.id === ui.blocking && !e.deleted) : null;
   const label = isToday ? "hoy" : dateAt(key, 720).toLocaleDateString("es-PE", { weekday: "short", day: "numeric", month: "short" });
   return `<div class="agJr">
     <div class="agK">📝 Mi bitácora · ${esc(label)}</div>
     ${isToday && !blk ? journalNudge(d, C) : ""}
     ${isToday && ui.jrAt ? `<div class="agJrAt">🕑 Lo anoto para ${dayKey(ui.jrAt) === C.today ? "hoy" : esc(new Date(ui.jrAt).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" }))} a las <b>${hm(minOfDay(ui.jrAt))}</b> <button class="agLinkB" data-ag="jr-at-clear">✕ mejor ahora</button></div>` : ""}
-    ${cur && cur.status === "open" ? `<div class="agJrNow"><span>▶ Ahora: <b>${esc(actName(d, cur.e))}</b> <small>desde ${hm(minOfDay(cur.start))} (${fmtDur(cur.dur)})</small></span><button class="agB" data-ag="jr-stop">⏹ Ya terminé</button></div>` : ""}
+    ${cur && cur.work ? `<div class="agJrNow w"><span>💼 <b>En el trabajo</b> <small>desde ${hm(minOfDay(cur.start))} · sales ${hm(minOfDay(cur.until))}</small>${cur.extra ? `<br/>↳ ahora: <b>${esc(cur.extra.e.text)}</b> <small>(${fmtDur(cur.extra.dur)})</small>` : ""}</span>
+      <span class="agJrNowB">${cur.extra ? `<button class="agB" data-ag="jr-stop">⏹ Terminé eso</button>` : ""}<button class="agB" data-ag="jr-workend">🏁 Salí</button></span></div>`
+    : cur && cur.status === "open" ? `<div class="agJrNow"><span>▶ Ahora: <b>${esc(actName(d, cur.e))}</b> <small>desde ${hm(minOfDay(cur.start))} (${fmtDur(cur.dur)})</small></span><button class="agB" data-ag="jr-stop">⏹ Ya terminé</button></div>` : ""}
+    ${wt && wt.off ? `<div class="agJrOff">🏖️ Hoy no trabajas${wt.off.note ? ` · ${esc(wt.off.note)}` : ""}: tu día se arma como fin de semana. <button class="agLinkB" data-ag="jr-del" data-id="${esc(wt.off.id)}">deshacer</button></div>` : ""}
+    ${wt && ui.offAsk ? `<div class="agJrBlk w"><div class="agK">🏖️ ¿Por qué no trabajas hoy?</div><div class="agSkipChips">${DAY_OFF_REASONS.map((r) => `<button type="button" class="agChip" data-ag="jr-off" data-r="${esc(r.id)}">${esc(r.label)}</button>`).join("")}</div><div class="agBtns"><button class="agB" data-ag="jr-off-cancel">Cancelar</button></div></div>` : ""}
     ${isToday ? `<form class="agJrIn" data-ag-form="journal">
-      <input id="agJrMsg" autocomplete="off" maxlength="300" enterkeyhint="send" placeholder="${cur && cur.status === "open" ? "¿Y ahora qué haces? (cierra lo de arriba)" : "¿Qué estás haciendo ahora?"}" value="${esc(ui.jrDraft)}"/>
+      <input id="agJrMsg" autocomplete="off" maxlength="300" enterkeyhint="send" placeholder="${cur && cur.work ? "¿Algo extra en el trabajo? (queda dentro)" : cur && cur.status === "open" ? "¿Y ahora qué haces? (cierra lo de arriba)" : "¿Qué estás haciendo ahora?"}" value="${esc(ui.jrDraft)}"/>
       <button class="agJrSend" type="submit" aria-label="Anotar">➤</button>
     </form>
-    <div class="agJrQuick">${QUICK.map((q) => `<button type="button" class="agChip" data-ag="jr-quick" data-p="${esc(q.prefix)}">${KINDS[q.kind].emoji} ${esc(q.prefix.trim())}…</button>`).join("")}</div>` : ""}
+    <div class="agJrQuick">${wt && wt.workDay && wt.canStart ? `<button type="button" class="agChip w" data-ag="jr-workstart">💼 Ya estoy trabajando</button>` : ""}${wt && !wt.off && !wt.open && wt.workDay && !ui.offAsk ? `<button type="button" class="agChip" data-ag="jr-offask">🏖️ Hoy no trabajo</button>` : ""}${wt && !wt.workDay && !wt.off && wt.canStart ? `<button type="button" class="agChip" data-ag="jr-workstart">💼 Hoy sí trabajo</button>` : ""}${QUICK.map((q) => `<button type="button" class="agChip" data-ag="jr-quick" data-p="${esc(q.prefix)}">${KINDS[q.kind].emoji} ${esc(q.prefix.trim())}…</button>`).join("")}</div>` : ""}
     ${blk ? journalBlockForm(blk, d) : ""}
-    ${shown.length ? `<div class="agJrList">${shown.map((e) => journalRow(e, spanById[e.id], d)).join("")}</div>` : ""}
+    ${shown.length ? `<div class="agJrList">${shown.map((e) => journalRow(e, spanById[e.id], d, inWork(e))).join("")}</div>` : ""}
     ${list.length > 5 ? `<button class="agLinkB" data-ag="jr-all">${ui.jrAll ? "Ver menos" : `Ver las ${list.length} de ${isToday ? "hoy" : "ese día"} ›`}</button>` : ""}
     ${isToday && !list.length ? `<div class="agMuted">Escribe lo que estás haciendo («cocinando»): dura hasta que escribas otra cosa, y así mido cuánto te toma cada cosa. Si algo no te sale, escribe «no pude…» y te pregunto qué te frenó.</div>` : ""}
   </div>`;
@@ -1175,8 +1196,10 @@ export function wireAgenda(root, ctx) {
         ui.jrAt = null;
         const e = makeEntry({ text, ts: at || now }, d, now);
         if (!e) return "";
-        // «Terminé…» cierra lo que estabas haciendo
-        if (e.kind === "done" && !at) stopCurrent(d.journal, now);
+        const wasWork = !at && currentActivity(d.journal, now)?.work;
+        tagWorkEntry(e, d.settings);
+        // «Terminé…» cierra lo que estabas haciendo (en el trabajo, solo lo extra: la jornada sigue)
+        if (e.kind === "done" && !at && !e.workEnd) stopCurrent(d.journal, now);
         const asg = assignActivity(d, e, now);
         if (asg.isNew) pendingAct = { id: e.id, text: e.kind === "distracted" ? e.thing || e.text : e.text };
         d.journal.push(e);
@@ -1185,6 +1208,11 @@ export function wireAgenda(root, ctx) {
         if (ht) { e.taskId = ht.id; markDone(d, ht, now); d.journal.sort((a, b) => a.ts - b.ts); ui.blocking = null; return `✓ Anotado y cumpliste «${ht.text}»${ht.important ? " ⭐" : ""}`; }
         d.journal.sort((a, b) => a.ts - b.ts);
         if (at) { ui.blocking = e.kind === "blocked" ? e.id : null; return `📝 Anotado a las ${hm(minOfDay(at))}`; }
+        if (e.dayOff) { ui.blocking = e.kind === "blocked" ? e.id : null; ui.offAsk = false; return "🏖️ Anotado: hoy no trabajas. Armo tu día como fin de semana"; }
+        if (e.workEnd) { ui.blocking = null; return wasWork ? "🏁 Listo, cerré tu jornada" : "📝 Anotado"; }
+        if (e.workUntil && !wasWork) { ui.blocking = null; return `💼 Jornada abierta hasta las ${hm(minOfDay(e.workUntil))}. Lo que anotes ahora queda dentro`; }
+        if (e.act === WORK_ACT && wasWork) { ui.blocking = null; return "💼 De vuelta al trabajo"; }
+        if (wasWork && isActivity(e)) { ui.blocking = null; return "↳ Anotado dentro del trabajo"; }
         const t = e.taskId ? d.tasks.find((x) => x.id === e.taskId) : null;
         if (e.kind === "blocked") { ui.blocking = e.id; return ""; }
         ui.blocking = null;
@@ -1389,6 +1417,45 @@ export function wireAgenda(root, ctx) {
         const v = b.dataset.v;
         withData((d, now) => answerDuration(d.journal || [], id, v, now), { plan: false });
         ctx.toast?.(v === "still" ? "🔄 Sigue contando" : v === "unknown" ? "🤷 Listo, no lo cuento" : `⏱ Anotado: ${fmtMin(Number(v))}`);
+        break;
+      }
+      case "jr-workend": {
+        const r = withData((d, now) => stopWork(d.journal || [], now), { plan: false });
+        if (r?.stopped) ctx.toast?.("🏁 Listo, cerré tu jornada");
+        break;
+      }
+      case "jr-workstart": {
+        let msg = "";
+        withData((d, now) => {
+          d.journal = d.journal || [];
+          const e = makeEntry({ text: "Trabajando", kind: "now" }, d, now);
+          if (!e) return;
+          tagWorkEntry(e, d.settings);
+          assignActivity(d, e, now);
+          d.journal.push(e);
+          d.journal.sort((x, y) => x.ts - y.ts);
+          msg = e.workUntil ? `💼 Jornada abierta hasta las ${hm(minOfDay(e.workUntil))}. Lo que anotes ahora queda dentro` : "💼 Anotado";
+        });
+        if (msg) ctx.toast?.(msg);
+        break;
+      }
+      case "jr-offask": ui.offAsk = true; rerender(); break;
+      case "jr-off-cancel": ui.offAsk = false; rerender(); break;
+      case "jr-off": {
+        const r = DAY_OFF_REASONS.find((x) => x.id === b.dataset.r);
+        ui.offAsk = false;
+        withData((d, now) => {
+          d.journal = d.journal || [];
+          const e = makeEntry({ text: r?.note ? `Hoy no trabajo: ${r.note}` : "Hoy no trabajo", kind: "off" }, d, now);
+          if (!e) return;
+          e.dayOff = true;
+          if (r?.note) e.note = r.note;
+          d.journal.push(e);
+          d.journal.sort((x, y) => x.ts - y.ts);
+          // Con el día libre, las propuestas se vuelven a ubicar
+          for (const t of d.tasks) if (isOpen(t) && !t.accepted && !t.fixedAt && t.plannedAt && dayKey(t.plannedAt) === dayKey(now)) t.plannedAt = null;
+        });
+        ctx.toast?.("🏖️ Anotado: hoy no trabajas. Armo tu día como fin de semana");
         break;
       }
       case "jr-pin": ui.openPin = ui.openPin === id ? null : id; rerender(); break;
@@ -1791,6 +1858,16 @@ function styles() {
   .agAct small{opacity:.7;font-size:10px}
   .agAct.d{background:rgba(251,191,36,.14);border-color:rgba(251,191,36,.5)}
   .agAct.open{border-style:dashed;border-bottom:0;border-radius:9px 9px 0 0}
+  .agAct.w{background:rgba(56,189,248,.10)}
+  .agAct.sub{right:10px;width:calc(38% - 30px);z-index:5;background:#1c1f3a;border-color:rgba(124,92,255,.7)}
+  .agJrE.sub{padding-left:14px;border-top-style:dashed}
+  .agJrE.sub .agJrT{width:52px}
+  .agJrE.w .agJrTx{font-weight:700}
+  .agJrNowB{display:flex;gap:6px;flex:none}
+  .agJrOff{font-size:12.5px;padding:7px 9px;border-radius:12px;background:rgba(251,191,36,.1);border:1px solid rgba(251,191,36,.4)}
+  .agJrBlk.w{background:rgba(251,191,36,.08);border-color:rgba(251,191,36,.4)}
+  .agJrBlk.w .agK{color:#fcd34d}
+  .agChip.w{border-color:rgba(56,189,248,.6)}
   .agJrNow{display:flex;align-items:center;gap:8px;justify-content:space-between;padding:7px 9px;border-radius:12px;background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.4);font-size:13px}
   .agJrNow small{opacity:.65}
   .agJrNow .agB{flex:0;margin:0;padding:7px 10px}
