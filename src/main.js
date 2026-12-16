@@ -20181,15 +20181,6 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
         <div class="finProTypeBtn transfer ${draft.type==='transfer'?'active':''}" data-type="transfer">Traspaso</div>
       </div>
 
-      ${existing ? "" : `
-      <div id="finChatWrap" class="finChatBox" style="display:${draft.type==='expense'?'block':'none'};">
-        <div class="finChatHead">🛒 Cuéntame qué compraste <span>Haiku lo ordena y tu bitácora dice cuándo y dónde</span></div>
-        <div class="finChatRow">
-          <textarea id="finChatText" rows="2" placeholder="2 leches Gloria 8.40, 1 kg de pollo 12, detergente Ariel 15"></textarea>
-          <button type="button" id="finChatGo" title="Entender">✨</button>
-        </div>
-        <div id="finChatOut"></div>
-      </div>`}
 
       <div id="finProIncomeOpts" style="display:${draft.type==='income'?'block':'none'}; margin: 12px 0; background: #1c1c1e; padding: 12px; border-radius: 12px; border: 1px solid #333;">
         ${(() => {
@@ -20335,6 +20326,16 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
         <input type="text" id="finEntryOrigin" class="finProNote" placeholder="Detalle del origen (opcional, ej: lo que me dio Jhon)" value="${escapeHtml(existing?.sourceLabel || '')}" style="margin-bottom:0;">
       </div>
       
+      ${existing ? "" : `
+      <div id="finChatWrap" class="finChatBox" style="display:${draft.type==='expense'?'block':'none'};">
+        <div class="finChatHead">🛒 Cuéntame qué compraste <span>Haiku lo ordena y tu bitácora dice cuándo y dónde</span></div>
+        <div class="finChatRow">
+          <textarea id="finChatText" rows="2" placeholder="2 leches Gloria 8.40, 1 kg de pollo 12, detergente Ariel 15"></textarea>
+          <button type="button" id="finChatGo" title="Entender">✨</button>
+        </div>
+        <div id="finChatOut"></div>
+      </div>`}
+
       <div class="finProAdvToggle" id="finAdvToggle">Más opciones (Cuentas, Notas) ▼</div>
       
       <div class="finProAdvSection" id="finAdvSection">
@@ -20774,6 +20775,8 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
     draft.chat = { ...parsed, text, moment, useMoment: moment.from !== 'ahora', learned: {}, error };
     applyChatToForm();
     renderChat();
+    // En el teléfono: que se vea la lista completa
+    requestAnimationFrame(() => { try { backdrop.querySelector('#finChatWrap')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch(_e) {} });
   };
   backdrop.querySelector('#finChatGo')?.addEventListener('click', runPurchaseChat);
   backdrop.querySelector('#finChatText')?.addEventListener('keydown', (e) => {
