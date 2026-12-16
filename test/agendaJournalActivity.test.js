@@ -277,3 +277,67 @@ test("Dormir termina con lo primero que escribes al despertar, aunque sea un «n
   assert.deepEqual([sp[0].status, sp[0].dur], ["ok", 480]);
   assert.equal(currentActivity(d.journal, at("2026-12-14", 8, 0)).e.text, "desayunando");
 });
+
+test("Dos «Dormir» o dos «Ir al metro» guardados se juntan en uno (también lo ya guardado)", async () => {
+  const { dedupeActivities, timeStats: ts } = await import("../src/agenda/journalActivity.js");
+  const k = "2026-12-14";
+  const d = {
+    activities: [
+      { id: "dormir", label: "Dormir", emoji: "😴", aliases: ["dormir"], source: "ia", updatedAt: 1 },
+      { id: "dorm", label: "Dormir", emoji: "😴", aliases: ["dorm"], source: "ia", updatedAt: 2, important: { week: true } },
+      { id: "metr", label: "Ir al metro", emoji: "🚇", aliases: ["metr"], source: "ia", updatedAt: 1 },
+      { id: "ir-al-metro", label: "Ir al Metro", emoji: "🚇", aliases: ["ir metr"], source: "ia", updatedAt: 3 },
+    ],
+    journal: [
+      { id: "a", ts: at(k, 0, 0), text: "a dormir", kind: "now", act: "dorm" },
+      { id: "b", ts: at(k, 7, 0), text: "voy al metro", kind: "now", act: "metr" },
+      { id: "c", ts: at(k, 7, 15), text: "caminando al metro", kind: "now", act: "ir-al-metro" },
+      { id: "x", ts: at(k, 7, 30), text: "trabajando", kind: "now", act: "otra" },
+    ],
+  };
+  assert.ok(dedupeActivities(d, 10));
+  const live = d.activities.filter((a) => !a.deleted);
+  assert.deepEqual(live.map((a) => a.id).sort(), ["dormir", "metr"]);
+  assert.equal(live.find((a) => a.id === "metr").label, "Ir al Metropolitano");
+  assert.equal(live.find((a) => a.id === "dormir").important.week, true, "la ⭐ no se pierde");
+  assert.deepEqual(d.journal.map((e) => e.act), ["dormir", "metr", "metr", "otra"]);
+  const rows = ts(d, at(k, 8, 0), 1).rows.map((r) => r.label);
+  assert.equal(rows.filter((l) => l === "Dormir").length, 1);
+  assert.equal(dedupeActivities(d, 11), false, "la segunda vez no cambia nada");
+});
+
+test("Haiku inventa otro id para algo que ya conoces por nombre: se junta con la conocida", () => {
+  const d = { journal: [], activities: [{ id: "dormir", label: "Dormir", emoji: "😴", aliases: ["dormir"], source: "ia" }] };
+  const e = add(d, "2026-12-14", 14, 0, "tomando una siestita");
+  assert.ok(applyActivityReply(d, e.id, { id: "descansar-dormir", label: "Dormir", emoji: "😴" }));
+  assert.equal(e.act, "dormir");
+  assert.equal(d.activities.filter((a) => !a.deleted).length, 1);
+});
+
+test("«Ir al metro» es el Metropolitano (bus con vía propia)", async () => {
+  const { dedupeActivities } = await import("../src/agenda/journalActivity.js");
+  const d = { journal: [], activities: [{ id: "metr", label: "Ir al metro", emoji: "🚇", aliases: ["metr"], source: "ia" }] };
+  assert.ok(dedupeActivities(d, 5));
+  assert.deepEqual([d.activities[0].label, d.activities[0].emoji], ["Ir al Metropolitano", "🚌"]);
+  assert.equal(dedupeActivities(d, 6), false);
+  assert.equal(parseActivityReply('{"id":"ir-al-metro","label":"Ir al metro","emoji":"🚇"}').label, "Ir al Metropolitano");
+  assert.ok(buildActivityPrompt("voy al metro").system.includes("Metropolitano"));
+});
+
+test("Dos «Trabajar» con ids viejos quedan como «trabajar» (y no salen como costumbre)", async () => {
+  const { dedupeActivities, WORK_ACT } = await import("../src/agenda/journalActivity.js");
+  const d = {
+    activities: [
+      { id: "trabaj", label: "Trabajar", emoji: "💼", aliases: ["trabaj"], source: "local", updatedAt: 1 },
+      { id: "trabajo", label: "Trabajar", emoji: "💼", aliases: ["trabajo"], source: "ia", updatedAt: 2 },
+    ],
+    journal: [
+      { id: "a", ts: 1, text: "trabajando", kind: "now", act: "trabaj" },
+      { id: "b", ts: 2, text: "en la oficina", kind: "now", act: "trabajo" },
+    ],
+  };
+  assert.ok(dedupeActivities(d, 5));
+  assert.deepEqual(d.activities.filter((a) => !a.deleted).map((a) => a.id), [WORK_ACT]);
+  assert.deepEqual(d.journal.map((e) => e.act), [WORK_ACT, WORK_ACT]);
+  assert.equal(dedupeActivities(d, 6), false);
+});
