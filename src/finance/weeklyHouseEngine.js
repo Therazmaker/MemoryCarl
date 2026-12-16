@@ -10,6 +10,7 @@
 
 import { classifyProductName } from "../shopping/productGroups.js";
 import { STREET_CATEGORY, mealTypeOf } from "./streetFood.js";
+import { movementItemLines } from "./purchaseChat.js";
 import { claudeCallParams, claudeReplyText } from "../services/claudeModels.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
 
@@ -311,16 +312,20 @@ export function buildWeekSummary(weekKey, state, opts = {}) {
     if (amount <= 0) continue;
     if (!inWeek(e.date)) continue;
 
-    const name = String(e.note || e.category || "");
-    const pg = classifyProductName(name) || classCache[name.toLowerCase()] || null;
-    if (!pg && name && !classifyProductName(name)) unknowns.add(name.toLowerCase());
+    // 🛒 Compras escritas en el chat de Finanzas: un renglón por producto (así Semana ve el detalle)
+    const parts = movementItemLines(e) || [{ name: String(e.note || e.category || ""), amount }];
+    for (const part of parts) {
+      const name = part.name;
+      const pg = classifyProductName(name) || classCache[name.toLowerCase()] || null;
+      if (!pg && name) unknowns.add(name.toLowerCase());
 
-    const person = personDimension(e);
-    const type = typeDimension(e, pg);
-    const bucket = result[person] || result.me;
-    addToTotals(bucket, type, amount);
-    result.grand += amount;
-    result.lines.push({ label: name || e.category, amount, group: pg || "Otros", person, type, source: "ledger", date: e.date });
+      const person = personDimension(e);
+      const type = e.items ? typeDimension({ ...e, note: name, source: "shopping" }, pg) : typeDimension(e, pg);
+      const bucket = result[person] || result.me;
+      addToTotals(bucket, type, part.amount);
+      result.grand += part.amount;
+      result.lines.push({ label: name || e.category, amount: part.amount, group: pg || "Otros", person, type, source: "ledger", date: e.date });
+    }
   }
 
   // ─── Inventory lots (basket items) ─────────────────────────────────────────
