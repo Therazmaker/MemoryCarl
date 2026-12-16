@@ -4,7 +4,7 @@
  *
  * localStorage "memorycarl_agenda_v1" = {
  *   tasks:    [{ id, text, emoji, scope, minutes, energy, needs, due, fixedAt, plannedAt, accepted, steps[], status, actualMinutes?, doneAt?, postponed, updatedAt, deleted? }]
- *   places:   [{ id, ts, place, source: "app" | "chat" | "widget" }]      ← dónde estabas (de aquí aprende tus horarios)
+ *   places:   [{ id, ts, place, source: "app" | "chat" | "widget" | "journal", jr?, deleted? }]  ← dónde estabas (de aquí aprende tus horarios)
  *   checks:   [{ id, ts, level 1–5, predicted }]                          ← "¿cómo vas de energía?"
  *   facts:    [{ id, area, text, status: "proposed" | "active" | "rejected", source, ts, updatedAt, deleted? }]
  *   feedback: [{ id, ts, kind: accept|move|postpone|missed|done, taskId, from }]
@@ -68,7 +68,7 @@ export function updateAgenda(fn, opts) {
 
 export function addPlace(place, source = "app", ts = Date.now()) {
   return updateAgenda((d) => {
-    const last = d.places[d.places.length - 1];
+    const last = d.places.filter((p) => p && !p.deleted).pop();
     // Tocar dos veces lo mismo seguido no cuenta doble
     if (last && last.place === place && ts - last.ts < 10 * 60000) return;
     d.places.push({ id: uid("pl"), ts, place, source, updatedAt: ts });
@@ -77,7 +77,7 @@ export function addPlace(place, source = "app", ts = Date.now()) {
 
 export function currentPlace(d = loadAgenda(), now = Date.now()) {
   const today = new Date(now).toDateString();
-  const last = [...d.places].reverse().find((p) => p && new Date(p.ts).toDateString() === today && p.ts <= now);
+  const last = [...d.places].reverse().find((p) => p && !p.deleted && new Date(p.ts).toDateString() === today && p.ts <= now);
   return last ? last.place : null;
 }
 

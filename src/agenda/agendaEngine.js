@@ -197,7 +197,7 @@ export function learnRhythm(placeLog = [], settings = DEFAULT_SETTINGS, now = Da
   const since = now - 30 * DAY_MS;
   const days = {};
   for (const p of placeLog) {
-    if (!p || !PLACES[p.place] || p.ts < since) continue;
+    if (!p || p.deleted || !PLACES[p.place] || p.ts < since) continue;
     const k = dayKey(p.ts);
     (days[k] ||= []).push(p);
   }
@@ -266,7 +266,7 @@ export function daySegments(key, { settings = DEFAULT_SETTINGS, rhythm, placeLog
   const today = dayKey(now) === key;
   if (!today) return pred;
   const nowMin = minOfDay(now);
-  const taps = placeLog.filter((p) => p && PLACES[p.place] && dayKey(p.ts) === key && p.ts <= now).sort((a, b) => a.ts - b.ts);
+  const taps = placeLog.filter((p) => p && !p.deleted && PLACES[p.place] && dayKey(p.ts) === key && p.ts <= now).sort((a, b) => a.ts - b.ts);
   if (!taps.length) return pred;
   const out = [];
   const wake = parseHM(s.wake, 420);
@@ -423,7 +423,7 @@ export function energyAt(curve, min) {
 export function placeAtTs(placeLog = [], ts) {
   const k = dayKey(ts);
   let best = null;
-  for (const p of placeLog) if (p && PLACES[p.place] && p.ts <= ts && dayKey(p.ts) === k && (!best || p.ts > best.ts)) best = p;
+  for (const p of placeLog) if (p && !p.deleted && PLACES[p.place] && p.ts <= ts && dayKey(p.ts) === k && (!best || p.ts > best.ts)) best = p;
   return best ? best.place : null;
 }
 
@@ -448,7 +448,7 @@ export function learnPlaceDrain(checks = [], placeLog = [], now = Date.now()) {
     const mins = {};
     let cur = a.place || placeAtTs(placeLog, a.ts) || "home";
     let t = a.ts;
-    for (const p of placeLog.filter((x) => x && x.ts > a.ts && x.ts < b.ts).sort((x, y) => x.ts - y.ts)) {
+    for (const p of placeLog.filter((x) => x && !x.deleted && x.ts > a.ts && x.ts < b.ts).sort((x, y) => x.ts - y.ts)) {
       mins[cur] = (mins[cur] || 0) + (p.ts - t) / 60000;
       cur = p.place; t = p.ts;
     }
