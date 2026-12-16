@@ -35,6 +35,7 @@ import {
   dayTypeOf, isImportant, toggleImportant, isStrongHabit, importantToSchedule, taskForActivity, importantPromptLines,
   settingsWithDays, stampWork, tagWorkEntry, stopWork, workToday, WORK_ACT, dedupeActivities,
 } from "./journalActivity.js";
+import { placesFromJournal, taskMinutesFromJournal, journalBusy, journalFeedback } from "./journalPlan.js";
 import { callClaude } from "../shopping/shoppingAi.js";
 import { geminiJson } from "../shopping/basketBrain.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
@@ -109,7 +110,8 @@ function buildCtx(d, state, now = Date.now()) {
   const sleepAvg = avgSleepHours(state);
   const tdha = tdhaToday(now);
   const routines = (state.routines || []).filter((r) => r && r.active !== false);
-  const hourPenalty = postponePenalty(d.feedback, now);
+  // Las horas que te cuestan: lo que pospones y tus «no pude» por energía o tiempo
+  const hourPenalty = postponePenalty([...d.feedback, ...journalFeedback(d.journal || [], now)], now);
   const placeAdj = learnPlaceDrain(d.checks, d.places, now);
   const segCache = {};
   const segmentsFor = (key) => (segCache[key] ||= daySegments(key, { settings, rhythm, placeLog: d.places, now }));
@@ -130,7 +132,9 @@ function buildCtx(d, state, now = Date.now()) {
       ...d.tasks.filter((t) => isOpen(t) && t.plannedAt && dayKey(t.plannedAt) === key).map((t) => ({ start: minOfDay(t.plannedAt), end: minOfDay(t.plannedAt) + realMinutes(t, factor) })),
     ],
   }) : []);
-  const busyFor = (key) => trackerBusy(trackerSlotsFor(key));
+  // Ocupado: seguimientos a su hora + lo que haces ahora y tus costumbres (bitácora)
+  const jrBusy = {};
+  const busyFor = (key) => [...trackerBusy(trackerSlotsFor(key)), ...(jrBusy[key] ||= journalBusy(d, key, { now, settings }))];
   return { state, now, today, settings, rhythm, factor, bias, placeAdj, sleepToday, tdha, routines, hourPenalty, segmentsFor, curveFor, trackerSlotsFor, busyFor };
 }
 
@@ -993,6 +997,8 @@ export function renderAgenda(state, ctx = {}) {
   const d = loadAgenda();
   // Actividades repetidas (dos «Dormir», dos «Ir al metro»): se juntan una vez y se guarda
   if (dedupeActivities(d)) saveAgenda(d);
+  // La bitácora también arma tu día: dónde estuviste y cuánto te tomó de verdad lo que cumpliste
+  if (placesFromJournal(d) + taskMinutesFromJournal(d)) saveAgenda(d);
   if (ensureImportant(d)) { saveAgenda(d); ui.lastPlan = 0; }
   const C = buildCtx(d, state, Date.now());
   if (Date.now() - ui.lastPlan > 60000) replan(d, C);
