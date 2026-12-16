@@ -299,6 +299,20 @@ export function splitByCategory(items = [], amount = 0) {
   return [...groups.values()].map((g) => ({ ...g, name: itemsSummary(g.items) })).sort((a, b) => b.amount - a.amount);
 }
 
+/**
+ * Un movimiento por producto (lo que José quiere al registrar desde Finanzas; la Canasta es para la compra entera).
+ * @returns {Array<{ category, amount, items: [item], name }>} en el orden en que los escribió
+ */
+export function splitByItem(items = [], amount = 0) {
+  const amounts = allocate(items, amount);
+  return items.map((it, i) => ({
+    category: it.category || "Otros",
+    amount: amounts[i],
+    items: [{ name: it.name, qty: it.qty || 1, unit: it.unit || "", price: it.price ?? null, amount: amounts[i] }],
+    name: itemLabel(it),
+  }));
+}
+
 /** Recordar la categoría que José eligió para un producto. */
 export function learnCategory(learned = {}, name, category) {
   const k = norm(name).trim();

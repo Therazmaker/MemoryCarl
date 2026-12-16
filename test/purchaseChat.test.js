@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   parseItemLine, localParsePurchase, localCategory, storeFromText, guessPurchaseMoment, buildPurchasePrompt,
-  parsePurchaseReply, resolveMoment, splitByCategory, allocate, itemsSummary, movementItemLines, learnCategory, localParts,
+  parsePurchaseReply, resolveMoment, splitByCategory, splitByItem, allocate, itemsSummary, movementItemLines, learnCategory, localParts,
 } from "../src/finance/purchaseChat.js";
 
 const CATS = ["Alimentos", "Transporte", "Hogar", "Ocio", "Salud", "Ropa", "Mascotas", "Otros"].map((n) => ({ id: n, name: n, icon: "·" }));
@@ -107,4 +107,17 @@ test("Semana ve cada producto del movimiento", () => {
   // Si editaron el monto después, se reparte en proporción
   assert.deepEqual(movementItemLines({ ...e, amount: 10.2 }).map((x) => x.amount), [4.2, 6]);
   assert.equal(movementItemLines({ amount: 5, note: "taxi" }), null);
+});
+
+test("Desde Finanzas, cada producto es su propio movimiento", () => {
+  const items = [
+    { name: "Leche", qty: 2, price: 8.4, category: "Alimentos" },
+    { name: "Pollo", qty: 1, unit: "kg", price: 12, category: "Alimentos" },
+    { name: "Detergente", qty: 1, price: null, category: "Hogar" },
+  ];
+  const m = splitByItem(items, 35.4);
+  assert.equal(m.length, 3);
+  assert.deepEqual(m.map((x) => [x.name, x.category, x.amount]), [["2 Leche", "Alimentos", 8.4], ["1 kg Pollo", "Alimentos", 12], ["Detergente", "Hogar", 15]]);
+  assert.equal(m[2].items.length, 1);
+  assert.deepEqual(movementItemLines({ amount: m[1].amount, items: m[1].items }), [{ name: "Pollo", amount: 12 }]);
 });
