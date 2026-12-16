@@ -47,6 +47,11 @@ export function placesFromJournal(d = {}, { now = Date.now(), days = 45 } = {}) 
   const since = now - days * 86400000;
   const done = new Set(d.places.filter((p) => p && p.jr).map((p) => p.jr));
   let n = 0;
+  // Si borraste la entrada, su lugar también se va (queda marcado como borrado para que la nube no lo reviva)
+  const gone = new Set((d.journal || []).filter((e) => e && e.deleted).map((e) => e.id));
+  for (const p of d.places) {
+    if (p && p.jr && !p.deleted && gone.has(p.jr)) { p.deleted = true; p.updatedAt = now; n++; }
+  }
   for (const e of liveJournal(d.journal)) {
     if (e.ts < since || e.ts > now || done.has(e.id)) continue;
     const place = placeFromEntry(e);

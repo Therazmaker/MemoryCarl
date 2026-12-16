@@ -98,3 +98,17 @@ test("«No pude» por energía o tiempo hace que esa hora cueste; por olvido no"
   assert.ok(pen[15] > 0);
   assert.equal(pen[10], undefined);
 });
+
+test("Si borras la entrada, su lugar también se va", async () => {
+  const { placeAtTs } = await import("../src/agenda/agendaEngine.js");
+  const d = { journal: [], activities: [], places: [] };
+  const e = add(d, "2026-12-16", 7, 30, "en el Metropolitano");
+  const now = at("2026-12-16", 9);
+  assert.equal(placesFromJournal(d, { now }), 1);
+  assert.equal(placeAtTs(d.places, at("2026-12-16", 8)), "bus");
+  e.deleted = true;
+  assert.equal(placesFromJournal(d, { now }), 1);
+  assert.ok(d.places[0].deleted);
+  assert.equal(placeAtTs(d.places, at("2026-12-16", 8)), null);
+  assert.equal(placesFromJournal(d, { now }), 0);
+});

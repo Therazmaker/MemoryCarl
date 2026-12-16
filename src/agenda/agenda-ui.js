@@ -1050,7 +1050,7 @@ export async function askAgenda(prompt, deps = {}) {
 export function applyReply(d, r, C, now = Date.now()) {
   const msg = { id: uid("msg"), ts: now, role: "carl", text: r.reply, taskIds: [] };
   if (r.place) {
-    const last = d.places[d.places.length - 1];
+    const last = d.places.filter((p) => p && !p.deleted).pop();
     if (!last || last.place !== r.place || now - last.ts > 10 * 60000) d.places.push({ id: uid("pl"), ts: now, place: r.place, source: "chat", updatedAt: now });
   }
   if (r.energy) addCheck(d, C, r.energy, now, "chat");
