@@ -33,7 +33,7 @@ import {
   durationToAsk, durationOptions, answerDuration, stopCurrent, typicalDurations, timeStats, liveActivities,
   learnHabits, isHabitFor, habitSuggestions, habitPromptLines, DAY_TYPE_LABEL,
   dayTypeOf, isImportant, toggleImportant, isStrongHabit, importantToSchedule, taskForActivity, importantPromptLines,
-  settingsWithDays, stampWork, tagWorkEntry, stopWork, workToday, WORK_ACT,
+  settingsWithDays, stampWork, tagWorkEntry, stopWork, workToday, WORK_ACT, dedupeActivities,
 } from "./journalActivity.js";
 import { callClaude } from "../shopping/shoppingAi.js";
 import { geminiJson } from "../shopping/basketBrain.js";
@@ -991,6 +991,8 @@ function viewMe(d, C) {
 
 export function renderAgenda(state, ctx = {}) {
   const d = loadAgenda();
+  // Actividades repetidas (dos «Dormir», dos «Ir al metro»): se juntan una vez y se guarda
+  if (dedupeActivities(d)) saveAgenda(d);
   if (ensureImportant(d)) { saveAgenda(d); ui.lastPlan = 0; }
   const C = buildCtx(d, state, Date.now());
   if (Date.now() - ui.lastPlan > 60000) replan(d, C);

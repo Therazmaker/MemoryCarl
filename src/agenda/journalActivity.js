@@ -220,12 +220,20 @@ export function buildActivityPrompt(text, activities = []) {
 Responde SOLO un JSON: {"id": "...", "label": "...", "emoji": "..."}.
 - Si es una de las actividades conocidas, usa su id exacto, su label y su emoji.
 - Si es nueva: id en minúsculas sin tildes, con guiones (ej. "lavar-ropa"); label corto en infinitivo, 1 a 3 palabras, en español (ej. "Lavar la ropa"); un emoji que la represente.
-- No inventes detalles. Agrupa en actividades útiles para medir el tiempo (no demasiado específicas).`,
+- No inventes detalles. Agrupa en actividades útiles para medir el tiempo (no demasiado específicas).
+- Vive en Lima: cuando dice «metro» o «metropolitano» habla del Metropolitano (un bus con vía propia), no del metro: usa "Ir al Metropolitano" y 🚌.`,
     user: `Actividades conocidas:\n${known}\n\nFrase: "${String(text).slice(0, 200)}"`,
   };
 }
 
 export function parseActivityReply(raw) {
+  const r = parseActivityJson(raw);
+  if (!r) return r;
+  const m = metropolitano(r);
+  return m ? { ...r, ...m } : r;
+}
+
+function parseActivityJson(raw) {
   const s = String(raw ?? "");
   const m = s.match(/\{[\s\S]*\}/);
   if (!m) return null;
@@ -236,6 +244,63 @@ export function parseActivityReply(raw) {
     if (!id || !label) return null;
     return { id, label, emoji: String(j.emoji || "").trim().slice(0, 4) || "⏺️" };
   } catch (_e) { return null; }
+}
+
+/** «Dormir» = «dormir» = «Dormír»: para reconocer la misma actividad por su nombre. */
+export const labelKey = (label) => strip(label).replace(/[^a-z0-9ñ]+/g, " ").trim();
+
+/**
+ * Junta las actividades repetidas (mismo nombre con distinto id, o dormir/trabajar guardadas con otro id)
+ * en una sola: pasa sus entradas, alias y ⭐ a la que queda. Arregla también lo ya guardado.
+ * @returns {boolean} si cambió algo
+ */
+export function dedupeActivities(d = {}, now = Date.now()) {
+  const acts = liveActivities(d);
+  if (!acts.length) return false;
+  let renamed = false;
+  for (const a of acts) {
+    const l = metropolitano(a);
+    if (l) { Object.assign(a, l, { updatedAt: now }); renamed = true; }
+  }
+  const fixedFor = (a) => (labelKey(a.label) === "dormir" || a.id === SLEEP_ACT ? SLEEP_ACT : labelKey(a.label) === "trabajar" || a.id === WORK_ACT ? WORK_ACT : null);
+  const rank = (a) => (a.id === SLEEP_ACT || a.id === WORK_ACT ? 0 : a.source === "ia" ? 1 : 2);
+  const groups = new Map();
+  for (const a of acts) {
+    const k = fixedFor(a) || labelKey(a.label) || a.id;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(a);
+  }
+  const moveTo = new Map();
+  let changed = false;
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    const keep = [...list].sort((a, b) => rank(a) - rank(b) || (a.updatedAt || 0) - (b.updatedAt || 0))[0];
+    for (const a of list) {
+      if (a === keep) continue;
+      keep.aliases = [...new Set([...(keep.aliases || []), ...(a.aliases || []), a.id])].slice(0, 30);
+      if (a.important) keep.important = { week: !!(keep.important?.week || a.important.week), weekend: !!(keep.important?.weekend || a.important.weekend) };
+      a.deleted = true;
+      a.updatedAt = now;
+      moveTo.set(a.id, keep.id);
+    }
+    keep.updatedAt = now;
+    changed = true;
+  }
+  const sleepAct = liveActivities(d).find((a) => a.id === SLEEP_ACT);
+  for (const e of d.journal || []) {
+    if (!e || e.deleted) continue;
+    let to = e.act && moveTo.get(e.act);
+    // Lo que es dormir siempre va a «dormir»
+    if (sleepAct && e.act !== SLEEP_ACT && isSleep(e)) to = SLEEP_ACT;
+    if (to && to !== e.act) { e.act = to; e.updatedAt = now; changed = true; }
+  }
+  return changed || renamed;
+}
+
+/** En Lima va en el Metropolitano (bus con vía propia), no en metro: «Ir al metro» → «Ir al Metropolitano» 🚌. */
+function metropolitano(a) {
+  if (!/\bmetro\b/i.test(a.label || "")) return null;
+  return { label: String(a.label).replace(/\bmetro\b/i, "Metropolitano").slice(0, 40), emoji: "🚌" };
 }
 
 /**
@@ -249,7 +314,9 @@ export function applyActivityReply(d, entryId, r, now = Date.now()) {
   const prov = liveActivities(d).find((a) => a.id === e.act);
   // «Reunión con el jefe» no es «Trabajar»: lo que haces en el trabajo es su propia actividad
   if (r.id === WORK_ACT && !isWorkText(e.text)) return false;
-  const target = liveActivities(d).find((a) => a.id === r.id && a !== prov);
+  // La que dijo Haiku, por id o (si inventó otro id) por el mismo nombre: así no salen dos «Dormir»
+  const target = liveActivities(d).find((a) => a.id === r.id && a !== prov)
+    || liveActivities(d).find((a) => a !== prov && labelKey(a.label) === labelKey(r.label));
   if (target) {
     const keys = new Set([...(target.aliases || []), ...((prov?.aliases) || [])]);
     target.aliases = [...keys].slice(0, 30);
