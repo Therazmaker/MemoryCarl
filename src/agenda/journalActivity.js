@@ -272,11 +272,22 @@ export function dedupeActivities(d = {}, now = Date.now()) {
   }
   const moveTo = new Map();
   let changed = false;
-  for (const list of groups.values()) {
+  for (const [k, list] of groups) {
+    let keep = [...list].sort((a, b) => rank(a) - rank(b) || (a.updatedAt || 0) - (b.updatedAt || 0))[0];
+    // Dormir y trabajar siempre con su id fijo (si no, el resto de la app no las reconoce)
+    if ((k === SLEEP_ACT || k === WORK_ACT) && keep.id !== k) {
+      const fixed = { ...keep, id: k, label: k === SLEEP_ACT ? "Dormir" : "Trabajar", emoji: k === SLEEP_ACT ? "😴" : "💼", source: "ia", aliases: [...new Set([k, ...(keep.aliases || []), keep.id])].slice(0, 30), updatedAt: now };
+      delete fixed.deleted;
+      keep.deleted = true;
+      keep.updatedAt = now;
+      moveTo.set(keep.id, k);
+      d.activities.push(fixed);
+      keep = fixed;
+      changed = true;
+    }
     if (list.length < 2) continue;
-    const keep = [...list].sort((a, b) => rank(a) - rank(b) || (a.updatedAt || 0) - (b.updatedAt || 0))[0];
     for (const a of list) {
-      if (a === keep) continue;
+      if (a === keep || a.deleted) continue;
       keep.aliases = [...new Set([...(keep.aliases || []), ...(a.aliases || []), a.id])].slice(0, 30);
       if (a.important) keep.important = { week: !!(keep.important?.week || a.important.week), weekend: !!(keep.important?.weekend || a.important.weekend) };
       a.deleted = true;

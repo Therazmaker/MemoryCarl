@@ -323,3 +323,21 @@ test("«Ir al metro» es el Metropolitano (bus con vía propia)", async () => {
   assert.equal(parseActivityReply('{"id":"ir-al-metro","label":"Ir al metro","emoji":"🚇"}').label, "Ir al Metropolitano");
   assert.ok(buildActivityPrompt("voy al metro").system.includes("Metropolitano"));
 });
+
+test("Dos «Trabajar» con ids viejos quedan como «trabajar» (y no salen como costumbre)", async () => {
+  const { dedupeActivities, WORK_ACT } = await import("../src/agenda/journalActivity.js");
+  const d = {
+    activities: [
+      { id: "trabaj", label: "Trabajar", emoji: "💼", aliases: ["trabaj"], source: "local", updatedAt: 1 },
+      { id: "trabajo", label: "Trabajar", emoji: "💼", aliases: ["trabajo"], source: "ia", updatedAt: 2 },
+    ],
+    journal: [
+      { id: "a", ts: 1, text: "trabajando", kind: "now", act: "trabaj" },
+      { id: "b", ts: 2, text: "en la oficina", kind: "now", act: "trabajo" },
+    ],
+  };
+  assert.ok(dedupeActivities(d, 5));
+  assert.deepEqual(d.activities.filter((a) => !a.deleted).map((a) => a.id), [WORK_ACT]);
+  assert.deepEqual(d.journal.map((e) => e.act), [WORK_ACT, WORK_ACT]);
+  assert.equal(dedupeActivities(d, 6), false);
+});
