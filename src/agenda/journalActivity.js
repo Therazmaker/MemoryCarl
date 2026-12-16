@@ -11,12 +11,19 @@
  * Dormir («me voy a dormir», «me acuesto», «buenas noches»…) es especial: cierra lo anterior a esa hora,
  * dura hasta lo primero que escribes al despertar y nunca se pregunta «¿cuánto te demoró?».
  *
+ * 💼 Trabajo: «trabajando» / «llegué al trabajo» abre tu jornada, que dura según tu horario (hasta tu hora de
+ * salida), no hasta lo siguiente que escribes. Lo que anotas mientras tanto («reunión con el jefe», «terminé el
+ * informe», «almorzando») queda DENTRO de la jornada como algo extra, sin partirla, y nunca pregunta «¿cuánto?».
+ * La jornada termina con «salí del trabajo» / «terminé de trabajar» / ⏹, al dormir, o sola a tu hora de salida.
+ * «Hoy no trabajo» / «no fui a trabajar» / «no pude ir al trabajo» marcan el día como libre (dayWorkMap) y el
+ * planificador lo trata como fin de semana; trabajar un día que no te toca lo marca como día de trabajo.
+ *
  * Entrada (además de lo de journalEngine): act (id de la actividad), endTs?, endSrc?: "stop"|"asked",
- *   durUnknown?, stillAt? (dijiste «sigo en eso»)
+ *   durUnknown?, stillAt? (dijiste «sigo en eso»), workUntil? (hora de salida de esa jornada), dayOff? (ese día no trabajas)
  * Catálogo d.activities: [{ id, label, emoji, aliases: [claves locales], source: "local"|"ia", updatedAt }]
  */
 
-import { dayKey, minOfDay, isWorkDay, isOpen, DEFAULT_SETTINGS as DEF_SETTINGS } from "./agendaEngine.js";
+import { dayKey, minOfDay, isWorkDay, isOpen, dateAt, parseHM, DEFAULT_SETTINGS as DEF_SETTINGS } from "./agendaEngine.js";
 import { liveJournal, strip, similarity } from "./journalEngine.js";
 
 const MIN = 60000;
@@ -32,6 +39,104 @@ export const SLEEP_MAX_MIN = 16 * 60;
 export const isSleepText = (text) => SLEEP_RE.test(String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase());
 /** ¿Esta entrada es irse a dormir? */
 export const isSleep = (e) => isActivity(e) && e.kind !== "distracted" && (e.act === SLEEP_ACT || isSleepText(e.text));
+
+// ---------------------------------------------------------------- 💼 trabajo
+
+export const WORK_ACT = "trabajar";
+const norm = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const WORK_PLACE = "(?:trabajo|chamba|oficina)";
+const WORK_END_RE = new RegExp(`\\b(?:sal(?:i|go|iendo)\\s+(?:del|de\\s+la)\\s+${WORK_PLACE}|(?:termin|acab)\\w*\\s+(?:de\\s+)?(?:trabajar|chambear|(?:el|la|mi)\\s+(?:trabajo|chamba|jornada))|fin\\s+de\\s+(?:la\\s+)?(?:jornada|chamba)|me\\s+voy\\s+(?:del|de\\s+la)\\s+${WORK_PLACE})\\b`);
+const DAY_OFF_RE = new RegExp(`\\b(?:hoy\\s+no\\s+(?:trabajo|chambeo|hay\\s+trabajo)|no\\s+(?:fui|voy|ire|pude\\s+ir|puedo\\s+ir)\\s+(?:a\\s+trabajar|a\\s+chambear|al\\s+trabajo|a\\s+la\\s+oficina|a\\s+la\\s+chamba)|dia\\s+libre|descanso\\s+medico|estoy\\s+de\\s+vacaciones|feriado)\\b`);
+const COMMUTE_RE = new RegExp(`\\b(?:voy|yendo|camino|rumbo|salgo|saliendo|me\\s+voy)\\s+(?:para\\s+|hacia\\s+)?(?:al|a\\s+la)\\s+${WORK_PLACE}\\b`);
+const WORK_RE = /\b(?:trabaj\w*|chamb\w*|oficina|jornada\s+laboral)\b/;
+
+/** «Salí del trabajo», «terminé de trabajar»… */
+export const isWorkEndText = (text) => WORK_END_RE.test(norm(text));
+/** «Hoy no trabajo», «no fui a trabajar», «no pude ir al trabajo», «día libre»… */
+export const isDayOffText = (text) => DAY_OFF_RE.test(norm(text));
+/** «Trabajando», «llegué al trabajo», «en la oficina» (no «voy al trabajo», ni salir, ni no ir). */
+export function isWorkText(text) {
+  const t = norm(text);
+  return WORK_RE.test(t) && !WORK_END_RE.test(t) && !DAY_OFF_RE.test(t) && !COMMUTE_RE.test(t);
+}
+
+const isWorkStartEntry = (e) => !!e && !e.deleted && (e.kind === "now" || e.kind === "start") && !isSleepText(e.text) && isWorkText(e.text);
+/** ¿Esta entrada abre (o retoma) tu jornada? */
+export const isWork = (e) => isWorkStartEntry(e) && !!e.workUntil;
+
+/** Hora de salida de una jornada que empieza en ts (según tu horario), o null si ya pasó tu hora de salida. */
+export function workUntilFor(ts, settings = DEF_SETTINGS) {
+  const s = { ...DEF_SETTINGS, ...settings };
+  const end = dateAt(dayKey(ts), parseHM(s.workEnd, 1080)).getTime();
+  return end - ts >= 15 * MIN ? end : null;
+}
+
+/**
+ * Prepara una entrada nueva para el trabajo: «salí del trabajo» es un momento (✓) que cierra la jornada;
+ * «hoy no trabajo» marca el día libre; «trabajando» guarda hasta qué hora va la jornada.
+ */
+export function tagWorkEntry(e, settings = DEF_SETTINGS) {
+  if (!e || e.deleted) return e;
+  if (isDayOffText(e.text)) {
+    e.dayOff = true;
+    if (e.kind === "now") e.kind = "off";
+    return e;
+  }
+  if (e.kind === "now" && isWorkEndText(e.text)) { e.kind = "done"; e.workEnd = true; return e; }
+  if (isWorkStartEntry(e) && !e.workUntil) {
+    const until = workUntilFor(e.ts, settings);
+    if (until) e.workUntil = until;
+  }
+  return e;
+}
+
+/** Para entradas de antes: les pone su hora de salida. @returns {boolean} si cambió algo */
+export function stampWork(list = [], settings = DEF_SETTINGS) {
+  let changed = false;
+  for (const e of list) {
+    if (!e || e.deleted || e.workUntil || !isWorkStartEntry(e)) continue;
+    const until = workUntilFor(e.ts, settings);
+    if (until) { e.workUntil = until; changed = true; }
+  }
+  return changed;
+}
+
+/** Lo que dijiste en la bitácora sobre qué días trabajas: { día: false (no trabajé) | true (trabajé aunque no tocaba) }. */
+export function dayWorkMap(list = []) {
+  const out = {};
+  for (const e of liveJournal(list)) {
+    const k = dayKey(e.ts);
+    if (e.dayOff) out[k] = false;
+    else if (out[k] !== false && isWorkStartEntry(e)) out[k] = true;
+  }
+  return out;
+}
+
+/** Tu horario con lo que dijiste en la bitácora (días libres y días extra). */
+export const settingsWithDays = (settings = DEF_SETTINGS, list = []) => ({ ...DEF_SETTINGS, ...settings, dayWork: dayWorkMap(list) });
+
+/**
+ * Tus jornadas: desde «trabajando» hasta «salí del trabajo» / ⏹ / dormir / tu hora de salida.
+ * Un «trabajando» dentro de una jornada abierta es «volví a lo mío»: no abre otra.
+ * @returns {[{ e, start, end, open }]} (end = hora de salida prevista mientras está abierta)
+ */
+export function workBlocks(list = [], now = Date.now()) {
+  const live = liveJournal(list).filter((x) => x.ts <= now);
+  const out = [];
+  for (const e of live) {
+    if (!isWork(e)) continue;
+    const last = out[out.length - 1];
+    if (last && e.ts < last.end) continue;
+    let end = e.endTs || e.workUntil;
+    const stop = live.find((x) => x.ts > e.ts && x.ts < end && ((x.kind === "done" && (x.workEnd || isWorkEndText(x.text))) || isSleep(x) || x.dayOff));
+    if (stop) end = stop.ts;
+    out.push({ e, start: e.ts, end, open: !e.endTs && !stop && now < end });
+  }
+  return out;
+}
+
+/** La jornada en la que cae esta hora (estrictamente dentro), o null. */
+export const workBlockAt = (blocks, ts) => blocks.find((b) => ts > b.start && ts < b.end) || null;
 
 const LEAD = /^(?:ahora\s+)?(?:estoy|estuve|sigo|segu[ií]|ando|anduve|me\s+puse\s+a|voy\s+a|empec[eé]\s+a|empec[eé]|empezando\s+a|comenc[eé]\s+a|me\s+distraje\s+(?:con|en|viendo)?)\s*/i;
 const STOP = new Set(["el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "a", "al", "y", "en", "con", "mi", "mis", "me", "lo", "que", "por", "para", "se", "su", "sus", "hoy", "ya", "otra", "vez", "un", "poco", "rato", "ahora"]);
@@ -76,6 +181,17 @@ export function findActivity(d, key) {
 export function assignActivity(d, e, now = Date.now()) {
   if (!isActivity(e)) return { activity: null, isNew: false };
   const sleep = isSleep(e);
+  if (!sleep && isWorkStartEntry(e)) {
+    // 💼 Trabajar es una sola actividad, siempre la misma (no se le pregunta a Haiku)
+    d.activities = d.activities || [];
+    let w = findActivity(d, WORK_ACT);
+    if (!w) {
+      w = { id: WORK_ACT, label: "Trabajar", emoji: "💼", aliases: [WORK_ACT], source: "ia", updatedAt: now };
+      d.activities.push(w);
+    }
+    e.act = w.id;
+    return { activity: w, isNew: false };
+  }
   const key = sleep ? SLEEP_ACT : activityKey(e.kind === "distracted" ? e.thing || e.text : e.text);
   d.activities = d.activities || [];
   let a = findActivity(d, key);
@@ -130,6 +246,8 @@ export function applyActivityReply(d, entryId, r, now = Date.now()) {
   const e = (d.journal || []).find((x) => x && x.id === entryId);
   if (!e || !e.act) return false;
   const prov = liveActivities(d).find((a) => a.id === e.act);
+  // «Reunión con el jefe» no es «Trabajar»: lo que haces en el trabajo es su propia actividad
+  if (r.id === WORK_ACT && !isWorkText(e.text)) return false;
   const target = liveActivities(d).find((a) => a.id === r.id && a !== prov);
   if (target) {
     const keys = new Set([...(target.aliases || []), ...((prov?.aliases) || [])]);
@@ -172,7 +290,7 @@ function rawSpans(list, now) {
 export function typicalDurations(list = [], now = Date.now()) {
   const by = {};
   for (const { e, next } of rawSpans(list, now)) {
-    if (!e.act || e.durUnknown) continue;
+    if (!e.act || e.durUnknown || isWork(e)) continue;
     let dur = null;
     if (e.endTs) dur = (e.endTs - e.ts) / MIN;
     else if (isSleep(e)) {
@@ -194,8 +312,30 @@ export function typicalDurations(list = [], now = Date.now()) {
  */
 export function activitySpans(list = [], now = Date.now(), typical = typicalDurations(list, now)) {
   const live = liveJournal(list).filter((x) => x.ts <= now);
+  const blocks = workBlocks(list, now);
+  const byStart = new Map(blocks.map((b) => [b.e.id, b]));
   return rawSpans(list, now).map(({ e, next }) => {
     const start = e.ts;
+    // 💼 La jornada: según tu horario, sin partirse por lo que anotas dentro
+    const wb = byStart.get(e.id);
+    if (wb) {
+      const end = wb.open ? now : wb.end;
+      return { e, start, end, dur: Math.round((end - start) / MIN), status: wb.open ? "open" : "ok", limit: null, work: true, until: wb.end };
+    }
+    const inWork = isSleep(e) ? null : workBlockAt(blocks, start);
+    if (inWork) {
+      if (isWorkStartEntry(e)) return null; // «volví a trabajar»: sigue la misma jornada
+      // Algo extra dentro del trabajo: dura hasta lo siguiente que anotas; si no sabemos, no se pregunta
+      const limit = limitFor(typical[e.act]);
+      if (e.endTs) return { e, start, end: e.endTs, dur: Math.round((e.endTs - start) / MIN), status: "ok", limit, sub: true, block: inWork.e.id };
+      const nx = live.find((x) => x.ts > start && x.ts <= inWork.end);
+      const end = nx ? nx.ts : inWork.open ? now : inWork.end;
+      const dur = (end - start) / MIN;
+      const status = dur > limit ? "note" : !nx && inWork.open ? "open" : "ok";
+      return status === "note"
+        ? { e, start, end: start, dur: null, status, limit, sub: true, block: inWork.e.id }
+        : { e, start, end, dur: Math.round(dur), status, limit, sub: true, block: inWork.e.id };
+    }
     if (e.endTs) return { e, start, end: e.endTs, dur: Math.round((e.endTs - start) / MIN), status: "ok", limit: limitFor(typical[e.act]) };
     if (isSleep(e)) {
       // Dormir dura hasta lo primero que escribes al despertar (aunque sea un «no pude»); nunca se pregunta.
@@ -216,13 +356,20 @@ export function activitySpans(list = [], now = Date.now(), typical = typicalDura
     const since = Math.max(start, e.stillAt || 0);
     if ((now - since) / MIN <= limit && dayKey(start) === dayKey(now)) return { e, start, end: now, dur: Math.round((now - start) / MIN), status: "open", limit };
     return { e, start, end: start, dur: null, status: "ask", limit, open: true };
-  });
+  }).filter(Boolean);
 }
 
-/** Lo que estás haciendo ahora (o null). */
+/**
+ * Lo que estás haciendo ahora (o null). En el trabajo devuelve la jornada, con `extra` si estás en algo aparte.
+ */
 export function currentActivity(list = [], now = Date.now()) {
   const sp = activitySpans(list, now);
-  const last = sp[sp.length - 1];
+  const work = sp.find((s) => s.work && s.status === "open");
+  if (work) {
+    const extra = sp.filter((s) => s.sub && s.block === work.e.id && s.status === "open").pop();
+    return extra ? { ...work, extra } : work;
+  }
+  const last = sp.filter((s) => !s.sub).pop();
   return last && (last.status === "open" || (last.status === "ask" && last.open && dayKey(last.start) === dayKey(now))) ? last : null;
 }
 
@@ -259,15 +406,46 @@ export function answerDuration(list = [], entryId, answer, now = Date.now()) {
   return e;
 }
 
-/** ⏹ Ya terminé: cierra lo de ahora si está dentro de lo normal (si no, toca preguntar). */
+/**
+ * ⏹ Ya terminé: cierra lo de ahora si está dentro de lo normal (si no, toca preguntar).
+ * En el trabajo cierra lo extra que estabas haciendo, nunca la jornada (para eso, stopWork).
+ */
 export function stopCurrent(list = [], now = Date.now()) {
-  const cur = currentActivity(list, now);
+  let cur = currentActivity(list, now);
+  if (cur?.work) cur = cur.extra || null;
   if (!cur) return null;
   if (cur.status !== "open") return { asked: cur.e };
   cur.e.endTs = now;
   cur.e.endSrc = "stop";
   cur.e.updatedAt = now;
   return { stopped: cur.e };
+}
+
+/** 🏁 Salí del trabajo: cierra la jornada abierta ahora. */
+export function stopWork(list = [], now = Date.now()) {
+  const cur = currentActivity(list, now);
+  if (!cur?.work) return null;
+  if (cur.extra && !cur.extra.e.endTs) { cur.extra.e.endTs = now; cur.extra.e.endSrc = "stop"; cur.extra.e.updatedAt = now; }
+  cur.e.endTs = now;
+  cur.e.endSrc = "stop";
+  cur.e.updatedAt = now;
+  return { stopped: cur.e };
+}
+
+/** Lo de hoy en el trabajo: ¿ya empezaste?, ¿terminaste?, ¿es día libre? */
+export function workToday(list = [], now = Date.now(), settings = DEF_SETTINGS) {
+  const s = settingsWithDays(settings, list);
+  const today = dayKey(now);
+  const blocks = workBlocks(list, now).filter((b) => dayKey(b.start) === today);
+  const off = liveJournal(list).find((e) => e.dayOff && dayKey(e.ts) === today) || null;
+  const startMin = parseHM(s.workStart, 540), endMin = parseHM(s.workEnd, 1080);
+  return {
+    workDay: isWorkDay(today, s), off, blocks,
+    open: blocks.find((b) => b.open) || null,
+    startMin, endMin,
+    // Para el atajo «💼 Ya estoy trabajando»: día de trabajo, desde 1 h antes de entrar hasta la salida
+    canStart: !off && !blocks.some((b) => b.open) && minOfDay(now) >= startMin - 60 && minOfDay(now) < endMin - 15,
+  };
 }
 
 /** Tramos con tiempo conocido o en curso (para el gráfico y los huecos). */
@@ -281,18 +459,20 @@ export function timeStats(d = {}, now = Date.now(), days = 7) {
   const since = now - days * 86400000;
   const typical = typicalDurations(d.journal, now);
   const by = {};
+  let total = 0;
   for (const s of knownSpans(d.journal, now)) {
     if (!s.e.act) continue;
     const a = Math.max(s.start, since), b = Math.min(s.end, now);
     if (b <= a) continue;
     by[s.e.act] = (by[s.e.act] || 0) + (b - a) / MIN;
+    if (!s.sub) total += (b - a) / MIN; // lo extra del trabajo ya está dentro de la jornada
   }
   const acts = Object.fromEntries(liveActivities(d).map((a) => [a.id, a]));
   const rows = Object.entries(by).map(([act, min]) => ({
     act, label: acts[act]?.label || act, emoji: acts[act]?.emoji || "⏺️",
     min: Math.round(min), perDay: Math.round(min / days), typical: typical[act]?.n >= 3 ? typical[act].median : null,
   })).sort((a, b) => b.min - a.min);
-  return { total: rows.reduce((s, r) => s + r.min, 0), rows };
+  return { total: Math.round(total), rows };
 }
 
 /** Intervalos de minutos del día cubiertos por actividades (para huecos). */
@@ -322,7 +502,7 @@ export function learnHabits(d = {}, { now = Date.now(), settings = DEF_SETTINGS,
   for (const e of live) logged[dayType(dayKey(e.ts), settings)].add(dayKey(e.ts));
   const typical = typicalDurations(d.journal, now);
   const by = {};
-  for (const e of live.filter((x) => isActivity(x) && x.act)) {
+  for (const e of live.filter((x) => isActivity(x) && x.act && x.act !== WORK_ACT)) { // el trabajo va por tu horario
     const k = dayKey(e.ts);
     const t = dayType(k, settings);
     const g = ((by[e.act] ||= { week: {}, weekend: {} })[t]);

@@ -22,6 +22,7 @@ export const KINDS = {
   done: { emoji: "✓", label: "Terminé" },
   blocked: { emoji: "😩", label: "No pude" },
   distracted: { emoji: "📱", label: "Me distraje" },
+  off: { emoji: "🏖️", label: "Hoy no trabajo" },
 };
 
 /** Lo que frena (pensado para el TDA). */

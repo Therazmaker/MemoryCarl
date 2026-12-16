@@ -85,7 +85,10 @@ const median = (arr) => { if (!arr.length) return null; const s = [...arr].sort(
 const roundTo = (n, step) => Math.round(n / step) * step;
 export const uid = (p = "ag") => `${p}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 export const fmtMin = (m) => (!m ? "" : m < 60 ? `${Math.round(m)} min` : `${Math.floor(m / 60)} h${Math.round(m % 60) ? ` ${Math.round(m % 60)}` : ""}`);
-export const isWorkDay = (key, settings = DEFAULT_SETTINGS) => (settings.workDays || []).includes(dateAt(key, 720).getDay());
+/** ¿Ese día trabajas? Tu horario, salvo lo que dijiste en la bitácora (settings.dayWork: { "YYYY-MM-DD": true | false }). */
+export const isWorkDay = (key, settings = DEFAULT_SETTINGS) => (settings.dayWork && typeof settings.dayWork[key] === "boolean"
+  ? settings.dayWork[key]
+  : (settings.workDays || []).includes(dateAt(key, 720).getDay()));
 
 // ------------------------------------------------------------------ tareas
 
@@ -881,7 +884,7 @@ ${factor !== 1 ? `- Ojo: suele demorarse ${factor}× lo que calcula; estima en m
 Responde SOLO JSON, sin texto alrededor:
 {"reply":"...","tasks":[{"text":"...","emoji":"💡","scope":"personal","minutes":5,"energy":1,"needs":"phone","due":null,"at":null,"steps":["...","..."]}],"updates":[{"id":"...","action":"done","actualMinutes":null,"at":null,"text":null}],"place":null,"energy":null,"learn":[{"area":"ritmo|trabajo|yo","text":"..."}],"log":[{"text":"...","minutes":60}]}`;
   const user = `Ahora: ${fecha}, ${hm(minOfDay(now))}. ${place ? `Está ${PLACES[place]?.verb || place}.` : ""}${energyNow != null ? ` Energía calculada: ${energyNow}/100.` : ""}
-Horario: despierta ${s.wake}, duerme ${s.sleep}; trabajo ${s.workStart}–${s.workEnd} (días ${(s.workDays || []).join(",")}; 0=domingo).
+Horario: despierta ${s.wake}, duerme ${s.sleep}; trabajo ${s.workStart}–${s.workEnd} (días ${(s.workDays || []).join(",")}; 0=domingo).${s.dayWork && s.dayWork[dayKey(now)] === false ? " HOY NO TRABAJA (lo dijo en su bitácora)." : s.dayWork && s.dayWork[dayKey(now)] === true && !(s.workDays || []).includes(new Date(now).getDay()) ? " Hoy trabaja aunque no es su día habitual." : ""}
 Su día previsto: ${plan || "sin datos"}
 
 Lo que sabes de la persona:
