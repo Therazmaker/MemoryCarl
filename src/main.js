@@ -106,8 +106,8 @@ import { classifyWithAi } from "./shopping/basketBrain.js";
 import { getClaudeSettings } from "./services/claudeClient.js";
 import {
   PURCHASE_MODEL, PURCHASE_CATS_KEY, buildPurchasePrompt, parsePurchaseReply, localParsePurchase, resolveMoment,
-  splitByCategory, itemsSummary, itemsTotal, allPriced, itemLabel, learnCategory, localParts,
-} from "./finance/purchaseChat.js?v=2117";
+  splitByCategory, splitByItem, itemsSummary, itemsTotal, allPriced, itemLabel, learnCategory, localParts,
+} from "./finance/purchaseChat.js?v=2118";
 import { loadAgenda } from "./agenda/agendaStore.js";
 import { getNeuroChatSettings } from "./settings/neurochatSettings.js";
 import { STREET_CATEGORY, streetNote, runway as streetRunway } from "./finance/streetFood.js";
@@ -20712,8 +20712,8 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
           <input type="checkbox" id="finChatUseMoment" ${c.useMoment?'checked':''}>
           <span>${where}${fromTxt ? `<small>${fromTxt}</small>` : ''}</span>
         </label>` : `<div class="finChatNote">No encontré en tu bitácora cuándo fue: queda con la hora de ahora.</div>`}
-      <div class="finChatNote">${groups.length > 1
-        ? `Se guardará en ${groups.length} movimientos: ${groups.map(g => `${catIcon(g.category)} ${escapeHtml(g.category)} S/ ${_financeFmt(g.amount)}`).join(' · ')}`
+      <div class="finChatNote">${c.items.length > 1
+        ? `Se guardará cada producto como su propio movimiento (${c.items.length})${allPriced(c.items) ? '' : '; a los que no tienen precio les toca una parte igual de lo que falta del total'}. Por categoría: ${groups.map(g => `${catIcon(g.category)} ${escapeHtml(g.category)} S/ ${_financeFmt(g.amount)}`).join(' · ')}`
         : groups[0] ? `Se guardará como ${catIcon(groups[0].category)} ${escapeHtml(groups[0].category)}${allPriced(c.items) ? '' : ' (pon el total arriba si faltan precios)'}` : ''}
         · ${c.source === 'ia' ? '✨ Haiku' : '⚙️ sin IA'}</div>`;
     chatOut.querySelectorAll('.finChatItemCat').forEach(sel => sel.addEventListener('change', () => {
@@ -20895,11 +20895,11 @@ backdrop.querySelector('#finEntrySave')?.addEventListener('click', ()=>{
     financeAddUnifiedTransaction({ date: dateISO, amount, direction: draft.type==='income'?'inflow':'outflow', obligationId:null, sourceId, paidBy, responsibleParty, impactMode, notes: note, tags:[category] });
     toast('Actualizado ✅');
   }else if(draft.type === 'expense' && draft.chat && !draft.chat.busy && draft.chat.items?.length){
-    // 🛒 Compra del chat: un movimiento por categoría, cada uno con sus productos
+    // 🛒 Compra del chat: cada producto es su propio movimiento (la compra entera va por la Canasta)
     const c = draft.chat;
     const store = chatStore(c);
     const journalId = c.useMoment && c.moment?.entry ? c.moment.entry.id : null;
-    const groups = splitByCategory(c.items, amount);
+    const groups = splitByItem(c.items, amount);
     // Si José cambió a mano la categoría del formulario y todo es de una sola categoría, manda la suya
     if (groups.length === 1 && draft.category && draft.category !== groups[0].category) groups[0].category = draft.category;
     for (const g of groups) {
