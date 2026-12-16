@@ -53,7 +53,8 @@ const WORK_RE = /\b(?:trabaj\w*|chamb\w*|oficina|jornada\s+laboral)\b/;
 /** «Salí del trabajo», «terminé de trabajar»… */
 export const isWorkEndText = (text) => WORK_END_RE.test(norm(text));
 /** «Hoy no trabajo», «no fui a trabajar», «no pude ir al trabajo», «día libre»… */
-export const isDayOffText = (text) => DAY_OFF_RE.test(norm(text));
+const FUTURE_RE = /\b(?:manana|pasado|el\s+(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo)|(?:la\s+)?(?:proxima|siguiente)\s+semana|el\s+(?:proximo|siguiente))\b/;
+export const isDayOffText = (text) => { const t = norm(text); return DAY_OFF_RE.test(t) && !FUTURE_RE.test(t); }; // «mañana no voy» no es hoy
 /** «Trabajando», «llegué al trabajo», «en la oficina» (no «voy al trabajo», ni salir, ni no ir). */
 export function isWorkText(text) {
   const t = norm(text);
@@ -593,7 +594,7 @@ export function importantToSchedule(d = {}, { now = Date.now(), settings = DEF_S
 
 /** Escribir «comiendo» cumple la tarea «Comer» de hoy (si viene de tu costumbre o se parece). */
 export function taskForActivity(d = {}, e) {
-  if (!e?.act) return null;
+  if (!e?.act || e.act === WORK_ACT) return null; // empezar a trabajar no cumple «Trabajar en el informe»
   const today = dayKey(e.ts);
   const a = liveActivities(d).find((x) => x.id === e.act);
   return (d.tasks || []).find((x) => isOpen(x) && (!x.plannedAt || dayKey(x.plannedAt) === today)

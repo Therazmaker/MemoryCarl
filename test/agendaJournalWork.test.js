@@ -9,7 +9,7 @@ import { dayGaps } from "../src/agenda/journalLearn.js";
 import {
   assignActivity, activitySpans, currentActivity, durationToAsk, stopCurrent, stopWork, timeStats, learnHabits,
   isWorkText, isWorkEndText, isDayOffText, tagWorkEntry, stampWork, workBlocks, dayWorkMap, settingsWithDays, workToday,
-  applyActivityReply, WORK_ACT,
+  applyActivityReply, taskForActivity, WORK_ACT,
 } from "../src/agenda/journalActivity.js";
 
 const at = (key, h, m = 0) => dateAt(key, h * 60 + m).getTime();
@@ -29,6 +29,7 @@ test("Reconoce trabajar, salir, no ir y el camino al trabajo", () => {
   for (const t of ["voy al trabajo", "camino a la oficina", "salí del trabajo", "terminé de trabajar", "hoy no trabajo", "no fui a trabajar"]) assert.ok(!isWorkText(t), t);
   for (const t of ["salí del trabajo", "Terminé de trabajar", "fin de la jornada", "me voy de la oficina"]) assert.ok(isWorkEndText(t), t);
   for (const t of ["hoy no trabajo", "No fui a trabajar", "no pude ir al trabajo", "día libre", "descanso médico"]) assert.ok(isDayOffText(t), t);
+  for (const t of ["mañana no voy a trabajar", "el lunes no voy al trabajo", "la próxima semana tengo día libre"]) assert.ok(!isDayOffText(t), t);
 });
 
 test("La jornada va de «trabajando» hasta tu hora de salida, y lo de dentro no la parte", () => {
@@ -147,4 +148,10 @@ test("Entradas de antes sin hora de salida se completan; Haiku no junta lo extra
   const r = add(d2, WED, 10, 0, "reunión con el equipo");
   assert.equal(applyActivityReply(d2, r.id, { id: WORK_ACT, label: "Trabajar", emoji: "💼" }), false);
   assert.notEqual(r.act, WORK_ACT);
+});
+
+test("Empezar a trabajar no da por hecha «Trabajar en el informe»", () => {
+  const d = { journal: [], activities: [], tasks: [{ id: "t1", text: "Trabajar en el informe", status: "pending" }] };
+  const e = add(d, WED, 9, 0, "trabajando");
+  assert.equal(taskForActivity(d, e), null);
 });
