@@ -18,7 +18,7 @@
  * «Hoy no trabajo» / «no fui a trabajar» / «no pude ir al trabajo» marcan el día como libre (dayWorkMap) y el
  * planificador lo trata como fin de semana; trabajar un día que no te toca lo marca como día de trabajo.
  *
- * Entrada (además de lo de journalEngine): act (id de la actividad), endTs?, endSrc?: "stop"|"asked",
+ * Entrada (además de lo de journalEngine): act (id de la actividad), endTs?, endSrc?: "stop"|"asked"|"manual",
  *   durUnknown?, stillAt? (dijiste «sigo en eso»), workUntil? (hora de salida de esa jornada), dayOff? (ese día no trabajas)
  * Catálogo d.activities: [{ id, label, emoji, aliases: [claves locales], source: "local"|"ia", updatedAt }]
  */
@@ -483,6 +483,41 @@ export function answerDuration(list = [], entryId, answer, now = Date.now()) {
   delete e.durUnknown;
   e.updatedAt = now;
   return e;
+}
+
+/**
+ * 🕑 «Terminé a las…»: pones la hora en que de verdad terminó algo que se te olvidó cerrar.
+ * La hora es del día en que empezó (hora local); si es antes que el inicio, es del día siguiente.
+ * No puede pasar de ahora, ni de lo siguiente que hiciste (salvo la jornada, que tiene cosas dentro).
+ * hhmm = "HH:MM", o null para quitar la hora puesta (vuelve a contar hasta lo siguiente).
+ * @returns {{ e, end } | { error: "missing"|"bad"|"before"|"future" }}
+ */
+export function setEndTime(list = [], entryId, hhmm, now = Date.now()) {
+  const live = liveJournal(list);
+  const e = live.find((x) => x.id === entryId);
+  if (!e || !isActivity(e)) return { error: "missing" };
+  if (hhmm == null) {
+    delete e.endTs; delete e.endSrc; e.updatedAt = now;
+    return { e, end: null };
+  }
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm).trim());
+  if (!m || +m[1] > 23 || +m[2] > 59) return { error: "bad" };
+  const min = +m[1] * 60 + +m[2];
+  let end = dateAt(dayKey(e.ts), min).getTime();
+  if (end <= e.ts) end = dateAt(dayKey(e.ts + 86400000), min).getTime(); // pasó la medianoche
+  if (end - e.ts > 20 * 60 * MIN) return { error: "before" };
+  if (end > now + MIN) return { error: "future" };
+  if (!isWork(e)) {
+    // Lo siguiente que hiciste lo cierra; no puede durar más que eso
+    const next = live.filter(isActivity).find((x) => x.ts > e.ts);
+    if (next && end > next.ts) end = next.ts;
+  }
+  e.endTs = Math.min(end, now);
+  e.endSrc = "manual";
+  delete e.durUnknown;
+  delete e.stillAt;
+  e.updatedAt = now;
+  return { e, end: e.endTs };
 }
 
 /**
