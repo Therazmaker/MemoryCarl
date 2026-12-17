@@ -65,7 +65,8 @@ export function placesFromJournal(d = {}, { now = Date.now(), days = 45 } = {}) 
 }
 
 /**
- * Las tareas que cumpliste escribiendo la actividad aprenden su tiempo real de lo que duró en la bitácora.
+ * Las tareas que cumpliste escribiendo la actividad aprenden su tiempo real de lo que duró en la bitácora
+ * (y se corrigen si después cambias a qué hora terminó).
  * @returns {number} cuántas tareas aprendieron
  */
 export function taskMinutesFromJournal(d = {}, now = Date.now()) {
@@ -74,7 +75,9 @@ export function taskMinutesFromJournal(d = {}, now = Date.now()) {
   for (const s of activitySpans(d.journal || [], now)) {
     if (s.status !== "ok" || !s.dur || s.work || s.sleep) continue;
     const t = s.e.taskId && tasks[s.e.taskId];
-    if (!t || t.status !== "done" || t.actualSrc === "journal") continue;
+    if (!t || t.status !== "done") continue;
+    // Si corriges en la bitácora a qué hora terminó, la tarea se corrige también
+    if (t.actualSrc === "journal" && t.actualMinutes === s.dur) continue;
     if (s.dur < 2 || s.dur > 300) continue;
     t.actualMinutes = s.dur;
     t.actualSrc = "journal";

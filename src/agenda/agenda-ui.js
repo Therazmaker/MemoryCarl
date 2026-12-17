@@ -30,7 +30,7 @@ import {
 } from "./journalLearn.js";
 import {
   isActivity, assignActivity, buildActivityPrompt, parseActivityReply, applyActivityReply, ACTIVITY_MODEL, activitySpans, currentActivity,
-  durationToAsk, durationOptions, answerDuration, stopCurrent, typicalDurations, timeStats, liveActivities,
+  durationToAsk, durationOptions, answerDuration, stopCurrent, setEndTime, typicalDurations, timeStats, liveActivities,
   learnHabits, isHabitFor, habitSuggestions, habitPromptLines, DAY_TYPE_LABEL,
   dayTypeOf, isImportant, toggleImportant, isStrongHabit, importantToSchedule, taskForActivity, importantPromptLines,
   settingsWithDays, stampWork, tagWorkEntry, stopWork, workToday, WORK_ACT, dedupeActivities,
@@ -66,6 +66,9 @@ const ui = {
   jrAll: false,       // ver todas las entradas del día
   jrAt: null,         // ts al que va la próxima entrada (al tocar un hueco del gráfico)
   openPin: null,      // id de la entrada abierta en el gráfico
+  ending: null,       // id de la actividad con el modal «¿a qué hora terminaste?»
+  endErr: "",
+  endVal: "",
 };
 
 /** Mensajes visibles (los vaciados quedan como marca para que la nube no los devuelva). */
@@ -574,10 +577,12 @@ function journalRow(e, sp, d, inWork = false) {
     ${ctxLine.length && blk ? `<span class="agJrCtx">${esc(ctxLine.join(" · "))}</span>` : ""}`;
   return `<div class="agJrE${blk ? " blk" : ""}${inWork ? " sub" : ""}${sp?.work ? " w" : ""}">
     <span class="agJrT">${inWork ? "↳ " : ""}${hm(minOfDay(e.ts))}</span>
-    ${blk ? `<button class="agJrM" data-ag="jr-open" data-id="${esc(e.id)}">${inner}</button>` : `<div class="agJrM">${inner}</div>`}
+    ${blk ? `<button class="agJrM" data-ag="jr-open" data-id="${esc(e.id)}">${inner}</button>` : sp ? `<button class="agJrM" data-ag="jr-end" data-id="${esc(e.id)}" aria-label="¿A qué hora terminó?">${inner}</button>` : `<div class="agJrM">${inner}</div>`}
     <button class="agJrDel" data-ag="jr-del" data-id="${esc(e.id)}" aria-label="Borrar esta entrada">×</button>
   </div>`;
 }
+
+const END_ERR = { bad: "Pon una hora (HH:MM)", before: "Esa hora es antes de que empezara", future: "Esa hora todavía no llega", missing: "Ya no encuentro esa actividad" };
 
 /** Un aviso a la vez: tarea sin noticias, hueco de ahora o lo de ayer. */
 const actOf = (d, e) => (e?.act ? liveActivities(d).find((a) => a.id === e.act) : null);
@@ -593,6 +598,7 @@ function journalNudge(d, C) {
     return `<div class="agNd">⏱ <b>${esc(actName(d, ask.e))}</b> empezó ${when} y ${ask.open ? "sigue abierto" : "quedó abierto"} mucho rato. ¿Cuánto te demoró?
       <div class="agNdB">${durationOptions(typ).map((m) => `<button class="agChip" data-ag="dur" data-id="${esc(ask.e.id)}" data-v="${m}">${fmtMin(m)}</button>`).join("")}
         ${ask.open ? `<button class="agChip" data-ag="dur" data-id="${esc(ask.e.id)}" data-v="still">🔄 Sigo en eso</button>` : ""}
+        <button class="agChip" data-ag="jr-end" data-id="${esc(ask.e.id)}">🕑 Terminé a las…</button>
         <button class="agChip" data-ag="dur" data-id="${esc(ask.e.id)}" data-v="unknown">🤷 No sé</button></div>
       <div class="agMuted" style="margin-top:4px">${typ?.n >= 3 ? `Normalmente te toma ${fmtMin(typ.median)}. ` : ""}El resto queda como hueco hasta lo siguiente que escribiste.</div></div>`;
   }
@@ -611,6 +617,33 @@ function journalNudge(d, C) {
   }
   return `<div class="agNd">${x}🌅 <b>Ayer</b> no anotaste nada después de las ${hm(n.from)}. ¿Quieres contarme cómo te fue?
     <div class="agNdB"><button class="agChip" data-ag="nd-yday" ${k} data-k="${esc(n.day)}" data-m="${n.from}">Contarlo</button><button class="agChip" data-ag="nd-skip" ${k}>No, gracias</button></div></div>`;
+}
+
+/** 🕑 Modal pequeño: «¿a qué hora terminaste?» para lo que se te olvidó cerrar. */
+function endSheet(d, C) {
+  const e = (d.journal || []).find((x) => x && x.id === ui.ending && !x.deleted);
+  if (!e) return "";
+  const sp = activitySpans(d.journal || [], C.now).find((x) => x.e.id === e.id);
+  const typ = typicalDurations(d.journal || [], C.now)[e.act];
+  // Lo que propongo: la que ya tiene; si sigue, ahora; si quedó abierta, lo que suele durar
+  const guess = e.endTs || (sp && sp.status === "ok" && sp.dur != null ? sp.end : null)
+    || (sp?.status === "open" ? C.now : Math.min(C.now, e.ts + (typ?.n >= 2 ? typ.median : 30) * 60000));
+  const day = dayKey(e.ts) === C.today ? "hoy" : new Date(e.ts).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" });
+  const dur = sp && sp.dur != null && sp.status !== "open" ? ` · duró ${fmtDur(sp.dur)}` : sp?.status === "open" ? " · sigue abierta" : sp?.status === "ask" ? " · se quedó abierta" : "";
+  return `<div class="agSheetBg" data-ag="jr-end-close"></div>
+  <div class="agEndM" role="dialog" aria-label="¿A qué hora terminaste?">
+    <div class="agK">⏹ ¿A qué hora terminaste?</div>
+    <div class="agEndT">${esc(actName(d, e))}</div>
+    <div class="agMuted">Empezó ${esc(day)} a las ${hm(minOfDay(e.ts))}${esc(dur)}</div>
+    <input type="time" class="agIn agEndIn" data-jr-end-at value="${esc(ui.endVal || hm(minOfDay(guess)))}"/>
+    ${ui.endErr ? `<div class="agEndErr">${esc(ui.endErr)}</div>` : ""}
+    <div class="agBtns">
+      ${dayKey(e.ts) === C.today || C.now - e.ts < 12 * 3600000 ? `<button class="agB" data-ag="jr-end-now" data-id="${esc(e.id)}">Ahora</button>` : ""}
+      <button class="agB" data-ag="jr-end-close">Cancelar</button>
+      <button class="agB p" data-ag="jr-end-save" data-id="${esc(e.id)}">Guardar</button>
+    </div>
+    ${e.endTs ? `<button class="agLinkB" data-ag="jr-end-clear" data-id="${esc(e.id)}">↩ Quitar la hora que puse</button>` : ""}
+  </div>`;
 }
 
 function journalCard(d, C, key) {
@@ -927,7 +960,7 @@ function timeSection(d, C) {
   return `<div class="agPc"><div class="agPt"><span>⏱ En qué se te va el tiempo</span><span class="agMuted">7 días · ${fmtMin(st.total)}</span></div>
     ${st.rows.slice(0, 8).map((r) => `<div class="agTimeRow"><span class="l">${esc(r.emoji)} ${esc(r.label)}</span><span class="b"><i style="width:${Math.max(4, Math.round((r.min / max) * 100))}%"></i></span><span class="v">${fmtMin(r.min)}${r.perDay >= 5 ? `<br/><small class="agMuted">${fmtMin(r.perDay)}/día</small>` : ""}</span></div>`).join("")}
     ${typ.length ? `<div class="agIns">${typ.slice(0, 4).map((r) => `<div>⏱ ${esc(r.emoji)} ${esc(r.label)} te toma <b>${fmtMin(r.typical)}</b> normalmente.</div>`).join("")}</div>` : `<div class="agMuted" style="margin-top:6px">Cuando hagas algo 3 veces te digo cuánto te toma normalmente.</div>`}
-    <div class="agMuted" style="margin-top:6px">Lo que se quedó abierto de más no cuenta: te pregunto cuánto te demoró.</div>
+    <div class="agMuted" style="margin-top:6px">Lo que se quedó abierto de más no cuenta: te pregunto cuánto te demoró. Si se te olvidó cerrar algo, tócalo en tu bitácora y dime a qué hora terminaste.</div>
   </div>`;
 }
 
@@ -1011,6 +1044,7 @@ export function renderAgenda(state, ctx = {}) {
     ${ui.view !== "me" && ui.view !== "learn" ? dock(place) : ""}
     ${ui.open ? taskSheet(d, C) : ""}
     ${ui.openTrk ? trackerSheet(d, C) : ""}
+    ${ui.ending ? endSheet(d, C) : ""}
   </div>`;
 }
 
@@ -1421,6 +1455,17 @@ export function wireAgenda(root, ctx) {
         if (r?.stopped) ctx.toast?.("⏹ Listo, anotado cuánto te tomó");
         break;
       }
+      case "jr-end": ui.ending = id; ui.endErr = ""; ui.endVal = ""; rerender(); break;
+      case "jr-end-close": ui.ending = null; ui.endErr = ""; ui.endVal = ""; rerender(); break;
+      case "jr-end-now":
+      case "jr-end-save":
+      case "jr-end-clear": {
+        const v = a === "jr-end-clear" ? null : a === "jr-end-now" ? hm(minOfDay(Date.now())) : (wrap.querySelector("[data-jr-end-at]")?.value || "");
+        let r = null;
+        withData((d, now) => { r = setEndTime(d.journal || [], id, v, now); if (!r.error) { ui.ending = null; ui.endErr = ""; ui.endVal = ""; } else ui.endVal = v || "", ui.endErr = END_ERR[r.error] || "No pude guardar esa hora"; }, { plan: !!v });
+        if (r && !r.error) ctx.toast?.(v == null ? "↩ Listo, cuenta hasta lo siguiente que anotaste" : `⏹ Terminó a las ${hm(minOfDay(r.end))}`);
+        break;
+      }
       case "dur": {
         const v = b.dataset.v;
         withData((d, now) => answerDuration(d.journal || [], id, v, now), { plan: false });
@@ -1793,6 +1838,10 @@ function styles() {
   .agSlot{margin:10px 0 4px;padding:8px 10px;border-radius:12px;background:rgba(0,0,0,.22);font-size:12.5px}
   .agSheetBg{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:60}
   .agSheet{position:fixed;left:0;right:0;bottom:0;max-width:520px;margin:0 auto;z-index:61;background:#121829;border-top-left-radius:22px;border-top-right-radius:22px;border:1px solid rgba(255,255,255,.12);padding:16px 16px calc(16px + env(safe-area-inset-bottom));max-height:85vh;overflow:auto;box-sizing:border-box}
+  .agEndM{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(320px,calc(100vw - 32px));z-index:61;background:#121829;border:1px solid rgba(255,255,255,.14);border-radius:18px;padding:14px;box-sizing:border-box;display:flex;flex-direction:column;gap:6px;box-shadow:0 12px 40px rgba(0,0,0,.5)}
+  .agEndT{font-weight:800;font-size:15px}
+  .agEndIn{font-size:22px;text-align:center;margin-top:4px}
+  .agEndErr{color:#fda4af;font-size:12px}
   .agRowF{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
   .agRowF label{display:flex;flex-direction:column;gap:3px;font-size:11px;opacity:.85;flex:1;min-width:90px}
   .agIn{box-sizing:border-box;width:100%;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);color:inherit;border-radius:10px;padding:8px 9px;font-size:14px;font-family:inherit}
