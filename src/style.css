@@ -4721,6 +4721,13 @@ body{
   max-width: 500px;
   position: absolute;
   bottom: 0;
+  /* Si no cabe en la pantalla, se desplaza por dentro: la parte de arriba (Gasto/Ingreso/Traspaso) nunca queda fuera */
+  max-height: 92vh;
+  max-height: 92dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  box-sizing: border-box;
   animation: slideUp 0.3s cubic-bezier(0.34,1.56,0.64,1);
   box-shadow: 0 -10px 40px rgba(0,0,0,0.8);
 }
