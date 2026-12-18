@@ -210,14 +210,21 @@ class CarlKeyboard : InputMethodService() {
         val ic = currentInputConnection ?: return
         val selected = ic.getSelectedText(0)?.toString().orEmpty()
         val useSel = selected.isNotBlank()
-        val current = if (useSel) selected else wholeText()
+        val beforeCur = ic.getTextBeforeCursor(MAX_TEXT, 0)?.toString().orEmpty()
+        val afterCur = ic.getTextAfterCursor(MAX_TEXT, 0)?.toString().orEmpty()
+        if (!useSel && (beforeCur.length >= MAX_TEXT || afterCur.length >= MAX_TEXT)) {
+            flash("Es muy largo: selecciona el pedazo que quieres reescribir")
+            return
+        }
+        val current = if (useSel) selected else beforeCur + afterCur
         if (current.isBlank()) {
             flash("Escribe algo primero ✍️")
             return
         }
         // Si ya lo reescribiste y no lo tocaste, el nuevo tono parte de lo que tú escribiste
         val source = if (!useSel && original != null && current == lastResult) original!! else current
-        val before = if (useSel) wholeText() else source
+        // Para ↶ Deshacer: el campo entero tal como estaba (con lo seleccionado en su lugar)
+        val before = if (useSel) beforeCur + selected + afterCur else source
         KeyboardPrefs.setTone(this, tone)
         busy = true
         val token = ++requestSeq
