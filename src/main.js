@@ -464,6 +464,8 @@ function widgetInboxSync_(force = false){
   }).catch(()=>{});
 }
 setTimeout(() => widgetInboxSync_(true), 3000);
+// 📍 Mis lugares: "Revisar ahora" desde Mi Día
+window.__mcWidgetInboxSync = (force = true) => widgetInboxSync_(force);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") widgetInboxSync_(); });
 setInterval(() => { if (document.visibilityState === "visible") widgetInboxSync_(); }, 120000);
 

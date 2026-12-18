@@ -114,7 +114,7 @@ export function applyInboxItems(items = [], handlers = {}, opts = {}) {
         const r = handlers.visit?.(d, it);
         if (!r) throw new Error("No se pudo anotar la visita");
         // Solo se cuenta en el aviso si ya sabe qué lugar es y acabas de llegar
-        if (r.spotName && d.to == null) summary.push(`📍 ${r.spotName}`);
+        if (d.to == null) summary.push(r.spotName ? `📍 ${r.spotName}` : "📍 ubicación");
       } else if ((it.kind === "task_done" || it.kind === "task_snooze") && String(d.taskId || "").startsWith("ag_") && handlers.agendaTask) {
         // Tarea de Mi Día
         const t = handlers.agendaTask(it.kind, d, Date.parse(it.client_ts) || Date.now());
@@ -215,14 +215,14 @@ export async function syncWidgetInbox(handlers, opts = {}) {
       }
       const json = await res.json();
       const items = Array.isArray(json?.data) ? json.data : [];
-      if (!items.length) { saveStatus({ ok: true, applied: 0, url: cfg.url }); return { applied: 0, summary: [] }; }
+      if (!items.length) { saveStatus({ ok: true, applied: 0, pending: 0, url: cfg.url }); return { applied: 0, summary: [] }; }
       const r = applyInboxItems(items, handlers);
       const toAck = [...r.applied, ...r.skipped];
       if (toAck.length) {
         await fetchFn(`${cfg.url}/api/widget/inbox/ack`, { method: "POST", headers, body: JSON.stringify({ ids: toAck }) }).catch(() => {});
       }
       if (r.failed.length) console.warn("[widgets] No se aplicaron:", r.failed);
-      saveStatus({ ok: true, applied: r.applied.length, failed: r.failed.length, url: cfg.url });
+      saveStatus({ ok: true, applied: r.applied.length, failed: r.failed.length, pending: items.length, kinds: [...new Set(items.map((x) => x.kind))].join(","), firstError: r.failed[0]?.error || "", url: cfg.url });
       return { applied: r.applied.length, summary: r.summary };
     } catch (e) {
       console.warn("[widgets] Buzón:", e?.message || e);

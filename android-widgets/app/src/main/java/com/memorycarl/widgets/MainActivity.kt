@@ -139,6 +139,13 @@ class MainActivity : Activity() {
             else if (!Places.hasBackground(this)) parts.add("⚠️ La ubicación tiene que estar en \"Permitir todo el tiempo\" (si no, solo funciona con la app abierta)")
             val last = Places.lastSampleAt(this)
             if (last > 0) parts.add("Última ubicación: " + SimpleDateFormat("d MMM HH:mm", Locale("es", "PE")).format(Date(last)))
+            val sent = Places.sentCount(this)
+            parts.add(
+                if (sent == 0) "Todavía no mandé ninguna visita (hace falta quedarte ~15 min en un sitio)"
+                else "Visitas mandadas: $sent · la última a las " + SimpleDateFormat("HH:mm", Locale("es", "PE")).format(Date(Places.lastSentAt(this))),
+            )
+            val q = Places.queued(this)
+            if (q > 0) parts.add("⏳ $q visita(s) esperando para subir")
             val spots = Places.spots(this)
             parts.add(if (spots.isEmpty()) "Todavía no le enseñaste ningún lugar" else "Vigilando ${spots.size} lugar(es)")
             Places.openStay(this)?.let { st ->
