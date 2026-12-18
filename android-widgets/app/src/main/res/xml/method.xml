@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ⌨️ Teclado Carl: su página de ajustes es la app y deja volver al teclado anterior con 🌐 -->
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsActivity="com.memorycarl.widgets.MainActivity"
+    android:supportsSwitchingToNextInputMethod="true">
+    <subtype
+        android:imeSubtypeLocale="es"
+        android:imeSubtypeMode="keyboard"
+        android:label="@string/keyboard_subtype" />
+</input-method>

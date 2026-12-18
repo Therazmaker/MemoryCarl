@@ -9,4 +9,6 @@
     <string name="widget_today_desc">Tus próximas tareas del Magic ToDo y de Mi Día</string>
     <string name="widget_place">¿Dónde estás? (Mi Día)</string>
     <string name="widget_place_desc">Dile a Mi Día dónde estás con un toque y mira lo que te toca ahí</string>
+    <string name="keyboard_name">Teclado Carl</string>
+    <string name="keyboard_subtype">Español (Teclado Carl)</string>
 </resources>

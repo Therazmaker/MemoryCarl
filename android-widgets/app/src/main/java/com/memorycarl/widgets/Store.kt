@@ -67,6 +67,10 @@ object Store {
     fun apiKey(ctx: Context): String = secret(ctx).getString("key", "") ?: ""
     fun isConfigured(ctx: Context) = serverUrl(ctx).isNotBlank() && apiKey(ctx).isNotBlank()
 
+    /** ⌨️ Teclado Carl: tu clave de Gemini (Google AI Studio), cifrada como la API key. */
+    fun geminiKey(ctx: Context): String = secret(ctx).getString("gemini", "") ?: ""
+    fun setGeminiKey(ctx: Context, key: String) = secret(ctx).edit().putString("gemini", key.trim()).apply()
+
     fun saveConfig(ctx: Context, url: String, key: String) {
         plain(ctx).edit().putString("url", url.trim().trimEnd('/')).apply()
         if (key.isNotBlank()) secret(ctx).edit().putString("key", key.trim()).apply()

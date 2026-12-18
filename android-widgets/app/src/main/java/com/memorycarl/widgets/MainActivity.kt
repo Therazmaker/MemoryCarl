@@ -29,6 +29,7 @@ class MainActivity : Activity() {
     private lateinit var widgetsInfo: TextView
     private lateinit var modelInfo: TextView
     private lateinit var placesInfo: TextView
+    private lateinit var keyboardInfo: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,6 +54,9 @@ class MainActivity : Activity() {
 
         status = Ui.text(this, "", 14f)
         col.addView(status)
+        col.addView(Ui.spacer(this, 12))
+
+        addKeyboardSection(col)
         col.addView(Ui.spacer(this, 12))
 
         col.addView(Ui.text(this, "Avisos", 17f, bold = true))
@@ -125,6 +129,7 @@ class MainActivity : Activity() {
 
         setContentView(ScrollView(this).apply { addView(col) })
         SyncWorker.schedulePeriodic(this)
+        refreshKeyboard()
         refreshStatus()
         refreshModel()
         refreshPlaces()
@@ -237,6 +242,88 @@ class MainActivity : Activity() {
         // Al volver de los ajustes con "todo el tiempo" ya dado, empiezan las geocercas
         if (Places.isEnabled(this)) Places.start(this)
         refreshPlaces()
+        refreshKeyboard()
+    }
+
+    // ------------------------------------------------------------------ ⌨️ Teclado Carl
+
+    private fun addKeyboardSection(col: android.widget.LinearLayout) {
+        col.addView(Ui.text(this, "⌨️ Teclado Carl", 17f, bold = true))
+        col.addView(Ui.text(this, "Un teclado en español que vibra en cada tecla y, arriba, una barra de IA: escribe como salga y toca ✨ Bonito, 💗 Cariñoso, 👔 Formal, ✂️ Corto, 😂 Gracioso o ✅ Corregir. Si seleccionas un pedazo, solo reescribe ese pedazo. ↶ Deshacer vuelve a lo tuyo. 🌐 te regresa a tu teclado de siempre (mantén apretado para elegir). Mantén apretada una vocal para la tilde (á é í ó ú) y ? o ! para ¿ ¡.", 13f, muted = true))
+        keyboardInfo = Ui.text(this, "", 14f)
+        col.addView(keyboardInfo)
+        col.addView(Ui.button(this, "1. Activar Teclado Carl", primary = true) {
+            try {
+                startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                Toast.makeText(this, "Activa \"Teclado Carl\" y vuelve", Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Toast.makeText(this, "Búscalo en Ajustes → Sistema → Teclados", Toast.LENGTH_LONG).show()
+            }
+        })
+        col.addView(Ui.button(this, "2. Usar Teclado Carl") {
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker()
+        })
+
+        col.addView(Ui.text(this, "Clave de Gemini (Google AI Studio → Get API key; puede ser la misma que usa NeuroChat)", 13f, muted = true))
+        val gem = Ui.input(this, if (KeyboardPrefs.geminiKey(this).isNotBlank()) "•••••••• (guardada; escribe para cambiarla)" else "AIza…", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        col.addView(gem)
+        col.addView(Ui.button(this, "Guardar clave de Gemini") {
+            val k = gem.text.toString().trim()
+            if (k.isBlank()) {
+                Toast.makeText(this, "Pega la clave primero", Toast.LENGTH_SHORT).show()
+            } else {
+                KeyboardPrefs.setGeminiKey(this, k)
+                gem.setText("")
+                gem.hint = "•••••••• (guardada; escribe para cambiarla)"
+                Toast.makeText(this, "✓ Clave guardada", Toast.LENGTH_SHORT).show()
+                refreshKeyboard()
+            }
+        })
+
+        col.addView(Ui.text(this, "Modelo", 13f, muted = true))
+        val models = Ui.chipRow(this, col)
+        val modelChips = mutableListOf<android.widget.Button>()
+        for ((id, label) in KeyboardAi.MODELS) {
+            val b = Ui.chip(this, label) { btn ->
+                KeyboardPrefs.setModel(this, id)
+                modelChips.forEach { Ui.setChipOn(it, it == btn) }
+            }
+            Ui.setChipOn(b, KeyboardPrefs.model(this) == id)
+            modelChips.add(b)
+            models.addView(b)
+        }
+
+        col.addView(Ui.text(this, "Vibración al escribir", 13f, muted = true))
+        val vib = Ui.chipRow(this, col)
+        val vibChips = mutableListOf<android.widget.Button>()
+        Haptics.LEVEL_NAMES.forEachIndexed { level, name ->
+            val b = Ui.chip(this, name) { btn ->
+                KeyboardPrefs.setVibration(this, level)
+                vibChips.forEach { Ui.setChipOn(it, it == btn) }
+                Haptics.tap(this, level)
+            }
+            Ui.setChipOn(b, KeyboardPrefs.vibration(this) == level)
+            vibChips.add(b)
+            vib.addView(b)
+        }
+        col.addView(Ui.input(this, "Pruébalo aquí ✍️", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE))
+    }
+
+    private fun refreshKeyboard() {
+        if (!::keyboardInfo.isInitialized) return
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+        val enabled = try { imm.enabledInputMethodList.any { it.packageName == packageName } } catch (e: Exception) { false }
+        val current = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
+        val parts = mutableListOf<String>()
+        parts.add(
+            when {
+                current.startsWith("$packageName/") -> "✓ Estás usando Teclado Carl"
+                enabled -> "✓ Activado · falta elegirlo (paso 2)"
+                else -> "Todavía no está activado (paso 1)"
+            },
+        )
+        parts.add(if (KeyboardPrefs.geminiKey(this).isNotBlank()) "✓ Clave de Gemini guardada" else "⚠️ Falta la clave de Gemini (sin ella el teclado escribe, pero la IA no)")
+        keyboardInfo.text = parts.joinToString("\n")
     }
 
     private fun refreshStatus() {
