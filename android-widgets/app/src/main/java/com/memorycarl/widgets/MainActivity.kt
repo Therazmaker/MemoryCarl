@@ -322,6 +322,19 @@ class MainActivity : Activity() {
             vibChips.add(b)
             vib.addView(b)
         }
+        col.addView(Ui.text(this, "👥 Aprender de tus chats: al cerrar el teclado en un chat con alguien de tus Personas, manda a MemoryCarl los últimos mensajes y lo nuevo que la IA saque (planes, fechas, cómo está, lo que quedaste en hacer). Con alguien que no conoce no manda nada: te pregunta si lo registras. Nunca grupos.", 13f, muted = true))
+        val learn = Ui.chipRow(this, col)
+        val learnChips = mutableListOf<android.widget.Button>()
+        listOf(true to "Sí, aprender", false to "No").forEach { (on, label) ->
+            val b = Ui.chip(this, label) { btn ->
+                KeyboardPrefs.setLearn(this, on)
+                learnChips.forEach { Ui.setChipOn(it, it == btn) }
+                refreshKeyboard()
+            }
+            Ui.setChipOn(b, KeyboardPrefs.learn(this) == on)
+            learnChips.add(b)
+            learn.addView(b)
+        }
         col.addView(Ui.input(this, "Pruébalo aquí ✍️", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE))
     }
 
@@ -339,6 +352,12 @@ class MainActivity : Activity() {
             },
         )
         parts.add(if (ChatReader.isEnabled(this)) "✓ Lee el chat (💬 Responder listo)" else "Leer el chat: apagado (paso 3)")
+        val people = PeopleMatch.fromSummary(Store.summary(this)).size
+        parts.add(if (people > 0) "✓ Conoce $people personas de tus Personas" else "⚠️ Todavía no tiene tu lista de Personas: abre MemoryCarl y toca «Sincronizar ahora»")
+        if (KeyboardPrefs.learn(this)) {
+            val sent = ChatLearn.sentCount(this)
+            parts.add(if (sent == 0) "👥 Aprende de tus chats (todavía no mandó nada)" else "👥 Mandó $sent nota(s) de chats a Personas · la última a las " + SimpleDateFormat("HH:mm", Locale("es", "PE")).format(Date(ChatLearn.lastSentAt(this))))
+        }
         parts.add(if (KeyboardPrefs.geminiKey(this).isNotBlank()) "✓ Clave de Gemini guardada" else "⚠️ Falta la clave de Gemini (sin ella el teclado escribe, pero la IA no)")
         keyboardInfo.text = parts.joinToString("\n")
     }

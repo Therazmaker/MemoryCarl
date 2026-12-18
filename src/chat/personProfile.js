@@ -195,7 +195,7 @@ const DATE_RE = /^(?:(\d{4})-)?(\d{2})-(\d{2})$/;
  * Aplica a una persona (objeto, sin guardar) lo que Carl anotó en la entrevista.
  * Devuelve las entradas de bitácora que hay que crear aparte (vigilar / promesa).
  */
-export function applyFindingsTo(p, findings = [], { today = todayLocalStr() } = {}) {
+export function applyFindingsTo(p, findings = [], { today = todayLocalStr(), via = "" } = {}) {
   const logs = [];
   for (const f of findings || []) {
     if (!f || f.off) continue;
@@ -203,7 +203,7 @@ export function applyFindingsTo(p, findings = [], { today = todayLocalStr() } = 
     switch (f.type) {
       case "relation":
         if (text && !String(p.relation || "").trim()) p.relation = clip(f.value || text, 300);
-        else if (text) addFact(p, "basico", text, today);
+        else if (text) addFact(p, "basico", text, today, via);
         break;
       case "circle":
         if (PEOPLE_CIRCLES[f.value]) p.circle = f.value;
@@ -239,7 +239,7 @@ export function applyFindingsTo(p, findings = [], { today = todayLocalStr() } = 
         break;
       }
       case "fact":
-        if (text) addFact(p, FACT_LAYERS.includes(f.layer) ? f.layer : "historia", text, today);
+        if (text) addFact(p, FACT_LAYERS.includes(f.layer) ? f.layer : "historia", text, today, via);
         break;
       case "vigilar":
       case "promesa":
@@ -252,10 +252,11 @@ export function applyFindingsTo(p, findings = [], { today = todayLocalStr() } = 
   return { person: p, logs };
 }
 
-function addFact(p, layer, text, today) {
+function addFact(p, layer, text, today, via = "") {
   const facts = p.facts || [];
   if (facts.some((x) => normName(x.text) === normName(text))) return;
-  facts.push({ id: newFactId(), layer, text: clip(text, 200), date: today });
+  // via: de dónde salió ("teclado" = lo que hablaron por chat); sin via, de la entrevista
+  facts.push({ id: newFactId(), layer, text: clip(text, 200), date: today, ...(via ? { via } : {}) });
   p.facts = facts.slice(-MAX_FACTS);
 }
 

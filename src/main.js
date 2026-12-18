@@ -116,6 +116,7 @@ import { addJournalEntry as addJournalEntryFromWidget } from "./day/dayStore.js"
 import { addToHistory as addMagicHistory } from "./todo/magicTodoStore.js";
 import { buildWidgetSummary, syncWidgetInbox, setWidgetSummaryProvider } from "./widgets/widgetBridge.js";
 import { loadPeople as loadPeopleForWidgets_ } from "./chat/peopleDirectory.js";
+import { applyChatNote, applyPersonNew } from "./chat/chatNotes.js";
 import { renderTrackerVitalClosetWidget, wireTrackerVitalClosetWidget } from "./services/closetUi.js";
 import { renderDailyScalesCard, wireDailyScalesCard } from "./scales/dailyScales-ui.js";
 import { setDayScales } from "./scales/dailyScalesStore.js";
@@ -458,6 +459,9 @@ function widgetInboxSync_(force = false){
     // 📍 Mis lugares: dónde pasaste un rato (de la ubicación de la APK)
     visit: (d) => applyAgendaFromWidget("visit", d),
     energy: (level, ts) => applyAgendaFromWidget("energy", { level }, ts, state),
+    // ⌨️ Teclado Carl: lo que hablaste con alguien de tus Personas y a quién registrar
+    chatNote: (d, it) => applyChatNote(d, { at: it?.client_ts || new Date().toISOString() }),
+    personNew: (d) => applyPersonNew(d),
     history: (entry) => addMagicHistory(entry),
     save: () => { persist(); view(); },
   }, { force }).then((r) => {

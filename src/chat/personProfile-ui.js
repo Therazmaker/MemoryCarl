@@ -11,6 +11,7 @@
 import { loadPeople, CLOSENESS_LEVELS, upcomingKeyDates } from "./peopleDirectory.js";
 import { loadLog, entriesFor, isOpenEntry, lastActivityByPerson } from "./entityLog.js";
 import { todayLocalStr } from "./lifeDates.js";
+import { loadChatLog, clearChatMessages } from "./chatLog.js";
 import {
   CADENCE_OPTIONS, CONTACT_CHANNELS, cadenceOf, cadenceShort, cadenceLabel, contactStatus,
   logContact, undoContact, setCadence, addLike, removeLike, removeFact, knowledgeOf, KNOW_LAYERS, FACT_LAYERS,
@@ -153,9 +154,25 @@ function renderFactsBox(p) {
     <div class="ncPpBox ncPpCarl">
       <div class="ncPpBoxT">🧠 Lo que Carl sabe</div>
       <ul class="ncPpList">
-        ${shown.map((f) => `<li><span>${KNOW_LAYERS[f.layer]?.icon || "📝"} ${esc(f.text)}</span><button class="ncPpX" data-pp="fact-remove" data-id="${esc(p.id)}" data-fact="${esc(f.id)}" title="Quitar">✕</button></li>`).join("")}
+        ${shown.map((f) => `<li><span>${KNOW_LAYERS[f.layer]?.icon || "📝"} ${esc(f.text)}${f.via === "teclado" ? ` <small class="ncPpMuted" title="Lo sacó el Teclado Carl de lo que hablaron">⌨️</small>` : ""}</span><button class="ncPpX" data-pp="fact-remove" data-id="${esc(p.id)}" data-fact="${esc(f.id)}" title="Quitar">✕</button></li>`).join("")}
       </ul>
       ${facts.length > shown.length ? `<div class="ncPpMuted">y ${facts.length - shown.length} más</div>` : ""}
+    </div>`;
+}
+
+/** ⌨️ Lo último que hablaron por chat (del Teclado Carl), con botón para borrarlo. */
+function renderChatBox(p) {
+  const e = loadChatLog()[p.id];
+  const msgs = e?.messages || [];
+  if (!msgs.length) return "";
+  const shown = msgs.slice(-6);
+  return `
+    <div class="ncPpBox">
+      <div class="ncPpBoxT">💬 Lo último por ${esc(e.app || "chat")}${e.at ? ` <span class="ncPpMuted">· ${esc(String(e.at).slice(0, 10))}</span>` : ""}</div>
+      <ul class="ncPpList">
+        ${shown.map((m) => `<li><span>${m.me ? "<b>Yo:</b>" : `<b>${esc(p.name)}:</b>`} ${esc(m.text)}</span></li>`).join("")}
+      </ul>
+      <div class="ncPpMuted">El Teclado Carl guarda los últimos ${msgs.length} mensajes para que Carl tenga contexto. <button class="ncPpX" data-pp="chatlog-clear" data-id="${esc(p.id)}" title="Borrar estos mensajes">🗑 Borrar</button></div>
     </div>`;
 }
 
@@ -217,6 +234,7 @@ export function renderPersonProfile(p, { logList = loadLog(), metaHtml = "", tim
       ${renderKnowCard(p, k)}
       ${renderMentionsBox(p, mentions, today)}
       ${renderFactsBox(p)}
+      ${renderChatBox(p)}
       ${renderLikesBox(p)}
       ${p.note ? `<div class="ncPpBox"><div class="ncPpBoxT">📝 Nota para Carl</div><div class="ncPpText">${esc(p.note)}</div></div>` : ""}
       ${debt ? `<div class="ncPpBox"><div class="ncPpBoxT">💰 Finanzas</div><div class="ncPpText">${esc(debt.label)}${debt.openedAt ? ` · desde ${esc(debt.openedAt)}` : ""}</div></div>` : ""}
@@ -579,6 +597,11 @@ export function handleProfileClick(btn, { rerender, root, onGotoPeople, onSolve 
     }
     case "like-remove":
       removeLike(id, btn.dataset.index);
+      rerender?.();
+      return true;
+    case "chatlog-clear":
+      if (typeof confirm === "function" && !confirm("¿Borrar los mensajes guardados de este chat? Los datos de la ficha se quedan.")) return true;
+      clearChatMessages(id);
       rerender?.();
       return true;
     case "fact-remove":

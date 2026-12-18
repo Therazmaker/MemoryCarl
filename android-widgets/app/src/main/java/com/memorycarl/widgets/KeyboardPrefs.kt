@@ -22,6 +22,10 @@ object KeyboardPrefs {
     fun vibration(ctx: Context): Int = prefs(ctx).getInt("vibration", 2).coerceIn(0, 3)
     fun setVibration(ctx: Context, level: Int) = prefs(ctx).edit().putInt("vibration", level.coerceIn(0, 3)).apply()
 
+    /** 👥 Aprender de tus chats (manda a Personas lo nuevo de chats 1 a 1 con gente conocida). */
+    fun learn(ctx: Context): Boolean = prefs(ctx).getBoolean("learn", true)
+    fun setLearn(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("learn", on).apply()
+
     /** El último tono que usaste (el ✨ de la barra lo repite). */
     fun tone(ctx: Context): Tone = try {
         Tone.valueOf(prefs(ctx).getString("tone", Tone.BONITO.name) ?: Tone.BONITO.name)

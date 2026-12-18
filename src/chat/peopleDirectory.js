@@ -11,6 +11,7 @@
 import { stampUpdatedAt, todayLocalStr } from "./lifeDates.js";
 import { markAppStateChanged } from "../services/syncOutbox.js";
 import { recentMentionsLine } from "./mentionStore.js";
+import { chatLogLine } from "./chatLog.js";
 
 export const PEOPLE_KEY = "memorycarl_people_v1";
 const MAX_IN_PROMPT = 40;
@@ -498,6 +499,10 @@ export function buildPeopleBlock(userInput = "", opts = {}) {
     let ml = "";
     try { ml = recentMentionsLine(p, { today: opts.today || todayLocalStr() }); } catch (_e) { ml = ""; }
     if (ml) notes.push(ml);
+    // ⌨️ Lo último que hablaron por chat (del Teclado Carl)
+    let cl = "";
+    try { cl = chatLogLine(p, { max: 6 }); } catch (_e) { cl = ""; }
+    if (cl) notes.push(cl);
   }
   for (const l of m.lookalikes) notes.push(`- "${l.said}" NO es ${l.person.name}: son nombres distintos aunque se parezcan. Llámala/llámalo "${l.said}".`);
   const plainUnknown = m.unknown.filter((u) => !m.lookalikes.some((l) => l.said === u));
