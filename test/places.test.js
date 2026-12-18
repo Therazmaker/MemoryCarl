@@ -76,7 +76,8 @@ test("compra pendiente: solo en tiendas, con un rato adentro; se vincula al anot
   const tot = saveSpot(d, { name: "Tottus Angamos", kind: "store", ...TOTTUS });
   saveSpot(d, { name: "Casa", kind: "home", ...HOME });
   applyVisit(d, { vid: "v_shop", ...TOTTUS, from: at(18, 5), to: at(18, 35) });
-  applyVisit(d, { vid: "v_quick", ...TOTTUS, from: at(12, 0), to: at(12, 2) });
+  // Entrar y salir en un minuto (pasar por la puerta) no es compra; 2 min sí
+  applyVisit(d, { vid: "v_quick", ...TOTTUS, from: at(12, 0), to: at(12, 1) });
   applyVisit(d, { vid: "v_home", ...HOME, from: at(19), to: null });
   const now = at(21);
   const p = pendingPurchases(d, { now });
@@ -105,7 +106,7 @@ test("no compré: la visita deja de pedir la compra; la abierta igual cuenta si 
   saveSpot(d, { name: "Mercado", kind: "store", ...TOTTUS });
   applyVisit(d, { vid: "v_1", ...TOTTUS, from: at(10), to: at(10, 30) });
   applyVisit(d, { vid: "v_2", ...TOTTUS, from: at(17), to: null });
-  assert.equal(pendingPurchases(d, { now: at(17, 2) }).length, 1);
+  assert.equal(pendingPurchases(d, { now: at(17, 1) }).length, 1);
   const p = pendingPurchases(d, { now: at(17, 10) });
   assert.equal(p.length, 2);
   assert.equal(p[0].open, true);

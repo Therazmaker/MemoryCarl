@@ -70,8 +70,8 @@ object StayDetector {
     const val RADIUS = 100.0
     /** En un sitio sin nombre hay que quedarse esto para que cuente (≈ dos revisiones seguidas). */
     const val MIN_STAY = 8 * 60_000L
-    /** En un lugar conocido alcanza con menos (la geocerca dice la hora exacta). */
-    const val MIN_STAY_KNOWN = 3 * 60_000L
+    /** En un lugar conocido alcanza con menos (la geocerca dice la hora exacta): una compra rápida en el Tambo. */
+    const val MIN_STAY_KNOWN = 2 * 60_000L
 
     data class Out(val open: Stay?, val closed: Stay?, val closedAt: Long, val arrived: Stay?)
 
@@ -255,7 +255,7 @@ object Places {
             Store.enqueue(ctx, "visit", visitData(st, r.closedAt))
             send = true
             val sp = spots.find { it.id == st.spotId }
-            if (sp != null && sp.shop && r.closedAt - st.from >= 4 * 60_000L) askPurchase(ctx, sp, st.from, r.closedAt)
+            if (sp != null && sp.shop && r.closedAt - st.from >= StayDetector.MIN_STAY_KNOWN) askPurchase(ctx, sp, st.from, r.closedAt)
         }
         if (send) {
             val p = prefs(ctx)
@@ -343,7 +343,8 @@ object Places {
                         .setCircularRegion(it.lat, it.lng, max(it.r, 50.0).toFloat())
                         .setExpirationDuration(Geofence.NEVER_EXPIRE)
                         .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
-                        .setNotificationResponsiveness(60_000)
+                        // Las tiendas chicas (Tambo) se notan rápido: entrar y salir en 2 min
+                        .setNotificationResponsiveness(30_000)
                         .build()
                 }
                 val req = GeofencingRequest.Builder()

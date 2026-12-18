@@ -33,8 +33,8 @@ export const SPOT_KINDS = {
 export const SPOT_KIND_IDS = Object.keys(SPOT_KINDS);
 export const DEFAULT_RADIUS = 80;
 const MIN = 60000;
-// Para la compra pendiente: estar al menos esto en la tienda
-const SHOP_MIN_MS = 4 * MIN;
+// Para la compra pendiente: estar al menos esto en la tienda (en el Tambo se compra en 2 min)
+const SHOP_MIN_MS = 2 * MIN;
 
 const norm = (t) => String(t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
 const pad = (n) => String(n).padStart(2, "0");
