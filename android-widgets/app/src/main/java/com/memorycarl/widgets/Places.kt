@@ -168,6 +168,16 @@ object Places {
         Build.VERSION.SDK_INT < 29 || ctx.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     fun lastSampleAt(ctx: Context) = prefs(ctx).getLong("lastSample", 0L)
+    fun sentCount(ctx: Context) = prefs(ctx).getInt("sent", 0)
+    fun lastSentAt(ctx: Context) = prefs(ctx).getLong("sentAt", 0L)
+
+    /** Cuántas visitas esperan internet en la cola. */
+    fun queued(ctx: Context): Int {
+        val o = Store.outbox(ctx)
+        var n = 0
+        for (i in 0 until o.length()) if (o.optJSONObject(i)?.optString("kind") == "visit") n++
+        return n
+    }
 
     /** Los lugares que publicó MemoryCarl (en el resumen de los widgets). */
     fun spots(ctx: Context): List<Spot> {
@@ -247,7 +257,12 @@ object Places {
             val sp = spots.find { it.id == st.spotId }
             if (sp != null && sp.shop && r.closedAt - st.from >= 4 * 60_000L) askPurchase(ctx, sp, st.from, r.closedAt)
         }
-        if (send) SyncWorker.now(ctx)
+        if (send) {
+            val p = prefs(ctx)
+            p.edit().putInt("sent", p.getInt("sent", 0) + (if (r.arrived != null) 1 else 0) + (if (r.closed != null) 1 else 0))
+                .putLong("sentAt", System.currentTimeMillis()).apply()
+            SyncWorker.now(ctx)
+        }
     }
 
     @SuppressLint("MissingPermission")

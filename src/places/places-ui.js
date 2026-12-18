@@ -14,6 +14,7 @@ import {
   saveSpot, deleteSpot, lastVisit, hmOf, pendingPurchases,
 } from "./placesEngine.js";
 import { dayKey } from "../agenda/agendaEngine.js";
+import { widgetSyncStatus } from "../widgets/widgetBridge.js";
 
 const LEAFLET_CSS = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css";
 const LEAFLET_JS = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js";
@@ -67,10 +68,11 @@ export function viewPlaces(d, now = Date.now()) {
   const pend = pendingPurchases(d, { now });
   const status = last
     ? `<div class="plHint">📡 Última ubicación: ${esc(ago(last.updatedAt || last.from, now))}${pend.length ? ` · 🛒 ${pend.length} compra${pend.length === 1 ? "" : "s"} por anotar en La Canasta` : ""}</div>`
-    : `<div class="plCard plEmpty">Todavía no me llega tu ubicación. En el teléfono abre <b>MemoryCarl Widgets → 📍 Mis lugares</b> y toca <b>Activar</b> (permite la ubicación <b>todo el tiempo</b>). Desde ahí veo dónde pasas un rato y aquí te pregunto qué es cada sitio.</div>`;
+    : `<div class="plCard plEmpty">${inboxLine(now)}Todavía no me llega tu ubicación. En el teléfono abre <b>MemoryCarl Widgets → 📍 Mis lugares</b> y toca <b>Activar</b> (permite la ubicación <b>todo el tiempo</b>). Desde ahí veo dónde pasas un rato y aquí te pregunto qué es cada sitio.</div>`;
   return `
     <div class="plWrap">
       ${status}
+      ${last ? `<div class="plHint">${inboxLine(now)}</div>` : ""}
       <div class="plMap" id="plMap"><div class="plHint plLoading">Cargando el mapa…</div></div>
       ${pui.sel ? selForm(pui.sel) : `<div class="plHint">Toca un punto gris para decirme qué es, o cualquier parte del mapa para marcar un lugar a mano.</div>`}
       ${unknown.length ? `
@@ -104,6 +106,20 @@ export function viewPlaces(d, now = Date.now()) {
         </div>` : ""}
     </div>
     ${css()}`;
+}
+
+/** Qué pasó la última vez que MemoryCarl revisó lo que manda la app de widgets. */
+function inboxLine(now = Date.now()) {
+  const st = widgetSyncStatus();
+  const btn = `<button class="plBtn plMini" data-pl="sync">🔄 Revisar ahora</button>`;
+  if (!st) return `<div class="plSync">📱 Todavía no reviso lo que manda la app de widgets. ${btn}</div>`;
+  const when = st.at ? ago(Date.parse(st.at), now) : "";
+  const msg = !st.ok
+    ? `⚠️ ${esc(st.error || "No pude revisar")}`
+    : st.failed
+      ? `⚠️ ${st.failed} registro(s) no se pudieron aplicar${st.firstError ? `: ${esc(st.firstError)}` : ""}`
+      : `✓ Revisado ${esc(when)}${st.pending ? ` · llegaron ${st.pending} (${esc(st.kinds || "")})` : " · no había nada nuevo"}`;
+  return `<div class="plSync">📱 ${msg} ${btn}</div>`;
 }
 
 let leafletP = null;
@@ -225,6 +241,14 @@ export function wirePlaces(wrap, api) {
         if (pui.sel) { pui.sel.kind = b.dataset.k; api.rerender(); }
         break;
       case "cancel": pui.sel = null; api.rerender(); break;
+      case "sync": {
+        const run = window.__mcWidgetInboxSync;
+        if (!run) break;
+        b.disabled = true;
+        b.textContent = "Revisando…";
+        Promise.resolve(run(true)).finally(() => api.rerender());
+        break;
+      }
       case "save": {
         const sel = pui.sel;
         if (!sel) break;
@@ -275,5 +299,7 @@ function css() {
   .plTime{font-variant-numeric:tabular-nums;opacity:.75;margin-right:4px}
   .plPin{background:#fff;border-radius:50%;box-shadow:0 1px 4px rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;font-size:17px}
   .plPinSel{background:#fde68a}
+  .plSync{font-size:12.5px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+  .plMini{padding:4px 8px;font-size:12.5px}
   </style>`;
 }
