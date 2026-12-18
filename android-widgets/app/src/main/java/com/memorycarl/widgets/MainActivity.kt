@@ -28,6 +28,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var widgetsInfo: TextView
     private lateinit var modelInfo: TextView
+    private lateinit var placesInfo: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,6 +73,26 @@ class MainActivity : Activity() {
         })
         col.addView(Ui.spacer(this, 12))
 
+        col.addView(Ui.text(this, "📍 Mis lugares", 17f, bold = true))
+        col.addView(Ui.text(this, "Mira dónde estás cada ~15 min y al entrar o salir de tus lugares. Cuando pasas un rato en un sitio lo manda a MemoryCarl; ahí, en Mi Día → 📍 Lugares, le dices qué es (casa, trabajo, tu tienda…). Al salir de una tienda tuya te pregunta por la compra y La Canasta la deja pendiente.", 13f, muted = true))
+        placesInfo = Ui.text(this, "", 14f)
+        col.addView(placesInfo)
+        col.addView(Ui.button(this, "Activar Mis lugares", primary = true) { enablePlaces() })
+        col.addView(Ui.button(this, "Que la batería no la duerma") {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (e: Exception) {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }
+            Toast.makeText(this, "Busca MemoryCarl Widgets y elige \"Sin restricciones\"", Toast.LENGTH_LONG).show()
+        })
+        col.addView(Ui.button(this, "Apagar Mis lugares") {
+            Places.stop(this)
+            refreshPlaces()
+            Toast.makeText(this, "Mis lugares apagado", Toast.LENGTH_SHORT).show()
+        })
+        col.addView(Ui.spacer(this, 12))
+
         col.addView(Ui.text(this, "🧠 Modelo local (Gemma)", 17f, bold = true))
         col.addView(Ui.text(this, "Un modelo chico que corre en el teléfono, sin internet. Entiende lo que cuentas en \"Cuéntame tu día\" y propone los números de tu Bitácora. No reemplaza a Carl: solo ordena.", 13f, muted = true))
         modelInfo = Ui.text(this, "", 14f)
@@ -106,6 +127,43 @@ class MainActivity : Activity() {
         SyncWorker.schedulePeriodic(this)
         refreshStatus()
         refreshModel()
+        refreshPlaces()
+    }
+
+    private fun refreshPlaces() {
+        if (!::placesInfo.isInitialized) return
+        val parts = mutableListOf<String>()
+        parts.add(if (Places.isEnabled(this)) "✓ Activado" else "Apagado")
+        if (Places.isEnabled(this)) {
+            if (!Places.hasLocation(this)) parts.add("⚠️ Falta el permiso de ubicación")
+            else if (!Places.hasBackground(this)) parts.add("⚠️ La ubicación tiene que estar en \"Permitir todo el tiempo\" (si no, solo funciona con la app abierta)")
+            val last = Places.lastSampleAt(this)
+            if (last > 0) parts.add("Última ubicación: " + SimpleDateFormat("d MMM HH:mm", Locale("es", "PE")).format(Date(last)))
+            val spots = Places.spots(this)
+            parts.add(if (spots.isEmpty()) "Todavía no le enseñaste ningún lugar" else "Vigilando ${spots.size} lugar(es)")
+            Places.openStay(this)?.let { st ->
+                val name = spots.find { it.id == st.spotId }?.let { "${it.emoji} ${it.name}" } ?: "un sitio sin nombre"
+                parts.add("Ahora: en $name desde las " + SimpleDateFormat("HH:mm", Locale("es", "PE")).format(Date(st.from)))
+            }
+        }
+        placesInfo.text = parts.joinToString("\n")
+    }
+
+    /** Primero la ubicación normal; después "todo el tiempo" (Android la pide aparte). */
+    private fun enablePlaces() {
+        if (!Places.hasLocation(this)) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), PERM_LOCATION)
+            return
+        }
+        Places.setEnabled(this, true)
+        if (!Places.hasBackground(this) && Build.VERSION.SDK_INT >= 29) {
+            Toast.makeText(this, "En la pantalla que sigue elige \"Permitir todo el tiempo\"", Toast.LENGTH_LONG).show()
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), PERM_BACKGROUND)
+            return
+        }
+        Places.start(this, force = true)
+        refreshPlaces()
+        Toast.makeText(this, "📍 Mis lugares activado", Toast.LENGTH_SHORT).show()
     }
 
     private fun refreshModel() {
@@ -141,11 +199,14 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PICK_MODEL = 42
+        private const val PERM_LOCATION = 2
+        private const val PERM_BACKGROUND = 3
     }
 
     override fun onResume() {
         super.onResume()
         if (::status.isInitialized) refreshStatus()
+        refreshPlaces()
     }
 
     private fun refreshStatus() {
@@ -230,5 +291,14 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         refreshStatus()
+        when (requestCode) {
+            // Con la ubicación normal ya dada, sigue con "todo el tiempo"
+            PERM_LOCATION -> if (Places.hasLocation(this)) enablePlaces() else Toast.makeText(this, "Sin permiso de ubicación no puedo ver tus lugares", Toast.LENGTH_LONG).show()
+            PERM_BACKGROUND -> {
+                Places.start(this, force = true)
+                if (!Places.hasBackground(this)) Toast.makeText(this, "Sin \"todo el tiempo\" solo veo dónde estás con la app abierta", Toast.LENGTH_LONG).show()
+            }
+        }
+        refreshPlaces()
     }
 }

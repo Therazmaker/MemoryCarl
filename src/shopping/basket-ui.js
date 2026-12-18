@@ -19,6 +19,8 @@ import { SPLIT_MAIN, SPLIT_SKIP, initialChoices, rememberChoices, buildFinanceGr
 import { classifyProductName, proposeGroups, groupEmoji, isGroup, GROUP_IDS } from "./productGroups.js";
 import { MEAL_TYPES, mealLabel, mealEmoji, guessMealType, runway, impact, streetPatterns, streetEntries, parseSpendIntent } from "../finance/streetFood.js";
 import { looksLikeRoutine, parseRoutineText, routinesOf, daysLabel, WEEKDAYS, ALL_DAYS } from "../finance/routines.js";
+import { loadAgenda, updateAgenda } from "../agenda/agendaStore.js";
+import { pendingPurchases, visitPrefill, linkPurchase, dismissVisit } from "../places/placesEngine.js";
 import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js";
 
 const SKIPS_KEY = "memorycarl_street_skips_v1";
@@ -359,6 +361,42 @@ let MF_KEEP_SCROLL = false; // tocar la lista no debe saltar al final del chat
 const loadMissing = () => normalizeMissing(loadJson(MISSING_KEY, []));
 const saveMissing = (list) => saveJson(MISSING_KEY, normalizeMissing(list));
 
+// ---------- 📍 Estuviste en una tienda (de la ubicación de la app de widgets) ----------
+
+function pendingVisits(now = Date.now()) {
+  try { return pendingPurchases(loadAgenda(), { now }); } catch (_e) { return []; }
+}
+
+/**
+ * La visita que se vincula a la compra que estás anotando: la que elegiste en la tarjeta,
+ * o si no, la más reciente de las últimas 12 horas.
+ */
+export function visitForPurchase(pend = pendingVisits(), pickedId = "", now = Date.now()) {
+  if (pickedId) { const v = pend.find((x) => x.id === pickedId); if (v) return v; }
+  return pend.find((v) => now - (v.to ?? now) <= 12 * 3600000) || null;
+}
+
+function visitsCard() {
+  const pend = pendingVisits();
+  if (!pend.length) return "";
+  const now = Date.now();
+  return `
+    <div class="bkCard bkVisits">
+      <div class="bkCardTitle">🛒 Compras por anotar · ${pend.length}</div>
+      ${pend.slice(0, 4).map((v) => {
+        const pre = visitPrefill(v, now);
+        const day = pre.date === todayISO() ? "hoy" : new Date(v.from).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" });
+        return `
+        <div class="bkVisit">
+          <div class="bkVisitMain"><b>${esc(pre.label)}</b><span class="bkItemWhy">${esc(day)}${v.open ? " · todavía estás ahí" : ""}</span></div>
+          <button class="bkMiniBtn" data-bk-visit-buy="${esc(v.id)}">🧾 Anotar</button>
+          <button class="bkMiniBtn" data-bk-visit-no="${esc(v.id)}" title="No compré nada">No compré</button>
+        </div>`;
+      }).join("")}
+      <div class="bkDueMeta">Lo sé por tu ubicación. Al guardar la compra queda vinculada a la visita: tienda, día y hora salen de ahí aunque la anotes tarde.</div>
+    </div>`;
+}
+
 function missingCard() {
   const list = loadMissing();
   const pending = list.filter((x) => !x.got);
@@ -454,7 +492,7 @@ export function purchaseNote(items = [], store = "") {
   const list = names.slice(0, 6).join(", ") + (names.length > 6 ? ` y ${names.length - 6} más` : "");
   return `🧺 ${list || "Compra"}${store ? ` · ${store}` : ""}`;
 }
-function financeBlock(state, picked, store = "") {
+function financeBlock(state, picked, store = "", time = "") {
   const saved = loadJson(FIN_KEY, {}) || {};
   const cats = (state.financeEntryCategories || []).map((c) => c && (c.name || c.id)).filter(Boolean);
   const cat = cats.includes(saved.category) ? saved.category : (cats.find((c) => /aliment|mercado|comida/i.test(c)) || cats[0] || "Alimentos");
@@ -466,7 +504,7 @@ function financeBlock(state, picked, store = "") {
       <div class="bkFormRow"><span>Categoría</span><select class="bkInput" data-f="category">${cats.map((c) => `<option ${c === cat ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
       <div class="bkFormRow"><span>Motivo</span><select class="bkInput" data-f="reason">${reasons.map((r) => `<option value="${esc(r)}" ${r === reason ? "selected" : ""}>${esc(REASON_LABEL[r] || r)}</option>`).join("")}</select></div>
       <div class="bkFormRow"><input class="bkInput" data-f="note" data-auto="1" data-base="${esc(purchaseNote(picked))}" value="${esc(purchaseNote(picked, store))}" aria-label="Nota en Finanzas"/></div>
-      <div class="bkFormRow"><span>Hora</span><input class="bkInput" type="time" data-f="time" value="${nowHM()}"/></div>
+      <div class="bkFormRow"><span>Hora</span><input class="bkInput" type="time" data-f="time" value="${time || nowHM()}"/></div>
       <div data-fin-acc>${accountSelect(state, defaultAccountId(state, "market"), 'data-f="account"')}</div>
       <div class="bkHint" data-fin-fergis hidden>Si compró Fergis, se anota como pagado por ella (no descuenta tus cuentas).</div>
       ${splitSection(state, picked, cats)}
@@ -525,12 +563,16 @@ function buyForm(msg, ctx) {
   const off = new Set(d.off || []);
   const picked = d.items.filter((it) => !off.has(it.id));
   const hasFinance = (ctx.state.financeAccounts || []).length > 0;
+  // 📍 La visita a la tienda (si la hay): pone tienda, día y hora de salida
+  const visit = visitPrefill(visitForPurchase(pendingVisits(), loadJson(UI_KEY, {})?.visitPick || ""));
+  const store = d.prefill?.store || visit?.store || "";
   return `
+    ${visit ? `<div class="bkFormRow bkVisitChip" data-visit-chip><input type="hidden" data-f="visit" value="${esc(visit.visitId)}"/><span>📍 Vinculada a tu visita: <b>${esc(visit.label)}</b></span><button class="bkMiniBtn" data-visit-off title="No es esta visita">✕</button></div>` : ""}
     <div class="bkFormRow">
       <span>¿Quién compró?</span>
       ${BUYERS.map((b, i) => `<label class="bkChip"><input type="radio" name="bkBuyer_${esc(msg.id)}" value="${b.id}" ${(d.prefill?.buyer ? d.prefill.buyer === b.id : i === 0) ? "checked" : ""}/> ${b.label}</label>`).join("")}
     </div>
-    <div class="bkFormRow"><input class="bkInput" data-f="store" placeholder="Tienda (opcional)" value="${esc(d.prefill?.store || "")}"/><input class="bkInput" type="date" data-f="date" value="${todayISO()}"/></div>
+    <div class="bkFormRow"><input class="bkInput" data-f="store" placeholder="Tienda (opcional)" value="${esc(store)}"/><input class="bkInput" type="date" data-f="date" value="${esc(visit?.date || todayISO())}"/></div>
     <div class="bkFormHint">Corrige precio y cantidad si cambiaron: así aprendo el precio real.</div>
     ${picked.map((it) => it.weighed ? `
       <div class="bkFormItem bkWeighed" data-item="${esc(it.id)}" data-ppk="${esc(it.ppk ?? it.price ?? 0)}">
@@ -545,7 +587,7 @@ function buyForm(msg, ctx) {
         <input class="bkInput bkNum" type="number" step="0.01" min="0" data-f="price" value="${esc(it.price || "")}" placeholder="S/" aria-label="Precio por unidad"/>
       </div>`).join("")}
     ${routineSection(ctx.state, picked)}
-    ${hasFinance ? financeBlock(ctx.state, picked, d.prefill?.store || "") : ""}
+    ${hasFinance ? financeBlock(ctx.state, picked, store, visit?.time) : ""}
     <button class="bkBtn bkBtnPrimary" data-bk-save="${esc(msg.id)}">Guardar compra</button>`;
 }
 
@@ -643,6 +685,7 @@ export function renderBasket(state, env = {}) {
       </div>
       <div class="bkTabs"><button class="bkTab bkTabOn" data-bk-view="chat">💬 Chat</button><button class="bkTab" data-bk-view="purchases">🧾 Compras guardadas (${(state.shoppingHistory || []).length})</button></div>
       <datalist id="bkLibList">${(state.products || []).filter((p) => p && p.name).slice(0, 500).map((p) => `<option value="${esc(p.name)}">${esc(soles(p.price))}${/kg|kilo/i.test(String(p.unit || "")) ? "/kg" : ""}</option>`).join("")}</datalist>
+      ${visitsCard()}
       ${missingCard()}
       ${paydayCard(moneyNow(L))}
       ${renderDashboard(state, L, chat.length > 0)}
@@ -1032,6 +1075,24 @@ export function wireBasket(root, ctx) {
   root.querySelectorAll("[data-mf-toggle]").forEach((b) => b.addEventListener("click", () => { saveMissing(toggleGot(loadMissing(), b.dataset.mfToggle)); MF_KEEP_SCROLL = true; rerender(); }));
   root.querySelectorAll("[data-mf-remove]").forEach((b) => b.addEventListener("click", () => { saveMissing(removeMissing(loadMissing(), b.dataset.mfRemove)); MF_KEEP_SCROLL = true; rerender(); }));
   root.querySelector("[data-mf-clear]")?.addEventListener("click", () => { saveMissing(clearGot(loadMissing())); MF_KEEP_SCROLL = true; rerender(); });
+  // 🛒 Compras por anotar (de tus visitas a tiendas)
+  root.querySelectorAll("[data-bk-visit-no]").forEach((b) => b.addEventListener("click", () => {
+    updateAgenda((d) => { dismissVisit(d, b.dataset.bkVisitNo); });
+    ctx.toast?.("Listo, esa visita ya no pide compra");
+    rerender();
+  }));
+  root.querySelectorAll("[data-bk-visit-buy]").forEach((b) => b.addEventListener("click", () => {
+    const ui = loadJson(UI_KEY, {}); ui.visitPick = b.dataset.bkVisitBuy; saveJson(UI_KEY, ui);
+    // Con "Lo que falta" anotado, se arma la compra desde ahí; si no, escribes lo que compraste
+    if (pendingMissing(loadMissing()).length && root.querySelector("[data-mf-shop]")) { root.querySelector("[data-mf-shop]").click(); return; }
+    const v = pendingVisits().find((x) => x.id === b.dataset.bkVisitBuy);
+    const inp = document.getElementById("bkInput");
+    if (inp) {
+      inp.placeholder = `¿Qué compraste${v?.spot?.name ? ` en ${v.spot.name}` : ""}? (pega la lista o escribe "compré…")`;
+      inp.scrollIntoView({ block: "center" });
+      inp.focus();
+    }
+  }));
   root.querySelector("[data-mf-shop]")?.addEventListener("click", () => {
     const text = missingText(loadMissing());
     if (!text) return;
@@ -1283,6 +1344,13 @@ export function wireBasket(root, ctx) {
       };
       row.querySelectorAll("input").forEach((x) => x.addEventListener("input", upd));
     });
+    // 📍 "No es esta visita": la compra se guarda sin vincular (y sin la hora de la visita)
+    box.querySelector("[data-visit-off]")?.addEventListener("click", () => {
+      const chip = box.querySelector("[data-visit-chip]");
+      if (chip) chip.remove();
+      const tm = box.querySelector('[data-f="time"]');
+      if (tm) tm.value = nowHM();
+    });
     const finCb = box.querySelector('[data-f="finance"]');
     const finBox = box.querySelector("[data-fin-box]");
     finCb?.addEventListener("change", () => { if (finBox) finBox.hidden = !finCb.checked; });
@@ -1413,6 +1481,14 @@ export function wireBasket(root, ctx) {
     for (const it of items) { const c = it.category || "Other"; byCategory[c] = Math.round(((byCategory[c] || 0) + it.price * it.qty) * 100) / 100; }
     if (!Array.isArray(state.shoppingHistory)) state.shoppingHistory = [];
     state.shoppingHistory.unshift({ id: ctx.uid("sh"), date, store, notes: "La Canasta", sourceListId, buyer, items, totals: { total, itemsCount: items.length, byCategory } });
+    // 📍 Vincular con la visita a la tienda (la elegida, o la de ese día con ese nombre)
+    try {
+      const chosen = box.querySelector('[data-f="visit"]')?.value || "";
+      let linked = null;
+      updateAgenda((d) => { linked = linkPurchase(d, { visitId: chosen, date, store: chosen ? "" : store, purchaseId: sourceListId }); });
+      if (linked) state.shoppingHistory[0].visitId = linked.id;
+      const ui = loadJson(UI_KEY, {}); if (ui.visitPick) { delete ui.visitPick; saveJson(UI_KEY, ui); }
+    } catch (_e) { /* sin Mi Día: la compra se guarda igual */ }
     // 📝 Lo comprado sale de "Lo que falta"
     const mf = removeBought(loadMissing(), items, state.products || []);
     if (mf.removed.length) saveMissing(mf.list);
@@ -1457,8 +1533,16 @@ export function wireBasket(root, ctx) {
   };
 }
 
+function visitCss() {
+  return `.bkVisits{border-left:4px solid #16a34a}
+  .bkVisit{display:flex;align-items:center;gap:6px;padding:6px 0;border-top:1px solid rgba(100,116,139,.15)}
+  .bkVisitMain{display:flex;flex-direction:column;flex:1;min-width:0}
+  .bkVisitChip{background:rgba(22,163,74,.1);border-radius:10px;padding:6px 8px;font-size:13px;justify-content:space-between}`;
+}
+
 function css() {
   return `<style id="bkStyles">
+  ${visitCss()}
   .bkWrap { display:flex; flex-direction:column; gap:10px; }
   .bkHead { display:flex; align-items:center; gap:10px; }
   .bkBack { background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.1); color:inherit; border-radius:10px; width:36px; height:36px; font-size:18px; cursor:pointer; }

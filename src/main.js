@@ -95,7 +95,7 @@ import { createMealBundle, consumeMealPortion, getActiveMealInventory, loadMealB
 import { generateDailyBriefing, buildDailyFlowContext, computeDailyLiquidity, getLimaDate, getLimaDateString } from "./services/dailyFlowEngine.js";
 import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
-import { renderBasket, wireBasket } from "./shopping/basket-ui.js?v=2111";
+import { renderBasket, wireBasket } from "./shopping/basket-ui.js?v=2112";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
 import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
 import { uploadStatsToday, fmtBytes } from "./services/syncTransfer.js";
@@ -452,6 +452,8 @@ function widgetInboxSync_(force = false){
     // Mi Día: tareas de la agenda y "¿Dónde estás?"
     agendaTask: (kind, d, ts) => applyAgendaFromWidget(kind, d, ts),
     place: (place, ts) => applyAgendaFromWidget("place", { place }, ts),
+    // 📍 Mis lugares: dónde pasaste un rato (de la ubicación de la APK)
+    visit: (d) => applyAgendaFromWidget("visit", d),
     energy: (level, ts) => applyAgendaFromWidget("energy", { level }, ts, state),
     history: (entry) => addMagicHistory(entry),
     save: () => { persist(); view(); },
@@ -18724,6 +18726,19 @@ window.financeFetchBtcPrice = async function() {
 try { window.financeFetchBtcPrice(); } catch(err) {}
 
 
+
+// Abrir una pestaña desde un aviso de la APK: ?ir=canasta (🛒 "Saliste de Tottus · ¿anotas la compra?")
+try{
+  const qsIr = new URLSearchParams(location.search||"").get("ir");
+  if(qsIr==="canasta"){
+    setTimeout(()=>{
+      state.tab = "shopping";
+      state.shoppingSubtab = "basket";
+      try{ history.replaceState(null, "", location.pathname + location.hash); }catch(_e){}
+      view();
+    }, 0);
+  }
+}catch(_e){}
 
 // Quick finance wipe via URL: ?finreset=1 (useful when you want to start clean)
 try{

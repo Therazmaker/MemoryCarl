@@ -1,0 +1,124 @@
+/**
+ * places.test.js — 📍 Mis lugares: visitas de la ubicación, lugares enseñados y compra pendiente (datos inventados)
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  distM, applyVisit, saveSpot, deleteSpot, unknownPlaces, pendingPurchases, visitPrefill,
+  findPurchaseVisit, linkPurchase, dismissVisit, spotsForWidget, visitsOfDay, spotStats,
+} from "../src/places/placesEngine.js";
+
+const MIN = 60000;
+// Un día cualquiera en hora local, 18:00
+const at = (h, m = 0, day = 15) => new Date(2026, 11, day, h, m).getTime();
+const HOME = { lat: -12.0900, lng: -77.0300 };
+const TOTTUS = { lat: -12.1000, lng: -77.0400 };
+const near = (p, m) => ({ lat: p.lat + m / 111320, lng: p.lng });
+const empty = () => ({ places: [], spots: [], visits: [] });
+
+test("distancia en metros", () => {
+  assert.ok(Math.abs(distM(HOME, near(HOME, 100)) - 100) < 1);
+});
+
+test("visita: llega abierta, se cierra con la misma vid y no se duplica", () => {
+  const d = empty();
+  applyVisit(d, { vid: "v_1", ...TOTTUS, acc: 15, from: at(18), to: null }, at(18, 10));
+  assert.equal(d.visits.length, 1);
+  assert.equal(d.visits[0].to, null);
+  applyVisit(d, { vid: "v_1", ...TOTTUS, acc: 12, from: at(18, 2), to: at(18, 30) }, at(18, 31));
+  assert.equal(d.visits.length, 1);
+  assert.equal(d.visits[0].from, at(18));
+  assert.equal(d.visits[0].to, at(18, 30));
+});
+
+test("lugar sin nombre: se juntan las visitas cercanas y al enseñarlo se nombran las viejas", () => {
+  const d = empty();
+  applyVisit(d, { vid: "v_a", ...near(TOTTUS, 20), from: at(18, 0, 10), to: at(18, 25, 10) });
+  applyVisit(d, { vid: "v_b", ...near(TOTTUS, -30), from: at(19, 0, 12), to: at(19, 20, 12) });
+  applyVisit(d, { vid: "v_c", ...HOME, from: at(20, 0, 12), to: at(23, 0, 12) });
+  // Una pasada de 2 minutos no cuenta como lugar
+  applyVisit(d, { vid: "v_d", ...near(HOME, 900), from: at(17, 0, 12), to: at(17, 2, 12) });
+  const u = unknownPlaces(d, { now: at(12, 0, 15) });
+  assert.equal(u.length, 2);
+  assert.equal(u[0].count, 2);
+  assert.deepEqual(u[0].visitIds.sort(), ["v_a", "v_b"]);
+
+  const s = saveSpot(d, { name: "Tottus", kind: "store", lat: u[0].lat, lng: u[0].lng, r: 80 }, at(12, 0, 15));
+  assert.equal(d.visits.find((v) => v.id === "v_a").spotId, s.id);
+  assert.equal(d.visits.find((v) => v.id === "v_b").spotId, s.id);
+  assert.equal(unknownPlaces(d, { now: at(12, 0, 15) }).length, 1);
+  assert.equal(spotStats(d, s.id, at(12, 0, 15)).count, 2);
+
+  // Borrarlo las deja sin nombre otra vez
+  deleteSpot(d, s.id);
+  assert.equal(d.visits.find((v) => v.id === "v_a").spotId, undefined);
+  assert.equal(spotsForWidget(d).length, 0);
+});
+
+test("lugar conocido: la visita se anota sola en Mi Día (casa, trabajo, calle) una vez", () => {
+  const d = empty();
+  saveSpot(d, { name: "Casa", kind: "home", ...HOME });
+  saveSpot(d, { name: "Tottus", kind: "store", ...TOTTUS });
+  applyVisit(d, { vid: "v_1", ...near(TOTTUS, 10), from: at(18), to: null });
+  applyVisit(d, { vid: "v_1", ...near(TOTTUS, 10), from: at(18), to: at(18, 20) });
+  applyVisit(d, { vid: "v_2", ...HOME, from: at(18, 40), to: null });
+  assert.deepEqual(d.places.map((p) => [p.place, p.source]), [["out", "gps"], ["home", "gps"]]);
+  // Si ya tocaste "en casa" a mano por esa hora, no se repite
+  d.places.push({ id: "pl_x", ts: at(21, 0), place: "home", source: "widget" });
+  applyVisit(d, { vid: "v_3", ...HOME, from: at(21, 5), to: null });
+  assert.equal(d.places.filter((p) => p.place === "home").length, 2);
+  const day = visitsOfDay(d, "2026-12-15", at(22));
+  assert.deepEqual(day.map((v) => v.spot?.name), ["Tottus", "Casa", "Casa"]);
+});
+
+test("compra pendiente: solo en tiendas, con un rato adentro; se vincula al anotarla", () => {
+  const d = empty();
+  const tot = saveSpot(d, { name: "Tottus Angamos", kind: "store", ...TOTTUS });
+  saveSpot(d, { name: "Casa", kind: "home", ...HOME });
+  applyVisit(d, { vid: "v_shop", ...TOTTUS, from: at(18, 5), to: at(18, 35) });
+  applyVisit(d, { vid: "v_quick", ...TOTTUS, from: at(12, 0), to: at(12, 2) });
+  applyVisit(d, { vid: "v_home", ...HOME, from: at(19), to: null });
+  const now = at(21);
+  const p = pendingPurchases(d, { now });
+  assert.deepEqual(p.map((v) => v.id), ["v_shop"]);
+
+  const pre = visitPrefill(p[0], now);
+  assert.equal(pre.store, "Tottus Angamos");
+  assert.equal(pre.date, "2026-12-15");
+  assert.equal(pre.time, "18:35");
+  assert.match(pre.label, /🛒 Tottus Angamos · 18:05–18:35/);
+
+  // Escribió solo "tottus": igual la reconoce; otra tienda no se adivina
+  assert.equal(findPurchaseVisit(d, { date: "2026-12-15", store: "tottus" }, now)?.id, "v_shop");
+  assert.equal(findPurchaseVisit(d, { date: "2026-12-15", store: "Plaza Vea" }, now), null);
+  assert.equal(findPurchaseVisit(d, { date: "2026-12-16", store: "" }, now), null);
+
+  const v = linkPurchase(d, { date: "2026-12-15", store: "", purchaseId: "basket_m1" }, now);
+  assert.equal(v.id, "v_shop");
+  assert.equal(v.purchaseId, "basket_m1");
+  assert.equal(pendingPurchases(d, { now }).length, 0);
+  assert.equal(tot.kind, "store");
+});
+
+test("no compré: la visita deja de pedir la compra; la abierta igual cuenta si ya pasó el rato", () => {
+  const d = empty();
+  saveSpot(d, { name: "Mercado", kind: "store", ...TOTTUS });
+  applyVisit(d, { vid: "v_1", ...TOTTUS, from: at(10), to: at(10, 30) });
+  applyVisit(d, { vid: "v_2", ...TOTTUS, from: at(17), to: null });
+  assert.equal(pendingPurchases(d, { now: at(17, 2) }).length, 1);
+  const p = pendingPurchases(d, { now: at(17, 10) });
+  assert.equal(p.length, 2);
+  assert.equal(p[0].open, true);
+  assert.equal(visitPrefill(p[0], at(17, 10)).label.endsWith("17:00–ahora"), true);
+  dismissVisit(d, "v_1");
+  assert.deepEqual(pendingPurchases(d, { now: at(17, 10) }).map((v) => v.id), ["v_2"]);
+});
+
+test("para la APK: geocercas con nombre, tipo y si es tienda", () => {
+  const d = empty();
+  saveSpot(d, { name: "Tottus", kind: "store", ...TOTTUS, r: 10 });
+  const [g] = spotsForWidget(d);
+  assert.equal(g.r, 30); // mínimo 30 m
+  assert.equal(g.shop, true);
+  assert.equal(g.emoji, "🛒");
+});
