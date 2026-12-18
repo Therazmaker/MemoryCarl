@@ -161,6 +161,7 @@ object KeyboardAi {
         return """
             Eres el teclado de José. Está en un chat de ${chat.app} con «${chat.title}».
             Sobre esa persona: $who
+            Lee toda la conversación para entender de qué vienen hablando (planes, preguntas pendientes, el tono entre ellos).
             Propón 3 respuestas distintas que José podría mandar ahora al último mensaje: una corta, una cálida y otra con otro enfoque (una pregunta o un plan concreto).
             Reglas:
             - Escribe como José: primera persona, español latino natural (Perú), estilo de chat, igual de formal o informal que él en esta conversación.
@@ -180,7 +181,7 @@ object KeyboardAi {
                 JSONArray().put(
                     JSONObject().put("role", "user").put(
                         "parts",
-                        JSONArray().put(JSONObject().put("text", "Últimos mensajes del chat:\n<<<\n${transcript(chat)}\n>>>")),
+                        JSONArray().put(JSONObject().put("text", "La conversación (de lo más antiguo a lo último; responde al último mensaje teniendo en cuenta todo lo anterior):\n<<<\n${transcript(chat)}\n>>>")),
                     ),
                 ),
             )
