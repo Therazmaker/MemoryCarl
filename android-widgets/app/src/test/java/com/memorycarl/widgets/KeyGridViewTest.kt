@@ -30,8 +30,8 @@ class KeyGridViewTest {
         return g
     }
 
-    private fun ev(action: Int, xs: List<Pair<Float, Float>>, index: Int = 0): MotionEvent {
-        val props = Array(xs.size) { i -> MotionEvent.PointerProperties().apply { id = i; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+    private fun ev(action: Int, xs: List<Pair<Float, Float>>, index: Int = 0, ids: List<Int> = xs.indices.toList()): MotionEvent {
+        val props = Array(xs.size) { i -> MotionEvent.PointerProperties().apply { id = ids[i]; toolType = MotionEvent.TOOL_TYPE_FINGER } }
         val coords = Array(xs.size) { i -> MotionEvent.PointerCoords().apply { x = xs[i].first; y = xs[i].second } }
         val act = if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_POINTER_UP) action or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT) else action
         val t = SystemClock.uptimeMillis()
@@ -65,7 +65,7 @@ class KeyGridViewTest {
         g.onTouchEvent(ev(MotionEvent.ACTION_DOWN, listOf(a)))
         g.onTouchEvent(ev(MotionEvent.ACTION_POINTER_DOWN, listOf(a, b), index = 1))
         g.onTouchEvent(ev(MotionEvent.ACTION_POINTER_UP, listOf(a, b), index = 0))
-        g.onTouchEvent(ev(MotionEvent.ACTION_UP, listOf(b)))
+        g.onTouchEvent(ev(MotionEvent.ACTION_UP, listOf(b), ids = listOf(1)))
         assertEquals(listOf("q", "p"), typed)
     }
 
