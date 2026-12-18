@@ -816,9 +816,9 @@ class CarlKeyboard : InputMethodService() {
 
     private fun renderKeys() {
         // ABC ⇄ 123: la misma vista, sin quitarla de debajo del dedo
-        val g = grid
-        if (layer != Layer.EMOJI && g != null && keysBox.childCount == 1 && keysBox.getChildAt(0) === g) {
-            g.rows = KeyLayout.rows(layer)
+        val same = grid
+        if (layer != Layer.EMOJI && same != null && keysBox.childCount == 1 && keysBox.getChildAt(0) === same) {
+            same.rows = KeyLayout.rows(layer)
             refreshLetters()
             return
         }
