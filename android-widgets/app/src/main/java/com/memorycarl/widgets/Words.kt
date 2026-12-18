@@ -113,6 +113,42 @@ class WordModel(entries: Map<String, Long>) {
         return keepCase(typed, b.word)
     }
 
+    private val firstLetters: Map<Char, Double> by lazy {
+        val sums = HashMap<Char, Double>()
+        for (e in sortedKeys) e.key.firstOrNull()?.takeIf { it.isLetter() }?.let { sums[it] = (sums[it] ?: 0.0) + kotlin.math.sqrt(e.freq.toDouble()) }
+        val total = sums.values.sum()
+        if (total <= 0.0) emptyMap() else sums.mapValues { it.value / total }
+    }
+
+    @Volatile private var nextCache: Pair<String, Map<Char, Double>>? = null
+
+    /**
+     * Qué tan probable es cada letra después de lo que llevas de la palabra (sin tildes; la ñ
+     * cuenta aparte). Suma 1. Sirve para que la tecla probable "crezca" sin que se note.
+     */
+    fun nextLetters(prefix: String): Map<Char, Double> {
+        val p = strip(prefix)
+        if (p.isEmpty()) return firstLetters
+        nextCache?.let { if (it.first == p) return it.second }
+        val sums = HashMap<Char, Double>()
+        var i = lowerBound(p)
+        var seen = 0
+        while (i < sortedKeys.size && seen < 6000) {
+            val e = sortedKeys[i]
+            if (!e.key.startsWith(p)) break
+            if (e.key.length > p.length) {
+                val c = e.key[p.length]
+                if (c.isLetter()) sums[c] = (sums[c] ?: 0.0) + kotlin.math.sqrt(e.freq.toDouble())
+            }
+            i++
+            seen++
+        }
+        val total = sums.values.sum()
+        val out = if (total <= 0.0) emptyMap() else sums.mapValues { it.value / total }
+        nextCache = p to out
+        return out
+    }
+
     private fun lowerBound(k: String): Int {
         var lo = 0
         var hi = sortedKeys.size

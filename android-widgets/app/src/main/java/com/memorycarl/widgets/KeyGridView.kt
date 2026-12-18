@@ -30,6 +30,10 @@ class KeyGridView(ctx: Context) : View(ctx) {
         fun onLongPress(key: Key): Boolean
         fun label(key: Key): String
         fun shiftLook(): Shift
+        /** Cuál de estas letras quisiste (índice); -1 = la más cercana, sin adivinar. */
+        fun decide(cands: List<TouchModel.Cand>): Int = -1
+        /** Se escribió una letra: dónde cayó el dedo respecto de su centro (en teclas). */
+        fun onTyped(key: Key, dx: Double, dy: Double) {}
     }
 
     var listener: Listener? = null
@@ -57,7 +61,7 @@ class KeyGridView(ctx: Context) : View(ctx) {
         textAlign = Paint.Align.CENTER
     }
 
-    private class Touch(var cell: Cell, var done: Boolean = false, var longPress: Runnable? = null, var repeat: Runnable? = null)
+    private class Touch(var cell: Cell, var x: Float, var y: Float, var done: Boolean = false, var longPress: Runnable? = null, var repeat: Runnable? = null)
     private val touches = HashMap<Int, Touch>()
 
     // Burbuja con la letra
@@ -110,6 +114,43 @@ class KeyGridView(ctx: Context) : View(ctx) {
         return row.firstOrNull { x >= it.hit.left && x < it.hit.right } ?: row.minByOrNull { kotlin.math.abs(it.hit.centerX() - x) }
     }
 
+    private fun isLetter(k: Key) = k.isChar && k.label.length == 1 && k.label[0].isLetter()
+
+    /**
+     * La tecla que quisiste: si el toque cae en una letra, se mira también a las letras vecinas
+     * (tu mapa de calor + la letra probable). Lo demás (⌫, espacio…) va por cercanía.
+     */
+    private fun resolve(x: Float, y: Float): Cell? {
+        val near = cellAt(x, y) ?: return null
+        val l = listener ?: return near
+        if (!isLetter(near.key)) return near
+        val group = ArrayList<Cell>()
+        val cands = ArrayList<TouchModel.Cand>()
+        for (row in cells) for (c in row) {
+            if (!isLetter(c.key)) continue
+            val dx = (x - c.hit.centerX()) / c.hit.width()
+            val dy = (y - c.hit.centerY()) / c.hit.height()
+            if (kotlin.math.abs(dx) > 1.3 || kotlin.math.abs(dy) > 1.3) continue
+            group.add(c)
+            cands.add(TouchModel.Cand(c.key.label[0].lowercaseChar(), dx.toDouble(), dy.toDouble()))
+        }
+        if (group.size <= 1) return near
+        val i = try { l.decide(cands) } catch (e: Exception) { -1 }
+        return if (i in group.indices) group[i] else near
+    }
+
+    /** Escribe la tecla del toque (y cuenta dónde cayó el dedo, para tu mapa). */
+    private fun commit(t: Touch) {
+        val l = listener ?: return
+        val k = t.cell.key
+        if (isLetter(k)) {
+            val dx = (t.x - t.cell.hit.centerX()) / t.cell.hit.width()
+            val dy = (t.y - t.cell.hit.centerY()) / t.cell.hit.height()
+            l.onTyped(k, dx.toDouble(), dy.toDouble())
+        }
+        l.onKey(k)
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val pressed = touches.values.map { it.cell }.toSet()
@@ -153,11 +194,13 @@ class KeyGridView(ctx: Context) : View(ctx) {
                 for (t in touches.values) if (!t.done && (t.cell.key.isChar || t.cell.key.code == KeyLayout.SPACE)) {
                     cancelTimers(t)
                     t.done = true
-                    l.onKey(t.cell.key)
+                    commit(t)
                 }
-                val cell = cellAt(ev.getX(i), ev.getY(i)) ?: return true
+                val x = ev.getX(i)
+                val y = ev.getY(i)
+                val cell = resolve(x, y) ?: return true
                 Haptics.tap(context)
-                val t = Touch(cell)
+                val t = Touch(cell, x, y)
                 touches[ev.getPointerId(i)] = t
                 startTimers(t)
                 showBubble(t)
@@ -167,7 +210,9 @@ class KeyGridView(ctx: Context) : View(ctx) {
                 for (i in 0 until ev.pointerCount) {
                     val t = touches[ev.getPointerId(i)] ?: continue
                     if (t.done) continue
-                    val c = cellAt(ev.getX(i), ev.getY(i)) ?: continue
+                    t.x = ev.getX(i)
+                    t.y = ev.getY(i)
+                    val c = resolve(t.x, t.y) ?: continue
                     // Solo entre teclas que escriben (no se pasa a ⌫ ni a ⇧ resbalando)
                     if (c !== t.cell && c.key.isChar && t.cell.key.isChar && c.key.code != KeyLayout.SPACE && t.cell.key.code != KeyLayout.SPACE) {
                         cancelTimers(t)
@@ -182,7 +227,14 @@ class KeyGridView(ctx: Context) : View(ctx) {
                 val t = touches.remove(ev.getPointerId(ev.actionIndex))
                 if (t != null) {
                     cancelTimers(t)
-                    if (!t.done) l.onKey(t.cell.key)
+                    if (!t.done) {
+                        // Vale donde levantas el dedo (entre letras)
+                        t.x = ev.getX(ev.actionIndex)
+                        t.y = ev.getY(ev.actionIndex)
+                        val c = resolve(t.x, t.y)
+                        if (c != null && c !== t.cell && isLetter(c.key) && isLetter(t.cell.key)) t.cell = c
+                        commit(t)
+                    }
                 }
                 if (touches.isEmpty()) hideBubble() else touches.values.lastOrNull()?.let { showBubble(it) }
                 invalidate()

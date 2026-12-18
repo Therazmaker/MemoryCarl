@@ -15,6 +15,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class KeyGridViewTest {
     private val typed = mutableListOf<String>()
+    private val touched = mutableListOf<Pair<String, Double>>()
+    private var wanted: Char? = null
 
     private fun grid(): KeyGridView {
         val g = KeyGridView(ApplicationProvider.getApplicationContext())
@@ -23,6 +25,8 @@ class KeyGridViewTest {
             override fun onLongPress(key: Key) = false
             override fun label(key: Key) = key.label
             override fun shiftLook() = Shift.OFF
+            override fun decide(cands: List<TouchModel.Cand>) = cands.indexOfFirst { it.c == wanted }
+            override fun onTyped(key: Key, dx: Double, dy: Double) { touched.add(key.label to dx) }
         }
         g.rows = KeyLayout.rows(Layer.LETTERS)
         g.measure(View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
@@ -77,5 +81,22 @@ class KeyGridViewTest {
         g.onTouchEvent(ev(MotionEvent.ACTION_MOVE, listOf(150f to y)))
         g.onTouchEvent(ev(MotionEvent.ACTION_UP, listOf(150f to y)))
         assertEquals(listOf("w"), typed)
+    }
+
+    @Test
+    fun elMapaDeCalorPuedeElegirLaVecina() {
+        val g = grid()
+        val y = g.height / 8f
+        wanted = 'w'
+        // Toque en el borde derecho de la q: el mapa dice que era la w
+        tap(g, 90f, y)
+        assertEquals(listOf("w"), typed)
+        // Se anota dónde cayó el dedo respecto de la w (a la izquierda de su centro)
+        assertEquals("w", touched.single().first)
+        assertEquals(-0.6, touched.single().second, 0.01)
+        // Las teclas que no son letras no se adivinan
+        wanted = 'm'
+        tap(g, 990f, g.height * 5f / 8f)
+        assertEquals(KeyLayout.DEL, typed.last())
     }
 }

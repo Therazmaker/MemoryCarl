@@ -235,6 +235,14 @@ class MainActivity : Activity() {
         private const val PERM_LOCATION = 2
         private const val PERM_BACKGROUND = 3
         private const val PERM_SHOTS = 4
+        private val TRAINING = listOf(
+            "hola cómo estás, qué tal tu día",
+            "mañana paso por ti a las ocho",
+            "ya llegué, avísame cuando salgas",
+            "quiero comer algo rico hoy en la noche",
+            "gracias por todo, te quiero mucho",
+            "vamos al parque el sábado temprano",
+        )
     }
 
     override fun onResume() {
@@ -244,6 +252,7 @@ class MainActivity : Activity() {
         if (Places.isEnabled(this)) Places.start(this)
         refreshPlaces()
         refreshKeyboard()
+        refreshHeatmap()
     }
 
     // ------------------------------------------------------------------ ⌨️ Teclado Carl
@@ -342,6 +351,48 @@ class MainActivity : Activity() {
             learn.addView(b)
         }
         col.addView(Ui.input(this, "Pruébalo aquí ✍️", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE))
+
+        // 🎯 Mapa de calor
+        col.addView(Ui.text(this, "🎯 Teclas que aprenden de tu dedo", 15f, bold = true))
+        col.addView(Ui.text(this, "El teclado anota dónde cae tu dedo en cada letra (solo en palabras que quedaron bien) y mueve, sin que se vea, la zona de cada tecla a donde tú tocas. También agranda por dentro la letra que más probablemente sigue: después de «hol», la «a». Todo se queda en el teléfono.", 13f, muted = true))
+        val smart = Ui.chipRow(this, col)
+        val smartChips = mutableListOf<android.widget.Button>()
+        listOf(true to "Sí, adaptar", false to "No").forEach { (on, label) ->
+            val b = Ui.chip(this, label) { btn ->
+                KeyboardPrefs.setSmartKeys(this, on)
+                smartChips.forEach { Ui.setChipOn(it, it == btn) }
+            }
+            Ui.setChipOn(b, KeyboardPrefs.smartKeys(this) == on)
+            smartChips.add(b)
+            smart.addView(b)
+        }
+        heatInfo = Ui.text(this, "", 13f, muted = true)
+        col.addView(heatInfo)
+        heatmap = HeatmapView(this)
+        col.addView(heatmap)
+        col.addView(Ui.text(this, "Entrenar (opcional): escribe estas frases abajo con Teclado Carl, rápido y sin mirar mucho, como escribes siempre. Con 2 o 3 vueltas el mapa ya queda bien.", 13f, muted = true))
+        col.addView(Ui.text(this, TRAINING.joinToString("\n") { "• $it" }, 14f))
+        col.addView(Ui.input(this, "Escribe las frases aquí ✍️", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE))
+        val heatRow = Ui.chipRow(this, col)
+        heatRow.addView(Ui.chip(this, "↻ Ver cómo va") { refreshHeatmap() })
+        heatRow.addView(Ui.chip(this, "🗑 Borrar mi mapa") {
+            Touches.reset(this)
+            refreshHeatmap()
+            Toast.makeText(this, "Mapa borrado: empieza a aprender de nuevo", Toast.LENGTH_SHORT).show()
+        })
+        refreshHeatmap()
+    }
+
+    private lateinit var heatInfo: android.widget.TextView
+    private lateinit var heatmap: HeatmapView
+
+    private fun refreshHeatmap() {
+        if (!::heatmap.isInitialized) return
+        val m = Touches.model(this)
+        heatmap.model = m
+        heatInfo.text = if (m.samples == 0) "Todavía no hay toques aprendidos: escribe con Teclado Carl y aquí verás tu mapa."
+        else "Toques aprendidos: ${m.samples} en ${m.letters().size} letras"
+        heatmap.invalidate()
     }
 
     private fun refreshKeyboard() {

@@ -56,6 +56,12 @@ class CarlKeyboard : InputMethodService() {
 
     private class AutoFix(val typed: String, val fixed: String, val sep: String)
 
+    // 🎯 Tu mapa de calor: los toques de la palabra que estás escribiendo
+    private var smartOn = true
+    private val wordTouches = ArrayList<TouchModel.Cand>()
+    private var pendingTouches: List<TouchModel.Cand>? = null // se aprenden al empezar la siguiente palabra (⌫ aún puede deshacer)
+    private var prefixCache: String? = null
+
     // 📸 La captura recién tomada, chiquita arriba para pegarla
     private lateinit var shotView: android.widget.ImageView
     private var shot: Screenshots.Shot? = null
@@ -204,6 +210,10 @@ class CarlKeyboard : InputMethodService() {
         layer = if (cls == android.text.InputType.TYPE_CLASS_NUMBER || cls == android.text.InputType.TYPE_CLASS_PHONE) Layer.SYMBOLS else Layer.LETTERS
         shift = Shift.OFF
         wordsOn = aiAllowed && wantsWords(info.inputType)
+        smartOn = KeyboardPrefs.smartKeys(this)
+        flushTouches()
+        wordTouches.clear()
+        prefixCache = null
         lastFix = null
         chipsForWord = null
         chatPkg = info.packageName?.takeIf { aiAllowed && ChatParse.isChatApp(it) }
@@ -253,11 +263,15 @@ class CarlKeyboard : InputMethodService() {
         super.onFinishInput()
         requestSeq++
         busy = false
+        flushTouches()
+        wordTouches.clear()
+        Touches.save(this)
     }
 
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         autoCaps()
+        prefixCache = null
         updateSuggestions(newSelStart == newSelEnd)
         // La caja quedó vacía (mandaste el mensaje): vuelve a mirar el chat para tener lo último
         if (chatPkg != null && newSelStart == 0 && newSelEnd == 0 && oldSelStart > 0 && !busy) {
@@ -408,6 +422,7 @@ class CarlKeyboard : InputMethodService() {
         val m = Words.model
         // Recién reescrito por la IA: se queda el botón ↶ Deshacer a la vista
         val word = if (wordsOn && noSelection && m != null && layer == Layer.LETTERS && original == null) wordAtCursor() else ""
+        if (word.isEmpty()) wordTouches.clear()
         val pinned = chipsForWord
         if (pinned != null && (word.isEmpty() || !word.startsWith(pinned))) chipsForWord = null
         val options = if (word.isEmpty() || chipsForWord != null || m == null) emptyList() else suggestionsFor(m, word)
@@ -473,7 +488,50 @@ class CarlKeyboard : InputMethodService() {
         ic.endBatchEdit()
         lastFix = null
         lastSpaceAt = 0
+        prefixCache = null
         Words.learn(this, choice, if (typed) 3 else 1)
+        keepTouches(word, choice)
+    }
+
+    // ------------------------------------------------------------------ 🎯 mapa de calor
+
+    /** Lo que llevas de la palabra (para saber qué letra es probable). */
+    private fun prefix(): String {
+        prefixCache?.let { return it }
+        val p = wordAtCursor().lowercase()
+        prefixCache = p
+        return p
+    }
+
+    /** Qué tecla quisiste entre las vecinas del toque. */
+    private fun decideKey(cands: List<TouchModel.Cand>): Int {
+        if (!smartOn) return -1
+        val m = Words.model
+        val letters = if (m != null && wordsOn && layer == Layer.LETTERS) m.nextLetters(prefix()) else emptyMap()
+        return Touches.model(this).choose(cands, letters)
+    }
+
+    /**
+     * La palabra terminó como «result»: los toques se guardan con la letra que de verdad querías.
+     * Solo si cada toque se corresponde con una letra (sin tildes por mantener apretado) y como
+     * mucho una letra cambió (la tecla vecina que te salió por error).
+     */
+    private fun keepTouches(typed: String, result: String) {
+        val t = WordModel.strip(typed)
+        val r = WordModel.strip(result)
+        val touched = String(CharArray(wordTouches.size) { wordTouches[it].c })
+        val list = if (touched == t && t.length == r.length && t.indices.count { t[it] != r[it] } <= 1) {
+            wordTouches.mapIndexed { i, c -> c.copy(c = r[i]) }
+        } else null
+        wordTouches.clear()
+        flushTouches()
+        pendingTouches = list
+    }
+
+    private fun flushTouches() {
+        val p = pendingTouches ?: return
+        pendingTouches = null
+        if (smartOn) Touches.learn(this, p)
     }
 
     /** Pone el espacio o el signo, y si la palabra era un error claro la corrige sola. */
@@ -487,17 +545,25 @@ class CarlKeyboard : InputMethodService() {
             ic.commitText(fix + sep, 1)
             ic.endBatchEdit()
             lastFix = AutoFix(word, fix, sep)
+            keepTouches(word, fix)
         } else {
             ic.commitText(sep, 1)
             lastFix = null
+            val known = word.isNotEmpty() && m != null && (m.isKnown(word) || (Words.user(this)[word.lowercase()] ?: 0) > 0)
             if (word.isNotEmpty() && m != null && m.isKnown(word)) Words.learn(this, word)
+            if (known) keepTouches(word, word) else {
+                wordTouches.clear()
+                flushTouches()
+            }
         }
+        prefixCache = null
     }
 
     /** ⌫ justo después de una corrección: vuelve a lo que escribiste y lo aprende. */
     private fun undoFix(ic: android.view.inputmethod.InputConnection): Boolean {
         val f = lastFix ?: return false
         lastFix = null
+        pendingTouches = null // no era un error: esos toques no se aprenden
         val tail = f.fixed + f.sep
         val before = ic.getTextBeforeCursor(tail.length, 0)?.toString() ?: return false
         if (before != tail) return false
@@ -839,6 +905,11 @@ class CarlKeyboard : InputMethodService() {
                 }
                 override fun label(key: Key): String = if (key.isChar) KeyLayout.display(key.label, shift) else key.label
                 override fun shiftLook(): Shift = shift
+                override fun decide(cands: List<TouchModel.Cand>): Int = decideKey(cands)
+                override fun onTyped(key: Key, dx: Double, dy: Double) {
+                    wordTouches.add(TouchModel.Cand(key.label[0].lowercaseChar(), dx, dy))
+                    if (wordTouches.size > 40) wordTouches.clear()
+                }
             }
             grid = v
         }
@@ -953,6 +1024,7 @@ class CarlKeyboard : InputMethodService() {
 
     private fun onKey(key: Key) {
         val ic = currentInputConnection ?: return
+        prefixCache = null
         when (key.code) {
             KeyLayout.SHIFT -> {
                 val now = SystemClock.uptimeMillis()
@@ -963,12 +1035,19 @@ class CarlKeyboard : InputMethodService() {
             KeyLayout.DEL -> {
                 forgetRewrite()
                 val sel = ic.getSelectedText(0)
-                if (!sel.isNullOrEmpty()) ic.commitText("", 1)
-                else if (!undoFix(ic)) sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                if (!sel.isNullOrEmpty()) {
+                    ic.commitText("", 1)
+                    wordTouches.clear()
+                } else if (!undoFix(ic)) {
+                    sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                    if (wordTouches.isNotEmpty()) wordTouches.removeAt(wordTouches.size - 1)
+                }
                 lastSpaceAt = 0
             }
             KeyLayout.ENTER -> {
                 forgetRewrite()
+                wordTouches.clear()
+                flushTouches()
                 lastFix = null
                 sendKeyChar('\n')
             }
