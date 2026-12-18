@@ -145,6 +145,14 @@ export function applyInboxItems(items = [], handlers = {}, opts = {}) {
         if (!r) throw new Error("No se pudo anotar la visita");
         // Solo se cuenta en el aviso si ya sabe qué lugar es y acabas de llegar
         if (d.to == null) summary.push(r.spotName ? `📍 ${r.spotName}` : "📍 ubicación");
+      } else if (it.kind === "chat_note") {
+        // ⌨️ Teclado Carl: alguien que no está en Personas no se guarda (y no traba el buzón)
+        const r = handlers.chatNote?.(d, it);
+        if (r?.facts) summary.push(`👤 ${r.person.name}: ${r.facts} dato${r.facts === 1 ? "" : "s"} nuevo${r.facts === 1 ? "" : "s"}`);
+      } else if (it.kind === "person_new") {
+        const p = handlers.personNew?.(d, it);
+        if (!p) throw new Error("No se pudo registrar a la persona");
+        summary.push(`👤 ${p.name} en Personas`);
       } else if ((it.kind === "task_done" || it.kind === "task_snooze") && String(d.taskId || "").startsWith("ag_") && handlers.agendaTask) {
         // Tarea de Mi Día
         const t = handlers.agendaTask(it.kind, d, Date.parse(it.client_ts) || Date.now());

@@ -114,6 +114,24 @@ class CarlKeyboard : InputMethodService() {
         }
     }
 
+    /** Al cerrar el teclado en un chat 1 a 1 con alguien conocido: lo nuevo va a Personas. */
+    override fun onFinishInputView(finishingInput: Boolean) {
+        super.onFinishInputView(finishingInput)
+        val pkg = chatPkg ?: return
+        val cached = chat?.takeIf { !it.isGroup } ?: return
+        val who = person
+        val ctx = applicationContext
+        Thread {
+            try {
+                // Lo que se ve ahora (incluye lo que acabas de mandar), si sigue siendo el mismo chat
+                val fresh = ChatReader.instance?.snapshot(pkg)?.takeIf { it.title == cached.title && !it.isGroup }
+                ChatLearn.send(ctx, fresh ?: cached, who)
+            } catch (e: Exception) {
+                // sin red o sin pantalla: no pasa nada
+            }
+        }.start()
+    }
+
     override fun onFinishInput() {
         super.onFinishInput()
         requestSeq++
@@ -123,6 +141,10 @@ class CarlKeyboard : InputMethodService() {
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         autoCaps()
+        // La caja quedó vacía (mandaste el mensaje): vuelve a mirar el chat para tener lo último
+        if (chatPkg != null && newSelStart == 0 && newSelEnd == 0 && oldSelStart > 0 && !busy) {
+            main.postDelayed({ if (wholeText().isEmpty()) readChat(null) }, 700)
+        }
     }
 
     // ------------------------------------------------------------------ barra de IA
@@ -322,7 +344,9 @@ class CarlKeyboard : InputMethodService() {
         val token = requestSeq
         Thread {
             val snap = try { ChatReader.instance?.snapshot(pkg) } catch (e: Exception) { null }
-            val who = snap?.takeIf { !it.isGroup }?.let { PeopleMatch.find(it.title, people()) }
+            val who = snap?.takeIf { !it.isGroup }?.let { s ->
+                PeopleMatch.find(s.title, people()) ?: ChatLearn.registered(applicationContext, s.title)?.let { Person("", it) }
+            }
             main.post {
                 if (token != requestSeq) return@post
                 chat = snap
@@ -346,7 +370,8 @@ class CarlKeyboard : InputMethodService() {
         personChip.text = when {
             c.isGroup -> "👥 Grupo"
             person != null -> "👤 ${person!!.name}"
-            else -> "👤 ${c.title.take(18)} ?"
+            ChatLearn.dismissed(this, c.title) -> "👤 ${c.title.take(18)}"
+            else -> "＋ ¿Registrar a ${ChatLearn.cleanName(c.title).take(16)}?"
         }
     }
 
@@ -361,9 +386,36 @@ class CarlKeyboard : InputMethodService() {
                 p.facts.takeIf { it.isNotEmpty() }?.joinToString("\n") { "• $it" },
                 p.likes.takeIf { it.isNotEmpty() }?.let { "Le gusta: " + it.joinToString(", ") },
             )
-            else -> listOf("👤 «${c.title}» no está en tus Personas.", "Respondo igual, pero sin saber quién es.")
+            else -> {
+                askRegister(c)
+                return
+            }
         }
         showPanel(lines.map { it to null })
+    }
+
+    /** Alguien que no está en Personas: nunca se registra solo, se pregunta. */
+    private fun askRegister(c: ChatSnapshot) {
+        val name = ChatLearn.cleanName(c.title)
+        val known = people().size
+        val items = mutableListOf<Pair<String, (() -> Unit)?>>(
+            "«${c.title}» no está en tus Personas. ¿Lo registro? Así lo que hablen alimenta su ficha." to null,
+            "＋ Sí, registrar como «$name»" to {
+                ChatLearn.register(applicationContext, c.title, name)
+                person = Person("", name)
+                refreshChatChips()
+                hidePanel()
+                flash("👤 $name va a Personas ✓")
+            },
+            "No, gracias" to {
+                ChatLearn.dismiss(applicationContext, c.title)
+                refreshChatChips()
+                hidePanel()
+            },
+            (if (known == 0) "El teclado todavía no tiene tu lista de Personas: abre MemoryCarl y toca «Sincronizar ahora» en la app."
+            else "El teclado conoce $known personas. Si ya está con otro nombre, agrégale «${c.title}» como apodo en su ficha.") to null,
+        )
+        showPanel(items)
     }
 
     private fun suggestReplies() {

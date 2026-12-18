@@ -70,8 +70,16 @@ class ChatParseTest {
         assertFalse(c.isGroup)
         assertEquals(listOf("¿Ya viste el partido?", "Sí, buenazo"), c.messages.map { it.text })
         assertEquals(listOf(false, true), c.messages.map { it.fromMe })
+        assertTrue(c.surelyOneToOne)
         val group = ChatParse.parse("org.telegram.messenger", listOf(ScreenNode("Gym", "", 180, 70, 500, 130), ScreenNode("12 miembros", "", 180, 140, 500, 190)), w, h)!!
         assertTrue(group.isGroup)
+        assertFalse(group.surelyOneToOne)
+        // Sin nada debajo del nombre no se sabe si es grupo: no se manda solo a Personas
+        val unsure = ChatParse.parse("org.telegram.messenger", listOf(ScreenNode("Fergis", "", 180, 70, 500, 130), ScreenNode("hola", "", 30, 700, 400, 800)), w, h)!!
+        assertFalse(unsure.isGroup)
+        assertFalse(unsure.surelyOneToOne)
+        val online = ChatParse.parse("org.telegram.messenger", listOf(ScreenNode("Fergis", "", 180, 70, 500, 130), ScreenNode("en línea", "", 180, 140, 500, 190)), w, h)!!
+        assertTrue(online.surelyOneToOne)
         // El botón Atrás no es el nombre; "Ana, Luis" debajo del nombre es un grupo
         val msgr = ChatParse.parse(
             "com.facebook.orca",

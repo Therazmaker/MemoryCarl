@@ -13,7 +13,11 @@
  * Seguridad: estas rutas exigen la API_SECRET_KEY exacta (no aceptan la clave anónima ni "auto").
  */
 
-const KINDS = ["expense", "journal", "task_done", "task_snooze", "scales", "place", "energy", "visit"];
+const KINDS = ["expense", "journal", "task_done", "task_snooze", "scales", "place", "energy", "visit", "chat_note", "person_new"];
+// ⌨️ Teclado Carl: lo que la IA saca de un chat (mismos tipos que la entrevista de Personas)
+const FINDING_TYPES = ["fact", "like", "date", "promesa", "vigilar", "alias"];
+const FACT_LAYERS = ["basico", "historia", "importa", "cuidado"];
+const KEY_DATE_RE = /^(?:\d{4}-)?\d{2}-\d{2}$/;
 // Mi Día: dónde estás (widget "¿Dónde estás?")
 const PLACES = ["work", "bus", "walk", "home", "out"];
 // Bitácora 1–10 (lo que se marca a mano; sueño y ánimo salen de sus propios registros)
@@ -112,6 +116,38 @@ function validateInboxItem(raw) {
         if (!Number.isFinite(at.getTime())) return { ok: false, error: "Hora inválida." };
         data.remindAt = at.toISOString();
       }
+      break;
+    }
+    case "chat_note": {
+      // ⌨️ Teclado Carl: lo que hablaste con alguien de tus Personas (nunca grupos)
+      const title = str(d.title, 80);
+      if (!title) return { ok: false, error: "Falta con quién era el chat." };
+      const messages = (Array.isArray(d.messages) ? d.messages : []).slice(-20)
+        .map((m) => ({ me: !!m?.me, text: String(m?.text ?? "").trim().slice(0, 500) }))
+        .filter((m) => m.text);
+      const findings = (Array.isArray(d.findings) ? d.findings : []).slice(0, 12)
+        .filter((f) => f && FINDING_TYPES.includes(f.type))
+        .map((f) => {
+          const out = { type: f.type, text: str(f.text, 200) };
+          if (f.type === "fact") out.layer = FACT_LAYERS.includes(f.layer) ? f.layer : "historia";
+          if (f.type === "date") {
+            if (!KEY_DATE_RE.test(String(f.date || ""))) return null;
+            out.date = String(f.date);
+            out.label = str(f.label, 40) || "Fecha";
+          }
+          if (f.type === "alias") out.value = str(f.value || f.text, 40);
+          return out;
+        })
+        .filter((f) => f && (f.text || f.date));
+      if (!messages.length && !findings.length) return { ok: false, error: "La nota del chat está vacía." };
+      data = { personId: str(d.personId, 80) || null, title, app: str(d.app, 30) || "chat", messages, findings };
+      break;
+    }
+    case "person_new": {
+      // ⌨️ Teclado Carl: registrar a alguien nuevo (solo cuando José dijo que sí)
+      const name = str(d.name, 60);
+      if (name.length < 2) return { ok: false, error: "Falta el nombre." };
+      data = { name, alias: str(d.alias, 60) || null, relation: str(d.relation, 120) || null };
       break;
     }
     default:
