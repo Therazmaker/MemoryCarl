@@ -149,6 +149,21 @@ class MainActivity : Activity() {
         placesInfo.text = parts.joinToString("\n")
     }
 
+    /**
+     * Si Android no mostró "todo el tiempo" (algunos teléfonos, o si ya lo negaste antes), se abre
+     * la página de permisos de la app: Ubicación → Permitir todo el tiempo.
+     */
+    private fun openLocationSettings() {
+        Toast.makeText(this, "Entra a Permisos → Ubicación y elige \"Permitir todo el tiempo\"", Toast.LENGTH_LONG).show()
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        } catch (e: Exception) {
+            // sin pantalla de ajustes
+        }
+    }
+
+    private fun askedBackground() = getSharedPreferences("mc_places", MODE_PRIVATE).getBoolean("askedBg", false)
+
     /** Primero la ubicación normal; después "todo el tiempo" (Android la pide aparte). */
     private fun enablePlaces() {
         if (!Places.hasLocation(this)) {
@@ -157,8 +172,14 @@ class MainActivity : Activity() {
         }
         Places.setEnabled(this, true)
         if (!Places.hasBackground(this) && Build.VERSION.SDK_INT >= 29) {
-            Toast.makeText(this, "En la pantalla que sigue elige \"Permitir todo el tiempo\"", Toast.LENGTH_LONG).show()
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), PERM_BACKGROUND)
+            // Android 11+: el pedido lleva a sus ajustes; si ya lo negaste antes, no sale nada y vamos directo
+            if (Build.VERSION.SDK_INT >= 30 && !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_BACKGROUND_LOCATION) && askedBackground()) {
+                openLocationSettings()
+            } else {
+                Toast.makeText(this, "En la pantalla que sigue elige \"Permitir todo el tiempo\"", Toast.LENGTH_LONG).show()
+                getSharedPreferences("mc_places", MODE_PRIVATE).edit().putBoolean("askedBg", true).apply()
+                requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), PERM_BACKGROUND)
+            }
             return
         }
         Places.start(this, force = true)
@@ -206,6 +227,8 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::status.isInitialized) refreshStatus()
+        // Al volver de los ajustes con "todo el tiempo" ya dado, empiezan las geocercas
+        if (Places.isEnabled(this)) Places.start(this)
         refreshPlaces()
     }
 
@@ -296,7 +319,7 @@ class MainActivity : Activity() {
             PERM_LOCATION -> if (Places.hasLocation(this)) enablePlaces() else Toast.makeText(this, "Sin permiso de ubicación no puedo ver tus lugares", Toast.LENGTH_LONG).show()
             PERM_BACKGROUND -> {
                 Places.start(this, force = true)
-                if (!Places.hasBackground(this)) Toast.makeText(this, "Sin \"todo el tiempo\" solo veo dónde estás con la app abierta", Toast.LENGTH_LONG).show()
+                if (!Places.hasBackground(this)) openLocationSettings()
             }
         }
         refreshPlaces()
