@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 💬 Lector de chats: solo en estas apps, y solo lee cuando el Teclado Carl lo pide -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows|flagReportViewIds"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/chat_reader_desc"
+    android:notificationTimeout="1000"
+    android:packageNames="com.whatsapp,com.whatsapp.w4b,org.telegram.messenger,org.telegram.messenger.web,com.instagram.android,com.facebook.orca"
+    android:settingsActivity="com.memorycarl.widgets.MainActivity" />

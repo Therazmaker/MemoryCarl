@@ -114,6 +114,20 @@
                 android:resource="@xml/method" />
         </service>
 
+        <!-- 💬 Lector de chats del Teclado Carl (Ajustes → Accesibilidad) -->
+        <service
+            android:name=".ChatReader"
+            android:exported="true"
+            android:label="@string/chat_reader_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/chat_reader" />
+        </service>
+
         <receiver android:name=".ActionReceiver" android:exported="false" />
         <receiver android:name=".PlaceReceiver" android:exported="false" />
         <receiver android:name=".EnergyReceiver" android:exported="false" />

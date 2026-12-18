@@ -23,7 +23,35 @@ const isOwnAccount = (a) => a && a.id && !a.archived && !String(a.id).startsWith
  * Lo que muestran los widgets.
  * @param {{ state: object, runway?: object|null, now?: Date }} o
  */
-export function buildWidgetSummary({ state = {}, runway = null, totalBalance = null, now = new Date(), agendaTasks = [], agenda = null } = {}) {
+const MAX_WIDGET_PEOPLE = 120;
+
+/**
+ * ⌨️ Teclado Carl: lo justo de cada persona para reconocer el chat y responder con contexto
+ * (nombre, apodos, quién es y lo último que sabes de ella). Los más cercanos primero.
+ */
+export function widgetPeople(people = []) {
+  const clip = (v, n) => String(v || "").trim().replace(/\s+/g, " ").slice(0, n);
+  const near = (p) => { const c = Number(p.closeness); return c >= 1 && c <= 3 ? c : (p.source === "user" ? 2 : 1); };
+  return (Array.isArray(people) ? people : [])
+    .filter((p) => p && p.id && p.name && !p.deleted)
+    .sort((a, b) => near(b) - near(a) || String(a.name).localeCompare(String(b.name)))
+    .slice(0, MAX_WIDGET_PEOPLE)
+    .map((p) => {
+      const out = { id: p.id, name: clip(p.name, 60) };
+      const aliases = (p.aliases || []).map((a) => clip(a, 40)).filter(Boolean).slice(0, 6);
+      if (aliases.length) out.aliases = aliases;
+      if (p.relation) out.relation = clip(p.relation, 120);
+      if (p.circle) out.circle = p.circle;
+      if (p.note) out.note = clip(p.note, 160);
+      const facts = (p.facts || []).map((f) => clip(f?.text, 140)).filter(Boolean).slice(-5);
+      if (facts.length) out.facts = facts;
+      const likes = (p.likes || []).map((l) => clip(l, 40)).filter(Boolean).slice(0, 5);
+      if (likes.length) out.likes = likes;
+      return out;
+    });
+}
+
+export function buildWidgetSummary({ state = {}, runway = null, totalBalance = null, now = new Date(), agendaTasks = [], agenda = null, people = null } = {}) {
   const ledger = (state.financeLedger || []).filter((e) => e && !e.archived && e.type === "expense");
   const since = now.getTime() - 60 * DAY;
   const counts = {};
@@ -64,6 +92,8 @@ export function buildWidgetSummary({ state = {}, runway = null, totalBalance = n
     tasks,
     // Mi Día: dónde estás y cuánto caminas a casa (para el widget "¿Dónde estás?")
     ...(agenda ? { agenda } : {}),
+    // ⌨️ Teclado Carl: quién es quién (para reconocer el chat y responder con contexto)
+    ...(Array.isArray(people) ? { people: widgetPeople(people) } : {}),
   };
 }
 

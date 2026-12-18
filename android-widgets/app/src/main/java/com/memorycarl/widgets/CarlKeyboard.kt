@@ -54,6 +54,14 @@ class CarlKeyboard : InputMethodService() {
     private var lastResult: String? = null // lo que dejó la IA (para cambiar de tono desde el original)
     private val restoreChips = Runnable { showChips() }
 
+    // 💬 Chat abierto (solo WhatsApp, Telegram, Instagram y Messenger, nunca grupos)
+    private lateinit var personChip: TextView
+    private lateinit var replyChip: TextView
+    private lateinit var panel: LinearLayout
+    private var chatPkg: String? = null
+    private var chat: ChatSnapshot? = null
+    private var person: Person? = null
+
     override fun onEvaluateFullscreenMode(): Boolean = false
 
     override fun onCreateInputView(): View {
@@ -71,6 +79,12 @@ class CarlKeyboard : InputMethodService() {
             }
         }
         root.addView(buildAiBar())
+        panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(2), dp(2), dp(2), dp(4))
+        }
+        root.addView(panel)
         keysBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(keysBox)
         renderKeys()
@@ -87,10 +101,16 @@ class CarlKeyboard : InputMethodService() {
         val cls = info.inputType and android.text.InputType.TYPE_MASK_CLASS
         layer = if (cls == android.text.InputType.TYPE_CLASS_NUMBER || cls == android.text.InputType.TYPE_CLASS_PHONE) Layer.SYMBOLS else Layer.LETTERS
         shift = Shift.OFF
+        chatPkg = info.packageName?.takeIf { aiAllowed && ChatParse.isChatApp(it) }
+        chat = null
+        person = null
         if (::root.isInitialized) {
             renderKeys()
+            hidePanel()
             showChips()
             autoCaps()
+            refreshChatChips()
+            if (chatPkg != null && ChatReader.instance != null) main.postDelayed({ readChat(null) }, 250)
         }
     }
 
@@ -123,6 +143,10 @@ class CarlKeyboard : InputMethodService() {
         }
         undoChip = chip("↶ Deshacer") { undo() }.apply { visibility = View.GONE }
         chipsRow.addView(undoChip)
+        personChip = chip("👤") { showPerson() }.apply { visibility = View.GONE }
+        chipsRow.addView(personChip)
+        replyChip = chip("💬 Responder") { suggestReplies() }.apply { visibility = View.GONE }
+        chipsRow.addView(replyChip)
         for (t in Tone.values()) chipsRow.addView(chip(t.chip) { rewrite(t) })
         chipsScroll.addView(chipsRow)
         statusText = TextView(this).apply {
@@ -226,11 +250,12 @@ class CarlKeyboard : InputMethodService() {
         // Para ↶ Deshacer: el campo entero tal como estaba (con lo seleccionado en su lugar)
         val before = if (useSel) beforeCur + selected + afterCur else source
         KeyboardPrefs.setTone(this, tone)
+        val who = chat?.takeIf { !it.isGroup }?.let { c -> person?.let { PeopleMatch.card(it) } ?: c.title }
         busy = true
         val token = ++requestSeq
         showStatus("${tone.chip} · reescribiendo…")
         Thread {
-            val r = KeyboardAi.rewrite(applicationContext, source, tone)
+            val r = KeyboardAi.rewrite(applicationContext, source, tone, who)
             main.post {
                 if (token != requestSeq) return@post
                 busy = false
@@ -281,6 +306,155 @@ class CarlKeyboard : InputMethodService() {
         val a = ic.getTextAfterCursor(MAX_TEXT, 0)?.length ?: 0
         ic.deleteSurroundingText(b, a)
         ic.commitText(text, 1)
+    }
+
+    // ------------------------------------------------------------------ 💬 chat abierto
+
+    private fun people(): List<Person> = PeopleMatch.fromSummary(Store.summary(this))
+
+    /** Lee la pantalla del chat (en otro hilo) y después hace `then` con lo que vio. */
+    private fun readChat(then: ((ChatSnapshot?) -> Unit)?) {
+        val pkg = chatPkg
+        if (pkg == null) {
+            then?.invoke(null)
+            return
+        }
+        val token = requestSeq
+        Thread {
+            val snap = try { ChatReader.instance?.snapshot(pkg) } catch (e: Exception) { null }
+            val who = snap?.takeIf { !it.isGroup }?.let { PeopleMatch.find(it.title, people()) }
+            main.post {
+                if (token != requestSeq) return@post
+                chat = snap
+                person = who
+                refreshChatChips()
+                then?.invoke(snap)
+            }
+        }.start()
+    }
+
+    private fun refreshChatChips() {
+        if (!::personChip.isInitialized) return
+        val inChat = chatPkg != null
+        replyChip.visibility = if (inChat && chat?.isGroup != true) View.VISIBLE else View.GONE
+        val c = chat
+        if (!inChat || c == null) {
+            personChip.visibility = View.GONE
+            return
+        }
+        personChip.visibility = View.VISIBLE
+        personChip.text = when {
+            c.isGroup -> "👥 Grupo"
+            person != null -> "👤 ${person!!.name}"
+            else -> "👤 ${c.title.take(18)} ?"
+        }
+    }
+
+    private fun showPerson() {
+        val c = chat ?: return
+        val p = person
+        val lines = when {
+            c.isGroup -> listOf("👥 ${c.title}", "En grupos el teclado no lee ni propone respuestas.")
+            p != null -> listOfNotNull(
+                "👤 ${p.name}" + (if (p.relation.isNotBlank()) " · ${p.relation}" else ""),
+                p.note.takeIf { it.isNotBlank() },
+                p.facts.takeIf { it.isNotEmpty() }?.joinToString("\n") { "• $it" },
+                p.likes.takeIf { it.isNotEmpty() }?.let { "Le gusta: " + it.joinToString(", ") },
+            )
+            else -> listOf("👤 «${c.title}» no está en tus Personas.", "Respondo igual, pero sin saber quién es.")
+        }
+        showPanel(lines.map { it to null })
+    }
+
+    private fun suggestReplies() {
+        if (busy) return
+        if (!aiAllowed) return
+        if (ChatReader.instance == null) {
+            flash("Activa «Teclado Carl: leer el chat» en la app (Accesibilidad)", 4500)
+            return
+        }
+        val draft = wholeText()
+        busy = true
+        hidePanel()
+        showStatus("💬 Leyendo el chat…")
+        readChat { snap ->
+            when {
+                snap == null -> { busy = false; flash("No veo el chat: ábrelo y vuelve a tocar 💬") }
+                snap.isGroup -> { busy = false; flash("👥 En grupos no leo ni respondo") }
+                snap.messages.isEmpty() -> { busy = false; flash("No veo mensajes en pantalla") }
+                else -> askReplies(snap, draft)
+            }
+        }
+    }
+
+    private fun askReplies(snap: ChatSnapshot, draft: String) {
+        val token = ++requestSeq
+        val who = person
+        showStatus("💬 Pensando respuestas…")
+        Thread {
+            val r = KeyboardAi.replies(applicationContext, snap, who, draft)
+            main.post {
+                if (token != requestSeq) return@post
+                busy = false
+                r.onSuccess { list ->
+                    showChips()
+                    showPanel(list.map { it to { useReply(it) } })
+                }.onFailure { flash("⚠️ ${it.message}", 4000) }
+            }
+        }.start()
+    }
+
+    private fun useReply(text: String) {
+        val ic = currentInputConnection ?: return
+        val before = wholeText()
+        ic.beginBatchEdit()
+        replaceAll(text)
+        ic.endBatchEdit()
+        original = before
+        lastResult = text
+        hidePanel()
+        showChips()
+    }
+
+    /** Panel sobre las teclas: líneas de texto; las que traen acción se tocan. */
+    private fun showPanel(items: List<Pair<String, (() -> Unit)?>>) {
+        panel.removeAllViews()
+        for ((text, action) in items) {
+            panel.addView(TextView(this).apply {
+                this.text = text
+                setTextColor(TEXT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (action != null) 15f else 14f)
+                maxLines = if (action != null) 4 else 8
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                if (action != null) {
+                    background = Ui.rounded(KEY, dp(10).toFloat())
+                    setOnClickListener {
+                        Haptics.tap(this@CarlKeyboard)
+                        action()
+                    }
+                }
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) }
+            })
+        }
+        panel.addView(TextView(this).apply {
+            text = "✕ Cerrar"
+            setTextColor(MUTED)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.END
+            setPadding(dp(12), dp(2), dp(12), dp(4))
+            setOnClickListener {
+                Haptics.tap(this@CarlKeyboard)
+                hidePanel()
+            }
+        })
+        panel.visibility = View.VISIBLE
+    }
+
+    private fun hidePanel() {
+        if (!::panel.isInitialized) return
+        panel.removeAllViews()
+        panel.visibility = View.GONE
     }
 
     private fun switchKeyboard() {
