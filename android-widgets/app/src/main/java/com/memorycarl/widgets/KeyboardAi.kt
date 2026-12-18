@@ -1,0 +1,186 @@
+package com.memorycarl.widgets
+
+import android.content.Context
+import android.text.InputType
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** Cómo quieres que suene lo que escribiste. */
+enum class Tone(val chip: String, val instruction: String) {
+    BONITO(
+        "✨ Bonito",
+        "Hazlo sonar bonito, claro y cálido, como lo escribiría alguien que se expresa muy bien por chat. " +
+            "Corrige ortografía y tildes. Puedes agregar como mucho un emoji si encaja.",
+    ),
+    CARINOSO(
+        "💗 Cariñoso",
+        "Hazlo más cariñoso y cercano, con ternura pero sin exagerar ni volverlo cursi. Corrige ortografía y tildes.",
+    ),
+    FORMAL(
+        "👔 Formal",
+        "Hazlo formal y profesional, respetuoso y directo, sin emojis. Corrige ortografía y tildes.",
+    ),
+    CORTO(
+        "✂️ Corto",
+        "Déjalo lo más corto posible sin perder lo importante, como un mensaje rápido de chat. Corrige ortografía.",
+    ),
+    GRACIOSO(
+        "😂 Gracioso",
+        "Dale un toque gracioso y ligero, con humor natural (sin chistes forzados). Puedes usar uno o dos emojis.",
+    ),
+    CORREGIR(
+        "✅ Corregir",
+        "Solo corrige ortografía, tildes, mayúsculas y puntuación. No cambies las palabras ni el estilo.",
+    ),
+}
+
+/**
+ * La IA del teclado: reescribe con Gemini usando tu propia clave (la de Google AI Studio).
+ * Lo que se arma y se lee está separado de la llamada para poder probarlo sin internet.
+ */
+object KeyboardAi {
+    const val DEFAULT_MODEL = "gemini-4-hydrogen"
+
+    /** Los mismos de src/ai/geminiModels.js que sirven para un teclado (rápidos). */
+    val MODELS = listOf(
+        "gemini-4-hydrogen" to "⚡ Hydrogen (rápido)",
+        "gemini-4-neon" to "🧠 Neon (mejor, algo más lento)",
+        "gemini-3.5-flash-lite" to "💸 Flash-Lite (el más barato)",
+    )
+
+    /** Contraseñas, códigos y números de tarjeta: ahí la IA no mira ni manda nada. */
+    fun isSensitive(inputType: Int): Boolean {
+        val cls = inputType and InputType.TYPE_MASK_CLASS
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        if (cls == InputType.TYPE_CLASS_TEXT) {
+            return variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+        }
+        if (cls == InputType.TYPE_CLASS_NUMBER) {
+            return variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        }
+        return false
+    }
+
+    fun systemPrompt(tone: Tone): String = """
+        Eres el teclado de José: reescribes el mensaje que él está por mandar en un chat.
+        ${tone.instruction}
+        Reglas:
+        - Responde SOLO con el mensaje reescrito, listo para enviar. Sin comillas, sin explicaciones, sin opciones.
+        - Mantén lo que quiere decir. No inventes datos, nombres, horas ni promesas que no estén en el mensaje.
+        - Escribe en el mismo idioma del mensaje (si está en español, español latino natural, como se habla en Perú).
+        - Habla en primera persona, como José. Conserva los emojis que él puso.
+        - Si el mensaje es muy corto (una palabra o un saludo), mejóralo poco.
+    """.trimIndent()
+
+    fun requestBody(text: String, tone: Tone, model: String): JSONObject {
+        val gen = JSONObject().put("temperature", if (tone == Tone.CORREGIR) 0.2 else 0.8)
+        thinkingConfig(model)?.let { gen.put("thinkingConfig", it) }
+        return JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt(tone)))))
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put("role", "user").put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", "Mensaje de José:\n<<<\n$text\n>>>")),
+                    ),
+                ),
+            )
+            .put("generationConfig", gen)
+    }
+
+    /** Igual que geminiThinkingConfig en la web: poco razonamiento en los rápidos, nada que mandar en Neon/Carbon. */
+    fun thinkingConfig(model: String): JSONObject? = when {
+        Regex("gemini-2\\.5").containsMatchIn(model) -> JSONObject().put("thinkingBudget", 0)
+        Regex("gemini-4-(neon|carbon)").containsMatchIn(model) -> null
+        else -> JSONObject().put("thinkingLevel", "LOW")
+    }
+
+    /** El texto de la respuesta (sin las partes de "pensamiento"), o un error legible. */
+    fun parseResponse(body: String): Result<String> = try {
+        val o = JSONObject(body)
+        val err = o.optJSONObject("error")
+        if (err != null) {
+            Result.failure(IllegalStateException(friendlyError(err.optInt("code"), err.optString("message"))))
+        } else {
+            val parts = o.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+            val sb = StringBuilder()
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    val p = parts.optJSONObject(i) ?: continue
+                    if (p.optBoolean("thought", false)) continue
+                    sb.append(p.optString("text", ""))
+                }
+            }
+            val out = clean(sb.toString())
+            if (out.isBlank()) Result.failure(IllegalStateException("La IA no devolvió nada, prueba otra vez"))
+            else Result.success(out)
+        }
+    } catch (e: Exception) {
+        Result.failure(IllegalStateException("Respuesta rara de Gemini"))
+    }
+
+    fun friendlyError(code: Int, message: String): String = when {
+        code == 400 && message.contains("API key", ignoreCase = true) -> "La clave de Gemini no sirve: revísala en la app"
+        code == 401 || code == 403 -> "La clave de Gemini no tiene permiso: revísala en la app"
+        code == 404 -> "Ese modelo no está disponible: elige otro en la app"
+        code == 429 -> "Gemini dice que esperes un poco (límite de uso)"
+        code >= 500 -> "Gemini está con problemas, prueba en un rato"
+        message.isNotBlank() -> message.take(120)
+        else -> "Error de Gemini ($code)"
+    }
+
+    /** Quita lo que a veces agrega el modelo alrededor: comillas, ``` y los <<< >>>. */
+    fun clean(raw: String): String {
+        var s = raw.trim()
+        s = s.removePrefix("```").removeSuffix("```").trim()
+        s = s.removePrefix("<<<").removeSuffix(">>>").trim()
+        s = s.replace(Regex("^(Mensaje( de José)?|Mensaje reescrito)\\s*:\\s*", RegexOption.IGNORE_CASE), "")
+        val pairs = listOf("\"" to "\"", "“" to "”", "«" to "»")
+        for ((a, b) in pairs) {
+            if (s.length >= 2 && s.startsWith(a) && s.endsWith(b) && s.count { it.toString() == a } <= 2) {
+                s = s.substring(a.length, s.length - b.length).trim()
+            }
+        }
+        return s
+    }
+
+    /** Llama a Gemini (en un hilo aparte, nunca en el principal). */
+    fun rewrite(ctx: Context, text: String, tone: Tone): Result<String> {
+        val key = KeyboardPrefs.geminiKey(ctx)
+        if (key.isBlank()) return Result.failure(IllegalStateException("Falta tu clave de Gemini: ponla en la app MemoryCarl Widgets"))
+        val model = KeyboardPrefs.model(ctx)
+        return try {
+            val conn = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as HttpURLConnection
+            try {
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 10000
+                conn.readTimeout = 30000
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("x-goog-api-key", key)
+                conn.doOutput = true
+                conn.outputStream.use { it.write(requestBody(text, tone, model).toString().toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+                if (code !in 200..299 && !body.contains("\"error\"")) {
+                    Result.failure(IllegalStateException(friendlyError(code, "")))
+                } else {
+                    parseResponse(body)
+                }
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: java.net.UnknownHostException) {
+            Result.failure(IllegalStateException("Sin internet"))
+        } catch (e: java.net.SocketTimeoutException) {
+            Result.failure(IllegalStateException("Gemini tardó demasiado, prueba otra vez"))
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("No pude hablar con Gemini: ${e.message ?: "error"}"))
+        }
+    }
+}

@@ -100,6 +100,20 @@
                 android:resource="@xml/widget_place_info" />
         </receiver>
 
+        <!-- ⌨️ Teclado Carl: teclado en español con IA (se activa en Ajustes → Teclados) -->
+        <service
+            android:name=".CarlKeyboard"
+            android:exported="true"
+            android:label="@string/keyboard_name"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/method" />
+        </service>
+
         <receiver android:name=".ActionReceiver" android:exported="false" />
         <receiver android:name=".PlaceReceiver" android:exported="false" />
         <receiver android:name=".EnergyReceiver" android:exported="false" />
