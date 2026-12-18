@@ -4,8 +4,13 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** 🎯 Mapa de calor: aprende dónde cae tu dedo y adivina la tecla que querías. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class TouchModelTest {
     // Toque entre la i y la o: dx respecto de cada centro (la o está una tecla a la derecha de la i)
     private fun between(oDx: Double, dy: Double = 0.0) = listOf(
