@@ -1,0 +1,4 @@
+es_words.txt: las 30.000 palabras más usadas del español, de FrequencyWords (Hermit Dave,
+https://github.com/hermitdave/FrequencyWords, contenido bajo CC BY-SA 4.0), filtradas para el
+Teclado Carl (sin las versiones sin tilde mucho menos usadas, como «tambien»), más unas palabras
+de Perú y de chat agregadas a mano al final. Este archivo derivado se comparte bajo la misma licencia.

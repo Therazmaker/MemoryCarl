@@ -45,6 +45,16 @@ class CarlKeyboard : InputMethodService() {
     private var lastSpaceAt = 0L
     private val letterViews = mutableListOf<Pair<TextView, Key>>()
     private var shiftView: TextView? = null
+    private var grid: KeyGridView? = null
+
+    // ✍️ Sugerencias y autocorrección
+    private lateinit var sugRow: LinearLayout
+    private var wordsOn = false // no en contraseñas, correos ni direcciones web
+    private var statusOn = false
+    private var chipsForWord: String? = null // tocaste ✨ mientras escribías esta palabra
+    private var lastFix: AutoFix? = null // lo último que corrigió solo (⌫ lo deshace)
+
+    private class AutoFix(val typed: String, val fixed: String, val sep: String)
 
     // IA
     private var aiAllowed = true
@@ -87,6 +97,7 @@ class CarlKeyboard : InputMethodService() {
         root.addView(panel)
         keysBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(keysBox)
+        Words.load(this)
         renderKeys()
         return root
     }
@@ -101,6 +112,9 @@ class CarlKeyboard : InputMethodService() {
         val cls = info.inputType and android.text.InputType.TYPE_MASK_CLASS
         layer = if (cls == android.text.InputType.TYPE_CLASS_NUMBER || cls == android.text.InputType.TYPE_CLASS_PHONE) Layer.SYMBOLS else Layer.LETTERS
         shift = Shift.OFF
+        wordsOn = aiAllowed && wantsWords(info.inputType)
+        lastFix = null
+        chipsForWord = null
         chatPkg = info.packageName?.takeIf { aiAllowed && ChatParse.isChatApp(it) }
         chat = null
         person = null
@@ -141,6 +155,7 @@ class CarlKeyboard : InputMethodService() {
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         autoCaps()
+        updateSuggestions(newSelStart == newSelEnd)
         // La caja quedó vacía (mandaste el mensaje): vuelve a mirar el chat para tener lo último
         if (chatPkg != null && newSelStart == 0 && newSelEnd == 0 && oldSelStart > 0 && !busy) {
             main.postDelayed({ if (wholeText().isEmpty()) readChat(null) }, 700)
@@ -182,6 +197,12 @@ class CarlKeyboard : InputMethodService() {
         }
         holder.addView(chipsScroll, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         holder.addView(statusText, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        sugRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+        }
+        holder.addView(sugRow, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         bar.addView(holder)
 
         val globe = TextView(this).apply {
@@ -222,16 +243,147 @@ class CarlKeyboard : InputMethodService() {
             showStatus("🔒 Campo privado: aquí la IA no mira nada")
             return
         }
+        statusOn = false
         statusText.visibility = View.GONE
         chipsScroll.visibility = View.VISIBLE
         undoChip.visibility = if (original != null) View.VISIBLE else View.GONE
+        updateSuggestions()
     }
 
     private fun showStatus(s: String) {
         main.removeCallbacks(restoreChips)
+        statusOn = true
         statusText.text = s
         statusText.visibility = View.VISIBLE
         chipsScroll.visibility = View.INVISIBLE
+        if (::sugRow.isInitialized) sugRow.visibility = View.GONE
+    }
+
+    // ------------------------------------------------------------------ sugerencias
+
+    private fun wantsWords(inputType: Int): Boolean {
+        val cls = inputType and android.text.InputType.TYPE_MASK_CLASS
+        if (cls != android.text.InputType.TYPE_CLASS_TEXT) return false
+        val v = inputType and android.text.InputType.TYPE_MASK_VARIATION
+        return v != android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS &&
+            v != android.text.InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS &&
+            v != android.text.InputType.TYPE_TEXT_VARIATION_URI &&
+            v != android.text.InputType.TYPE_TEXT_VARIATION_FILTER
+    }
+
+    /** La palabra justo antes del cursor, si no estás a mitad de una palabra. */
+    private fun wordAtCursor(): String {
+        val ic = currentInputConnection ?: return ""
+        val after = ic.getTextAfterCursor(1, 0) ?: ""
+        if (after.isNotEmpty() && after[0].isLetter()) return ""
+        return Words.currentWord(ic.getTextBeforeCursor(40, 0) ?: "")
+    }
+
+    /** Mientras escribes una palabra: arriba salen 3 opciones (en lugar de los botones de IA). */
+    private fun updateSuggestions(noSelection: Boolean = true) {
+        if (!::sugRow.isInitialized || !::panel.isInitialized || statusOn || panel.visibility == View.VISIBLE) return
+        val m = Words.model
+        // Recién reescrito por la IA: se queda el botón ↶ Deshacer a la vista
+        val word = if (wordsOn && noSelection && m != null && layer == Layer.LETTERS && original == null) wordAtCursor() else ""
+        val pinned = chipsForWord
+        if (pinned != null && (word.isEmpty() || !word.startsWith(pinned))) chipsForWord = null
+        val options = if (word.isEmpty() || chipsForWord != null || m == null) emptyList() else suggestionsFor(m, word)
+        if (options.isEmpty()) {
+            sugRow.visibility = View.GONE
+            chipsScroll.visibility = View.VISIBLE
+            return
+        }
+        sugRow.removeAllViews()
+        sugRow.addView(chip("✨") {
+            chipsForWord = word
+            updateSuggestions()
+        }.apply { layoutParams = LinearLayout.LayoutParams(dp(44), dp(34)).apply { marginEnd = dp(6) } })
+        for ((i, o) in options.withIndex()) {
+            val tv = TextView(this).apply {
+                text = if (o.first == SugKind.TYPED) "«${o.second}»" else o.second
+                setTextColor(if (o.first == SugKind.TYPED) MUTED else TEXT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                if (o.first == SugKind.FIX) setTypeface(typeface, Typeface.BOLD)
+                background = Ui.rounded(if (o.first == SugKind.FIX) KEY_SPECIAL else CHIP, dp(10).toFloat())
+                layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { if (i < options.size - 1) marginEnd = dp(5) }
+                setOnClickListener {
+                    Haptics.tap(this@CarlKeyboard)
+                    pick(word, o.second, o.first == SugKind.TYPED)
+                }
+            }
+            sugRow.addView(tv)
+        }
+        chipsScroll.visibility = View.INVISIBLE
+        sugRow.visibility = View.VISIBLE
+    }
+
+    private enum class SugKind { TYPED, FIX, OTHER }
+
+    private fun suggestionsFor(m: WordModel, word: String): List<Pair<SugKind, String>> {
+        val user = Words.user(this)
+        val out = ArrayList<Pair<SugKind, String>>()
+        val fix = m.autocorrect(word, user)
+        if (fix != null) {
+            out.add(SugKind.TYPED to word)
+            out.add(SugKind.FIX to fix)
+        }
+        for (s in m.suggest(word, user, 4)) {
+            if (out.size >= 3) break
+            val shown = WordModel.keepCase(word, s)
+            if (shown == word || shown == fix) continue
+            out.add(SugKind.OTHER to shown)
+        }
+        return out
+    }
+
+    /** Tocaste una opción: cambia la palabra y deja un espacio para seguir. */
+    private fun pick(word: String, choice: String, typed: Boolean) {
+        val ic = currentInputConnection ?: return
+        if (wordAtCursor() != word) return
+        forgetRewrite()
+        ic.beginBatchEdit()
+        ic.deleteSurroundingText(word.length, 0)
+        ic.commitText("$choice ", 1)
+        ic.endBatchEdit()
+        lastFix = null
+        lastSpaceAt = 0
+        Words.learn(this, choice, if (typed) 3 else 1)
+    }
+
+    /** Pone el espacio o el signo, y si la palabra era un error claro la corrige sola. */
+    private fun commitWithFix(ic: android.view.inputmethod.InputConnection, sep: String) {
+        val m = Words.model
+        val word = if (wordsOn && m != null && layer == Layer.LETTERS) wordAtCursor() else ""
+        val fix = if (word.isNotEmpty()) m?.autocorrect(word, Words.user(this)) else null
+        if (fix != null && fix != word) {
+            ic.beginBatchEdit()
+            ic.deleteSurroundingText(word.length, 0)
+            ic.commitText(fix + sep, 1)
+            ic.endBatchEdit()
+            lastFix = AutoFix(word, fix, sep)
+        } else {
+            ic.commitText(sep, 1)
+            lastFix = null
+            if (word.isNotEmpty() && m != null && m.isKnown(word)) Words.learn(this, word)
+        }
+    }
+
+    /** ⌫ justo después de una corrección: vuelve a lo que escribiste y lo aprende. */
+    private fun undoFix(ic: android.view.inputmethod.InputConnection): Boolean {
+        val f = lastFix ?: return false
+        lastFix = null
+        val tail = f.fixed + f.sep
+        val before = ic.getTextBeforeCursor(tail.length, 0)?.toString() ?: return false
+        if (before != tail) return false
+        ic.beginBatchEdit()
+        ic.deleteSurroundingText(tail.length, 0)
+        ic.commitText(f.typed, 1)
+        ic.endBatchEdit()
+        Words.learn(this, f.typed, 3)
+        return true
     }
 
     /** Un aviso corto y vuelven los botones. */
@@ -507,6 +659,7 @@ class CarlKeyboard : InputMethodService() {
         if (!::panel.isInitialized) return
         panel.removeAllViews()
         panel.visibility = View.GONE
+        updateSuggestions()
     }
 
     private fun switchKeyboard() {
@@ -535,6 +688,13 @@ class CarlKeyboard : InputMethodService() {
     // ------------------------------------------------------------------ teclas
 
     private fun renderKeys() {
+        // ABC ⇄ 123: la misma vista, sin quitarla de debajo del dedo
+        val g = grid
+        if (layer != Layer.EMOJI && g != null && keysBox.childCount == 1 && keysBox.getChildAt(0) === g) {
+            g.rows = KeyLayout.rows(layer)
+            refreshLetters()
+            return
+        }
         keysBox.removeAllViews()
         letterViews.clear()
         shiftView = null
@@ -542,14 +702,21 @@ class CarlKeyboard : InputMethodService() {
             renderEmoji()
             return
         }
-        for (row in KeyLayout.rows(layer)) {
-            val r = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(KEY_H + 6))
+        val g = grid ?: KeyGridView(this).also { v ->
+            v.listener = object : KeyGridView.Listener {
+                override fun onKey(key: Key) = this@CarlKeyboard.onKey(key)
+                override fun onLongPress(key: Key): Boolean {
+                    val alt = KeyLayout.longPressFor(KeyLayout.display(key.label, shift)) ?: return false
+                    type(alt)
+                    return true
+                }
+                override fun label(key: Key): String = if (key.isChar) KeyLayout.display(key.label, shift) else key.label
+                override fun shiftLook(): Shift = shift
             }
-            for (k in row) r.addView(keyView(k))
-            keysBox.addView(r)
+            grid = v
         }
+        g.rows = KeyLayout.rows(layer)
+        keysBox.addView(g, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         refreshLetters()
     }
 
@@ -669,10 +836,13 @@ class CarlKeyboard : InputMethodService() {
             KeyLayout.DEL -> {
                 forgetRewrite()
                 val sel = ic.getSelectedText(0)
-                if (!sel.isNullOrEmpty()) ic.commitText("", 1) else sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                if (!sel.isNullOrEmpty()) ic.commitText("", 1)
+                else if (!undoFix(ic)) sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                lastSpaceAt = 0
             }
             KeyLayout.ENTER -> {
                 forgetRewrite()
+                lastFix = null
                 sendKeyChar('\n')
             }
             KeyLayout.SPACE -> {
@@ -686,7 +856,7 @@ class CarlKeyboard : InputMethodService() {
                     ic.endBatchEdit()
                     lastSpaceAt = 0
                 } else {
-                    ic.commitText(" ", 1)
+                    commitWithFix(ic, " ")
                     lastSpaceAt = now
                 }
                 if (layer == Layer.SYMBOLS || layer == Layer.SYMBOLS2 || layer == Layer.EMOJI) setLayer(Layer.LETTERS)
@@ -702,7 +872,11 @@ class CarlKeyboard : InputMethodService() {
     private fun type(s: String) {
         val ic = currentInputConnection ?: return
         forgetRewrite()
-        ic.commitText(s, 1)
+        if (s.length == 1 && s[0] in FIX_AT) commitWithFix(ic, s)
+        else {
+            ic.commitText(s, 1)
+            lastFix = null
+        }
         lastSpaceAt = 0
         if (layer == Layer.LETTERS) {
             val next = KeyLayout.afterChar(shift)
@@ -734,6 +908,7 @@ class CarlKeyboard : InputMethodService() {
     }
 
     private fun refreshLetters() {
+        grid?.invalidate()
         for ((tv, k) in letterViews) tv.text = KeyLayout.display(k.label, shift)
         shiftView?.let {
             it.text = when (shift) {
@@ -749,6 +924,7 @@ class CarlKeyboard : InputMethodService() {
 
     companion object {
         private const val KEY_H = 48
+        private const val FIX_AT = ".,?!;:"
         private const val MAX_TEXT = 5000
         private val BG = Color.parseColor("#181528")
         private val KEY = Color.parseColor("#2C2748")

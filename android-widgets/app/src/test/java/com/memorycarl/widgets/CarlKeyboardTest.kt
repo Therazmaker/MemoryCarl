@@ -16,6 +16,7 @@ import org.robolectric.annotation.Config
 class CarlKeyboardTest {
     private fun texts(v: View, out: MutableList<String> = mutableListOf()): List<String> {
         if (v is TextView) out.add(v.text.toString())
+        if (v is KeyGridView) v.rows.flatten().forEach { out.add(it.label) }
         if (v is ViewGroup) for (i in 0 until v.childCount) texts(v.getChildAt(i), out)
         return out
     }
