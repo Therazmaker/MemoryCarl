@@ -68,6 +68,14 @@ class StayDetectorTest {
     }
 
     @Test
+    fun compraRapidaDeDosMinutosEnTiendaConocidaCuenta() {
+        var r = StayDetector.feed(null, at(tottus, 0, exact = true), spots, ids)
+        r = StayDetector.feed(r.open, at(tottus, 2, exact = true, leaving = "sp_tot"), spots, ids)
+        assertNotNull(r.closed)
+        assertEquals(t0 + 2 * min, r.closedAt)
+    }
+
+    @Test
     fun entrarYSalirEnUnMinutoNoCuenta() {
         var r = StayDetector.feed(null, at(tottus, 0, exact = true), spots, ids)
         r = StayDetector.feed(r.open, at(tottus, 1, exact = true, leaving = "sp_tot"), spots, ids)

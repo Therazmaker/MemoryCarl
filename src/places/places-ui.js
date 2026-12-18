@@ -74,7 +74,8 @@ export function viewPlaces(d, now = Date.now()) {
       ${status}
       ${last ? `<div class="plHint">${inboxLine(now)}</div>` : ""}
       <div class="plMap" id="plMap"><div class="plHint plLoading">Cargando el mapa…</div></div>
-      ${pui.sel ? selForm(pui.sel) : `<div class="plHint">Toca un punto gris para decirme qué es, o cualquier parte del mapa para marcar un lugar a mano.</div>`}
+      ${pui.sel ? selForm(pui.sel) : `<div class="plRow"><button class="plBtn plPrimary" data-pl="here">📍 Estoy aquí: enséñame este lugar</button></div>
+      <div class="plHint">Ideal en una tienda donde compras rápido (Tambo, bodega): márcala una vez y desde ahí te la reconozco aunque estés 2 minutos. También puedes tocar un punto gris o cualquier parte del mapa.</div>`}
       ${unknown.length ? `
         <div class="plCard">
           <div class="plTitle">🆕 ¿Qué son estos sitios?</div>
@@ -241,6 +242,23 @@ export function wirePlaces(wrap, api) {
         if (pui.sel) { pui.sel.kind = b.dataset.k; api.rerender(); }
         break;
       case "cancel": pui.sel = null; api.rerender(); break;
+      case "here": {
+        if (!navigator.geolocation) { api.toast?.("Este navegador no da la ubicación"); break; }
+        b.disabled = true;
+        b.textContent = "Buscando dónde estás…";
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const { latitude: lat, longitude: lng, accuracy } = pos.coords;
+            pui.sel = { lat, lng, name: "", kind: "store", r: accuracy > 60 ? 80 : 60 };
+            pui.view = { center: { lat, lng }, zoom: 18 };
+            api.rerender();
+            setTimeout(() => document.querySelector('[data-pl-f="name"]')?.focus(), 80);
+          },
+          () => { api.toast?.("No pude saber dónde estás (¿permiso de ubicación?)"); api.rerender(); },
+          { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 },
+        );
+        break;
+      }
       case "sync": {
         const run = window.__mcWidgetInboxSync;
         if (!run) break;
