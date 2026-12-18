@@ -72,6 +72,15 @@ class ChatParseTest {
         assertEquals(listOf(false, true), c.messages.map { it.fromMe })
         val group = ChatParse.parse("org.telegram.messenger", listOf(ScreenNode("Gym", "", 180, 70, 500, 130), ScreenNode("12 miembros", "", 180, 140, 500, 190)), w, h)!!
         assertTrue(group.isGroup)
+        // El botón Atrás no es el nombre; "Ana, Luis" debajo del nombre es un grupo
+        val msgr = ChatParse.parse(
+            "com.facebook.orca",
+            listOf(ScreenNode("Atrás", "", 10, 70, 120, 130), ScreenNode("Family", "", 140, 70, 500, 130), ScreenNode("Ana, Luis", "", 140, 140, 500, 190)),
+            w, h,
+        )!!
+        assertEquals("Family", msgr.title)
+        assertTrue(msgr.isGroup)
+        assertTrue(ChatParse.parse("com.instagram.android", listOf(ScreenNode("Primos", "", 140, 70, 500, 130), ScreenNode("3 people", "", 140, 140, 500, 190)), w, h)!!.isGroup)
     }
 
     @Test

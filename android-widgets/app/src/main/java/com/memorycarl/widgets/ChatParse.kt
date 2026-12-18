@@ -45,13 +45,19 @@ object ChatParse {
             "grabando audio…?|mensaje|escribe un mensaje|message|\\d+ mensajes? no leídos?|\\d+ unread messages?)$",
         RegexOption.IGNORE_CASE,
     )
-    private val GROUP_SUBTITLE = Regex("\\d+\\s+(miembros|members|participantes|participants|suscriptores|subscribers)", RegexOption.IGNORE_CASE)
+    private val GROUP_SUBTITLE = Regex("\\d+\\s+(miembros|members|participantes|participants|suscriptores|subscribers|personas|people|integrantes)", RegexOption.IGNORE_CASE)
+    // Botones de la barra (Atrás, llamar…) que no son el nombre del chat
+    private val NAV = Regex(
+        "^(atrás|volver|navegar hacia arriba|back|go back|navigate up|más opciones|more options|menú|menu|llamada|llamada de voz|videollamada|" +
+            "call|voice call|video call|buscar|search|información|info)$",
+        RegexOption.IGNORE_CASE,
+    )
 
     /** Textos que no son mensajes: horas, fechas, avisos de la app. */
     fun isNoise(t: String): Boolean {
         val s = t.trim()
         if (s.isEmpty()) return true
-        if (TIME.matches(s) || DATE.matches(s) || SYSTEM.matches(s)) return true
+        if (TIME.matches(s) || DATE.matches(s) || SYSTEM.matches(s) || NAV.matches(s)) return true
         if (s.contains("cifrado de extremo a extremo", ignoreCase = true) || s.contains("end-to-end encrypted", ignoreCase = true)) return true
         return false
     }
@@ -86,7 +92,8 @@ object ChatParse {
         val bar = nodes.filter { !it.editable && it.bottom <= barBottom && it.text.isNotBlank() && !isNoise(it.text) }
             .sortedWith(compareBy({ it.top }, { it.left }))
         val title = bar.firstOrNull { it.left < screenW * 0.7 && it.text.trim().length >= 2 }?.text?.trim() ?: return null
-        val group = title.contains(",") || bar.any { GROUP_SUBTITLE.containsMatchIn(it.text) }
+        // Grupo si el nombre o lo de abajo lista gente ("Ana, Luis") o dice cuántos son; ante la duda, grupo
+        val group = title.contains(",") || bar.any { GROUP_SUBTITLE.containsMatchIn(it.text) || (it.text.trim() != title && it.text.contains(",")) }
         val seen = HashSet<String>()
         val msgs = nodes
             .filter { !it.editable && it.top >= barBottom && it.bottom <= inputTop && !isNoise(it.text) && it.text.trim() != title }
