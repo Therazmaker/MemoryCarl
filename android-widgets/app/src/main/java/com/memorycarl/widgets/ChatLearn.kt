@@ -24,10 +24,20 @@ object ChatLearn {
 
     private fun sig(m: ChatMessage) = (if (m.fromMe) "1" else "0") + m.text
 
-    /** Los mensajes que todavía no se mandaron (comparando con lo último que se vio de ese chat). */
+    /**
+     * Los mensajes que todavía no se mandaron: se busca dónde empalma lo que se ve ahora con lo
+     * último que se vio de ese chat (por orden, así dos "ok" seguidos cuentan como dos).
+     */
     fun newMessages(chat: ChatSnapshot, seen: List<String>): List<ChatMessage> {
-        val known = seen.toHashSet()
-        return chat.messages.filter { sig(it) !in known }
+        val cur = chat.messages.map { sig(it) }
+        if (seen.isEmpty() || cur.isEmpty()) return chat.messages
+        // Lo de ahora ya estaba todo (mismo chat, o subiste a ver mensajes viejos)
+        if (java.util.Collections.indexOfSubList(seen, cur) >= 0) return emptyList()
+        // El final de lo visto = el comienzo de lo de ahora: lo nuevo es lo que sigue
+        for (k in minOf(seen.size, cur.size) downTo 1) {
+            if (seen.subList(seen.size - k, seen.size) == cur.subList(0, k)) return chat.messages.drop(k)
+        }
+        return chat.messages
     }
 
     private fun seen(ctx: Context, key: String): List<String> = try {
@@ -37,8 +47,8 @@ object ChatLearn {
         emptyList()
     }
 
-    private fun remember(ctx: Context, key: String, chat: ChatSnapshot) {
-        val all = (seen(ctx, key) + chat.messages.map { sig(it) }).distinct().takeLast(MAX_SEEN)
+    private fun remember(ctx: Context, key: String, fresh: List<ChatMessage>) {
+        val all = (seen(ctx, key) + fresh.map { sig(it) }).takeLast(MAX_SEEN)
         prefs(ctx).edit().putString("seen:$key", JSONArray(all).toString()).apply()
     }
 
@@ -71,7 +81,8 @@ object ChatLearn {
      * y hay mensajes que no se mandaron antes. Devuelve true si dejó algo en la cola.
      */
     fun send(ctx: Context, chat: ChatSnapshot, person: Person?): Boolean {
-        if (!KeyboardPrefs.learn(ctx) || chat.isGroup || chat.messages.isEmpty()) return false
+        // Solo si se sabe que es 1 a 1 (en apps sin marcas claras de grupo, ante la duda no se manda)
+        if (!KeyboardPrefs.learn(ctx) || chat.isGroup || !chat.surelyOneToOne || chat.messages.isEmpty()) return false
         val name = person?.name ?: registered(ctx, chat.title) ?: return false
         val key = keyOf(chat, person)
         val fresh = newMessages(chat, seen(ctx, key))
@@ -89,7 +100,7 @@ object ChatLearn {
             .put("findings", findings)
         person?.id?.takeIf { it.isNotBlank() }?.let { data.put("personId", it) }
         Store.enqueue(ctx, "chat_note", data)
-        remember(ctx, key, chat)
+        remember(ctx, key, fresh)
         prefs(ctx).edit().putLong("lastSentAt", System.currentTimeMillis()).putInt("sent", sentCount(ctx) + 1).apply()
         SyncWorker.now(ctx)
         return true

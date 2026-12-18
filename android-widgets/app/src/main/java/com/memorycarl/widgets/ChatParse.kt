@@ -18,7 +18,11 @@ data class ScreenNode(
 data class ChatMessage(val fromMe: Boolean, val text: String)
 
 /** Lo que se ve del chat abierto: con quién, si es grupo y los últimos mensajes. */
-data class ChatSnapshot(val app: String, val title: String, val isGroup: Boolean, val messages: List<ChatMessage>)
+/**
+ * surelyOneToOne: hay una señal de chat 1 a 1 (en WhatsApp por cómo es la pantalla; en las demás,
+ * "en línea", "última vez"… debajo del nombre). Sin eso, nada se manda solo a Personas.
+ */
+data class ChatSnapshot(val app: String, val title: String, val isGroup: Boolean, val messages: List<ChatMessage>, val surelyOneToOne: Boolean = !isGroup)
 
 /**
  * Entiende la pantalla de un chat sin nada de Android (así se prueba sola). WhatsApp se lee por
@@ -45,6 +49,7 @@ object ChatParse {
             "grabando audio…?|mensaje|escribe un mensaje|message|\\d+ mensajes? no leídos?|\\d+ unread messages?)$",
         RegexOption.IGNORE_CASE,
     )
+    private val ONE_TO_ONE_SUBTITLE = Regex("en l[ií]nea|online|[uú]lt(ima|\\.)? vez|last seen|activ[oa]|active|visto|seen|hace \\d+|\\d+\\s*(min|h)\\b", RegexOption.IGNORE_CASE)
     private val GROUP_SUBTITLE = Regex("\\d+\\s+(miembros|members|participantes|participants|suscriptores|subscribers|personas|people|integrantes)", RegexOption.IGNORE_CASE)
     // Botones de la barra (Atrás, llamar…) que no son el nombre del chat
     private val NAV = Regex(
@@ -94,13 +99,15 @@ object ChatParse {
         val title = bar.firstOrNull { it.left < screenW * 0.7 && it.text.trim().length >= 2 }?.text?.trim() ?: return null
         // Grupo si el nombre o lo de abajo lista gente ("Ana, Luis") o dice cuántos son; ante la duda, grupo
         val group = title.contains(",") || bar.any { GROUP_SUBTITLE.containsMatchIn(it.text) || (it.text.trim() != title && it.text.contains(",")) }
+        // "en línea" cuenta aunque no sea parte del chat (por eso se mira todo lo de la barra)
+        val sure = !group && nodes.any { !it.editable && it.bottom <= barBottom && it.text.trim() != title && ONE_TO_ONE_SUBTITLE.containsMatchIn(it.text) }
         val seen = HashSet<String>()
         val msgs = nodes
             .filter { !it.editable && it.top >= barBottom && it.bottom <= inputTop && !isNoise(it.text) && it.text.trim() != title }
             .sortedBy { it.top }
             .filter { seen.add("${it.top}|${it.text}") }
             .map { ChatMessage(isMine(it, screenW), it.text.trim().take(500)) }
-        return ChatSnapshot(app, title, group, msgs.takeLast(MAX_MESSAGES))
+        return ChatSnapshot(app, title, group, msgs.takeLast(MAX_MESSAGES), sure)
     }
 }
 

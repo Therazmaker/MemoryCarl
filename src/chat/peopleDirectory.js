@@ -536,6 +536,10 @@ export function buildPeopleBlockParts(userInput = "", opts = {}) {
     let ml = "";
     try { ml = recentMentionsLine(p, { today: opts.today || todayLocalStr() }); } catch (_e) { ml = ""; }
     if (ml) notes.push(ml);
+    // ⌨️ Lo último que hablaron por chat (del Teclado Carl)
+    let cl = "";
+    try { cl = chatLogLine(p, { max: 6 }); } catch (_e) { cl = ""; }
+    if (cl) notes.push(cl);
   }
   const byRole = findUniqueRoleMentions(userInput, people).filter((p) => !m.known.includes(p));
   if (byRole.length) notes.push(`- Por su rol se refiere a: ${byRole.map((p) => `${p.name} (${p.relation})`).join("; ")}.`);

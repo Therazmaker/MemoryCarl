@@ -50,6 +50,23 @@ class ChatLearnTest {
     }
 
     @Test
+    fun mensajesRepetidosCuentan() {
+        assertTrue(ChatLearn.send(ctx, chat("Fergis", false to "ok"), fer))
+        // Otro "ok" igual al anterior: es un mensaje nuevo, no el mismo
+        assertTrue(ChatLearn.send(ctx, chat("Fergis", false to "ok", false to "ok"), fer))
+        assertFalse(ChatLearn.send(ctx, chat("Fergis", false to "ok", false to "ok"), fer))
+        assertEquals(listOf("ok"), ChatLearn.newMessages(chat("Fergis", false to "ok", false to "ok"), listOf("0ok")).map { it.text })
+        assertTrue(ChatLearn.newMessages(chat("Fergis", false to "a"), listOf("0a", "1b")).isEmpty())
+    }
+
+    @Test
+    fun sinSenalDeUnoAUnoNoSeManda() {
+        val dudoso = ChatSnapshot("Telegram", "Fergis", false, listOf(ChatMessage(false, "hola")), surelyOneToOne = false)
+        assertFalse(ChatLearn.send(ctx, dudoso, fer))
+        assertTrue(notes().isEmpty())
+    }
+
+    @Test
     fun desconocidoYGruposNoSeMandan() {
         assertFalse(ChatLearn.send(ctx, chat("Ani 🌸", false to "hola"), null))
         assertFalse(ChatLearn.send(ctx, chat("Familia", false to "hola", group = true), fer))
