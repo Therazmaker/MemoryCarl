@@ -264,6 +264,22 @@ class MainActivity : Activity() {
             (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker()
         })
 
+        col.addView(Ui.text(this, "💬 Leer el chat: con esto el teclado ve con quién hablas y los últimos mensajes, y te propone respuestas (💬 Responder) sabiendo quién es en tus Personas. Solo lee cuando el teclado está abierto en WhatsApp, Telegram, Instagram o Messenger; nunca en grupos y no guarda los mensajes.", 13f, muted = true))
+        col.addView(Ui.button(this, "3. Activar «leer el chat» (Accesibilidad)") {
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                Toast.makeText(this, "Entra a \"Teclado Carl: leer el chat\" y actívalo", Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Toast.makeText(this, "Búscalo en Ajustes → Accesibilidad", Toast.LENGTH_LONG).show()
+            }
+        })
+        if (Build.VERSION.SDK_INT >= 33) {
+            col.addView(Ui.text(this, "Si Android dice «Ajuste restringido»: ve a Ajustes → Apps → MemoryCarl Widgets, toca ⋮ arriba a la derecha → «Permitir ajustes restringidos», y vuelve a intentar.", 13f, muted = true))
+            col.addView(Ui.button(this, "Abrir la info de la app") {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            })
+        }
+
         col.addView(Ui.text(this, "Clave de Gemini (Google AI Studio → Get API key; puede ser la misma que usa NeuroChat)", 13f, muted = true))
         val gem = Ui.input(this, if (KeyboardPrefs.geminiKey(this).isNotBlank()) "•••••••• (guardada; escribe para cambiarla)" else "AIza…", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         col.addView(gem)
@@ -322,6 +338,7 @@ class MainActivity : Activity() {
                 else -> "Todavía no está activado (paso 1)"
             },
         )
+        parts.add(if (ChatReader.isEnabled(this)) "✓ Lee el chat (💬 Responder listo)" else "Leer el chat: apagado (paso 3)")
         parts.add(if (KeyboardPrefs.geminiKey(this).isNotBlank()) "✓ Clave de Gemini guardada" else "⚠️ Falta la clave de Gemini (sin ella el teclado escribe, pero la IA no)")
         keyboardInfo.text = parts.joinToString("\n")
     }

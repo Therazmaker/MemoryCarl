@@ -16,7 +16,7 @@ globalThis.Storage = class Storage {
 globalThis.localStorage = new globalThis.Storage();
 globalThis.window = globalThis.window || globalThis;
 
-const { buildWidgetSummary, applyInboxItems, syncWidgetInbox, summaryForHash } = await import("../src/widgets/widgetBridge.js");
+const { buildWidgetSummary, applyInboxItems, syncWidgetInbox, summaryForHash, widgetPeople } = await import("../src/widgets/widgetBridge.js");
 const { createTask, applyBreakdown } = await import("../src/todo/magicTodoEngine.js");
 
 const NOW = new Date(2026, 10, 23, 9, 0);
@@ -170,4 +170,18 @@ test("buzón: 📍 visita de la ubicación (con lugar conocido se cuenta en el a
   // Sin manejador (app vieja) queda pendiente, no se pierde
   const r2 = applyInboxItems([{ id: "w_visit_a3", kind: "visit", data: { vid: "v_2" } }], { save() {} }, { appliedIds: [] });
   assert.equal(r2.failed.length, 1);
+});
+
+test("teclado: el resumen lleva a las personas (cercanas primero, sin borradas, lo justo)", () => {
+  const people = [
+    { id: "p1", name: "Lucho", relation: "compañero del gym", source: "ai", closeness: 1 },
+    { id: "p2", name: "Ana Torres", aliases: ["Ani 🌸"], relation: "mi hermana", closeness: 3, facts: [{ text: "Viaja a Cusco el 22" }], likes: ["ramen"] },
+    { id: "p3", name: "Borrada", deleted: true },
+  ];
+  const s = buildWidgetSummary({ state: {}, now: NOW, people });
+  assert.deepEqual(s.people.map((p) => p.id), ["p2", "p1"]);
+  assert.deepEqual(s.people[0], { id: "p2", name: "Ana Torres", aliases: ["Ani 🌸"], relation: "mi hermana", facts: ["Viaja a Cusco el 22"], likes: ["ramen"] });
+  // Sin lista de personas no se agrega nada
+  assert.equal("people" in buildWidgetSummary({ state: {}, now: NOW }), false);
+  assert.equal(widgetPeople(null).length, 0);
 });

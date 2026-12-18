@@ -11,4 +11,6 @@
     <string name="widget_place_desc">Dile a Mi Día dónde estás con un toque y mira lo que te toca ahí</string>
     <string name="keyboard_name">Teclado Carl</string>
     <string name="keyboard_subtype">Español (Teclado Carl)</string>
+    <string name="chat_reader_name">Teclado Carl: leer el chat</string>
+    <string name="chat_reader_desc">Deja que el Teclado Carl vea el nombre del chat y los últimos mensajes, solo cuando el teclado está abierto en WhatsApp, Telegram, Instagram o Messenger, para proponerte respuestas. No lee grupos, no lee nada con el teclado cerrado y no guarda los mensajes.</string>
 </resources>

@@ -115,6 +115,7 @@ import { routinesOf as routinesOfProducts } from "./finance/routines.js";
 import { addJournalEntry as addJournalEntryFromWidget } from "./day/dayStore.js";
 import { addToHistory as addMagicHistory } from "./todo/magicTodoStore.js";
 import { buildWidgetSummary, syncWidgetInbox, setWidgetSummaryProvider } from "./widgets/widgetBridge.js";
+import { loadPeople as loadPeopleForWidgets_ } from "./chat/peopleDirectory.js";
 import { renderTrackerVitalClosetWidget, wireTrackerVitalClosetWidget } from "./services/closetUi.js";
 import { renderDailyScalesCard, wireDailyScalesCard } from "./scales/dailyScales-ui.js";
 import { setDayScales } from "./scales/dailyScalesStore.js";
@@ -426,7 +427,9 @@ setWidgetSummaryProvider(() => {
   try { total = (state.financeAccounts||[]).length ? financeTotalBalance_() : null; }catch(_e){}
   let agendaTasks = [], agenda = null;
   try { agendaTasks = agendaWidgetTasks(); agenda = agendaWidgetInfo(); }catch(_e){}
-  return buildWidgetSummary({ state, runway: rw, totalBalance: total, agendaTasks, agenda });
+  let people = null;
+  try { people = loadPeopleForWidgets_(); }catch(_e){}
+  return buildWidgetSummary({ state, runway: rw, totalBalance: total, agendaTasks, agenda, people });
 });
 // Mi Día: compromisos del mes que faltan pagar (para "💳 Pagos que vencen pronto")
 function agendaDuePayments_(){
