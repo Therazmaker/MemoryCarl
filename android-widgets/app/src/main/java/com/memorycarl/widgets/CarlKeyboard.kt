@@ -56,6 +56,12 @@ class CarlKeyboard : InputMethodService() {
 
     private class AutoFix(val typed: String, val fixed: String, val sep: String)
 
+    // 📸 La captura recién tomada, chiquita arriba para pegarla
+    private lateinit var shotView: android.widget.ImageView
+    private var shot: Screenshots.Shot? = null
+    private var shotObserver: android.database.ContentObserver? = null
+    private var shown = false
+
     // IA
     private var aiAllowed = true
     private var busy = false
@@ -73,6 +79,91 @@ class CarlKeyboard : InputMethodService() {
     private var person: Person? = null
 
     override fun onEvaluateFullscreenMode(): Boolean = false
+
+    override fun onCreate() {
+        super.onCreate()
+        // Una captura nueva mientras el teclado está abierto aparece al toque
+        val obs = object : android.database.ContentObserver(main) {
+            override fun onChange(selfChange: Boolean) {
+                if (!shown) return
+                main.removeCallbacks(checkShotLater)
+                main.postDelayed(checkShotLater, 600)
+            }
+        }
+        try {
+            contentResolver.registerContentObserver(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, obs)
+            shotObserver = obs
+        } catch (e: Exception) {
+            // sin observador: se revisa al abrir el teclado
+        }
+    }
+
+    override fun onDestroy() {
+        shotObserver?.let { try { contentResolver.unregisterContentObserver(it) } catch (e: Exception) { } }
+        super.onDestroy()
+    }
+
+    private val checkShotLater = Runnable { checkShot() }
+
+    /** Busca (en otro hilo) si tomaste una captura hace poco. */
+    private fun checkShot() {
+        if (!::shotView.isInitialized) return
+        if (!aiAllowed || !Screenshots.hasPermission(this)) {
+            setShot(null, null)
+            return
+        }
+        val token = requestSeq
+        val ctx = applicationContext
+        Thread {
+            val s = Screenshots.latest(ctx)
+            val thumb = s?.let { Screenshots.thumbnail(ctx, it, dp(64)) }
+            main.post { if (token == requestSeq) setShot(s, thumb) }
+        }.start()
+    }
+
+    private fun setShot(s: Screenshots.Shot?, thumb: android.graphics.Bitmap?) {
+        shot = s?.takeIf { thumb != null }
+        if (shot == null) {
+            shotView.visibility = View.GONE
+            shotView.setImageDrawable(null)
+        } else {
+            shotView.setImageBitmap(thumb)
+            shotView.visibility = View.VISIBLE
+            chipsScroll.scrollTo(0, 0)
+        }
+    }
+
+    /** Toca la miniatura: la captura se pega en el chat (como una foto). */
+    private fun pasteShot() {
+        val s = shot ?: return
+        val info = currentInputEditorInfo
+        val accepted = info?.contentMimeTypes.orEmpty()
+        if (accepted.none { android.content.ClipDescription.compareMimeTypes(s.mime, it) }) {
+            flash("Aquí no se pueden pegar imágenes desde el teclado 😕", 3500)
+            return
+        }
+        val token = requestSeq
+        val ctx = applicationContext
+        showStatus("📸 Pegando la captura…")
+        Thread {
+            val uri = Screenshots.shareable(ctx, s)
+            main.post {
+                if (token != requestSeq) return@post
+                val ic = currentInputConnection
+                val ok = uri != null && ic != null && try {
+                    val content = android.view.inputmethod.InputContentInfo(uri, android.content.ClipDescription("Captura", arrayOf(s.mime)))
+                    ic.commitContent(content, android.view.inputmethod.InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)
+                } catch (e: Exception) {
+                    false
+                }
+                if (ok) {
+                    Screenshots.markUsed(ctx, s.id)
+                    setShot(null, null)
+                    showChips()
+                } else flash("No se pudo pegar la captura", 3000)
+            }
+        }.start()
+    }
 
     override fun onCreateInputView(): View {
         root = LinearLayout(this).apply {
@@ -125,7 +216,18 @@ class CarlKeyboard : InputMethodService() {
             autoCaps()
             refreshChatChips()
             if (chatPkg != null && ChatReader.instance != null) main.postDelayed({ readChat(null) }, 250)
+            checkShot()
         }
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        shown = true
+    }
+
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        shown = false
     }
 
     /** Al cerrar el teclado en un chat 1 a 1 con alguien conocido: lo nuevo va a Personas. */
@@ -139,6 +241,7 @@ class CarlKeyboard : InputMethodService() {
             try {
                 // Lo que se ve ahora (incluye lo que acabas de mandar), si sigue siendo el mismo chat
                 val fresh = ChatReader.instance?.snapshot(pkg)?.takeIf { it.title == cached.title && !it.isGroup }
+                fresh?.let { ChatHistory.remember(ctx, it) }
                 ChatLearn.send(ctx, fresh ?: cached, who)
             } catch (e: Exception) {
                 // sin red o sin pantalla: no pasa nada
@@ -178,6 +281,26 @@ class CarlKeyboard : InputMethodService() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        shotView = android.widget.ImageView(this).apply {
+            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+            background = Ui.rounded(Ui.ACCENT, dp(6).toFloat())
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            clipToOutline = true
+            contentDescription = "Pegar la captura"
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(40)).apply { marginEnd = dp(8) }
+            setOnClickListener {
+                Haptics.tap(this@CarlKeyboard)
+                pasteShot()
+            }
+            // Mantener apretada: descartarla
+            setOnLongClickListener {
+                shot?.let { Screenshots.markUsed(applicationContext, it.id) }
+                setShot(null, null)
+                true
+            }
+        }
+        chipsRow.addView(shotView)
         undoChip = chip("↶ Deshacer") { undo() }.apply { visibility = View.GONE }
         chipsRow.addView(undoChip)
         personChip = chip("👤") { showPerson() }.apply { visibility = View.GONE }
@@ -496,6 +619,8 @@ class CarlKeyboard : InputMethodService() {
         val token = requestSeq
         Thread {
             val snap = try { ChatReader.instance?.snapshot(pkg) } catch (e: Exception) { null }
+            // Va juntando la conversación (lo que ya pasó por pantalla) para «Responder»
+            snap?.let { s -> try { ChatHistory.remember(applicationContext, s) } catch (e: Exception) { } }
             val who = snap?.takeIf { !it.isGroup }?.let { s ->
                 PeopleMatch.find(s.title, people()) ?: ChatLearn.registered(applicationContext, s.title)?.let { Person("", it) }
             }
@@ -596,7 +721,9 @@ class CarlKeyboard : InputMethodService() {
         val who = person
         showStatus("💬 Pensando respuestas…")
         Thread {
-            val r = KeyboardAi.replies(applicationContext, snap, who, draft)
+            // Con la conversación más larga (lo que el teclado ya vio de este chat), no solo la pantalla
+            val full = try { ChatHistory.remember(applicationContext, snap) } catch (e: Exception) { snap }
+            val r = KeyboardAi.replies(applicationContext, full, who, draft)
             main.post {
                 if (token != requestSeq) return@post
                 busy = false

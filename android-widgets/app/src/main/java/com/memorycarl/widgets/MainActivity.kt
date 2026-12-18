@@ -234,6 +234,7 @@ class MainActivity : Activity() {
         private const val PICK_MODEL = 42
         private const val PERM_LOCATION = 2
         private const val PERM_BACKGROUND = 3
+        private const val PERM_SHOTS = 4
     }
 
     override fun onResume() {
@@ -264,7 +265,7 @@ class MainActivity : Activity() {
             (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker()
         })
 
-        col.addView(Ui.text(this, "💬 Leer el chat: con esto el teclado ve con quién hablas y los últimos mensajes, y te propone respuestas (💬 Responder) sabiendo quién es en tus Personas. Solo lee cuando el teclado está abierto en WhatsApp, Telegram, Instagram o Messenger; nunca en grupos y no guarda los mensajes.", 13f, muted = true))
+        col.addView(Ui.text(this, "💬 Leer el chat: con esto el teclado ve con quién hablas y los últimos mensajes, y te propone respuestas (💬 Responder) sabiendo quién es en tus Personas. Solo lee cuando el teclado está abierto en WhatsApp, Telegram, Instagram o Messenger; nunca en grupos. Para que 💬 Responder entienda la conversación, guarda en el teléfono los últimos mensajes de cada chat (solo con quién hablas 1 a 1).", 13f, muted = true))
         col.addView(Ui.button(this, "3. Activar «leer el chat» (Accesibilidad)") {
             try {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -272,6 +273,11 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 Toast.makeText(this, "Búscalo en Ajustes → Accesibilidad", Toast.LENGTH_LONG).show()
             }
+        })
+        col.addView(Ui.text(this, "📸 Capturas: cuando tomas una captura de pantalla, sale chiquita arriba en el teclado; tócala y se pega en el chat. Mantén apretada para descartarla.", 13f, muted = true))
+        col.addView(Ui.button(this, "4. Permitir ver capturas") {
+            if (Screenshots.hasPermission(this)) Toast.makeText(this, "✓ Ya está permitido", Toast.LENGTH_SHORT).show()
+            else requestPermissions(arrayOf(Screenshots.permission()), PERM_SHOTS)
         })
         if (Build.VERSION.SDK_INT >= 33) {
             col.addView(Ui.text(this, "Si Android dice «Ajuste restringido»: ve a Ajustes → Apps → MemoryCarl Widgets, toca ⋮ arriba a la derecha → «Permitir ajustes restringidos», y vuelve a intentar.", 13f, muted = true))
@@ -447,6 +453,7 @@ class MainActivity : Activity() {
         when (requestCode) {
             // Con la ubicación normal ya dada, sigue con "todo el tiempo"
             PERM_LOCATION -> if (Places.hasLocation(this)) enablePlaces() else Toast.makeText(this, "Sin permiso de ubicación no puedo ver tus lugares", Toast.LENGTH_LONG).show()
+            PERM_SHOTS -> Toast.makeText(this, if (Screenshots.hasPermission(this)) "✓ Listo: tus capturas saldrán en el teclado" else "Sin ese permiso el teclado no ve tus capturas", Toast.LENGTH_LONG).show()
             PERM_BACKGROUND -> {
                 Places.start(this, force = true)
                 if (!Places.hasBackground(this)) openLocationSettings()
