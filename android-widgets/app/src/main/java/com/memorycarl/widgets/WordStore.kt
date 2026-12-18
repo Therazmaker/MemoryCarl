@@ -65,3 +65,46 @@ object Words {
         return before.substring(i)
     }
 }
+
+/** 🎯 Tu mapa de calor guardado en el teléfono (nunca sale de ahí). */
+object Touches {
+    private const val PREFS = "mc_touch"
+    private var model: TouchModel? = null
+    private var unsaved = 0
+
+    @Synchronized
+    fun model(ctx: Context): TouchModel {
+        model?.let { return it }
+        val m = try {
+            TouchModel.fromJson(JSONObject(ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("map", "{}") ?: "{}"))
+        } catch (e: Exception) {
+            TouchModel()
+        }
+        model = m
+        return m
+    }
+
+    /** Los toques de una palabra que quedó bien escrita: letra que querías + dónde cayó el dedo. */
+    @Synchronized
+    fun learn(ctx: Context, touches: List<TouchModel.Cand>) {
+        if (touches.isEmpty()) return
+        val m = model(ctx)
+        touches.forEach { m.add(it.c, it.dx, it.dy) }
+        unsaved += touches.size
+        if (unsaved >= 12) save(ctx)
+    }
+
+    @Synchronized
+    fun save(ctx: Context) {
+        val m = model ?: return
+        unsaved = 0
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("map", m.toJson().toString()).apply()
+    }
+
+    @Synchronized
+    fun reset(ctx: Context) {
+        model = TouchModel()
+        unsaved = 0
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("map").apply()
+    }
+}

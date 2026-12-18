@@ -25,6 +25,9 @@ object KeyboardPrefs {
     /** 👥 Aprender de tus chats (manda a Personas lo nuevo de chats 1 a 1 con gente conocida). */
     fun learn(ctx: Context): Boolean = prefs(ctx).getBoolean("learn", true)
     fun setLearn(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("learn", on).apply()
+    /** 🎯 Teclas que se adaptan a tu dedo y a la letra probable. */
+    fun smartKeys(ctx: Context): Boolean = prefs(ctx).getBoolean("smartKeys", true)
+    fun setSmartKeys(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("smartKeys", on).apply()
 
     /** El último tono que usaste (el ✨ de la barra lo repite). */
     fun tone(ctx: Context): Tone = try {
