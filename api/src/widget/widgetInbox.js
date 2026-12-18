@@ -13,7 +13,7 @@
  * Seguridad: estas rutas exigen la API_SECRET_KEY exacta (no aceptan la clave anónima ni "auto").
  */
 
-const KINDS = ["expense", "journal", "task_done", "task_snooze", "scales", "place", "energy"];
+const KINDS = ["expense", "journal", "task_done", "task_snooze", "scales", "place", "energy", "visit"];
 // Mi Día: dónde estás (widget "¿Dónde estás?")
 const PLACES = ["work", "bus", "walk", "home", "out"];
 // Bitácora 1–10 (lo que se marca a mano; sueño y ánimo salen de sus propios registros)
@@ -70,6 +70,29 @@ function validateInboxItem(raw) {
       const place = String(d.place || "");
       if (!PLACES.includes(place)) return { ok: false, error: "Lugar desconocido." };
       data = { place };
+      break;
+    }
+    case "visit": {
+      // 📍 Mis lugares: una estadía que la APK detectó con la ubicación (llegó / se fue)
+      const vid = String(d.vid || "");
+      if (!ID_RE.test(vid)) return { ok: false, error: "Falta el id de la visita." };
+      const lat = Number(d.lat);
+      const lng = Number(d.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return { ok: false, error: "Ubicación inválida." };
+      const from = Number(d.from);
+      const to = d.to === null || d.to === undefined || d.to === "" ? null : Number(d.to);
+      if (!Number.isFinite(from) || from < 1.5e12 || from > Date.now() + 86400000) return { ok: false, error: "Hora de llegada inválida." };
+      if (to !== null && (!Number.isFinite(to) || to < from || to - from > 3 * 86400000)) return { ok: false, error: "Hora de salida inválida." };
+      const acc = Math.round(Number(d.acc));
+      data = {
+        vid,
+        lat: Math.round(lat * 1e6) / 1e6,
+        lng: Math.round(lng * 1e6) / 1e6,
+        acc: Number.isFinite(acc) && acc >= 0 ? Math.min(acc, 5000) : null,
+        from,
+        to,
+        spotId: str(d.spotId, 80) || null,
+      };
       break;
     }
     case "energy": {

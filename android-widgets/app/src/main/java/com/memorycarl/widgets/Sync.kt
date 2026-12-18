@@ -87,6 +87,8 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
         }
         Widgets.updateAll(ctx)
         Reminders.reschedule(ctx)
+        // 📍 Si enseñaste un lugar nuevo en MemoryCarl, se vigila desde ahora
+        try { Places.refreshGeofences(ctx) } catch (e: Exception) { }
         return if (ok) Result.success() else Result.retry()
     }
 

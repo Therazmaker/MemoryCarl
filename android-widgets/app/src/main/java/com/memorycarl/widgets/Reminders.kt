@@ -319,5 +319,7 @@ class BootReceiver : BroadcastReceiver() {
         Reminders.reschedule(ctx)
         SyncWorker.schedulePeriodic(ctx)
         Widgets.updateAll(ctx)
+        // Al reiniciar Android borra las geocercas: se vuelven a poner
+        Places.start(ctx, force = true)
     }
 }

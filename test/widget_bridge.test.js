@@ -153,3 +153,21 @@ test("syncWidgetInbox: un 401 ya no falla en silencio", async () => {
   assert.match(r.error, /API key/);
   assert.equal(widgetSyncStatus().ok, false);
 });
+
+test("buzón: 📍 visita de la ubicación (con lugar conocido se cuenta en el aviso)", () => {
+  const got = [];
+  const r = applyInboxItems([
+    { id: "w_visit_a1", kind: "visit", client_ts: "2026-12-15T23:00:00Z", data: { vid: "v_1", lat: -12.1, lng: -77.04, from: 1765839600000, to: null } },
+    { id: "w_visit_a2", kind: "visit", client_ts: "2026-12-15T23:30:00Z", data: { vid: "v_1", lat: -12.1, lng: -77.04, from: 1765839600000, to: 1765841400000 } },
+  ], {
+    visit: (d) => { got.push(d.vid); return { spotName: "Tottus" }; },
+    save() {},
+  }, { appliedIds: [] });
+  assert.deepEqual(r.applied, ["w_visit_a1", "w_visit_a2"]);
+  assert.deepEqual(got, ["v_1", "v_1"]);
+  // Solo la llegada se muestra; la salida no repite el aviso
+  assert.deepEqual(r.summary, ["📍 Tottus"]);
+  // Sin manejador (app vieja) queda pendiente, no se pierde
+  const r2 = applyInboxItems([{ id: "w_visit_a3", kind: "visit", data: { vid: "v_2" } }], { save() {} }, { appliedIds: [] });
+  assert.equal(r2.failed.length, 1);
+});

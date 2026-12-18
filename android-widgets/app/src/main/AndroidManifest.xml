@@ -8,6 +8,10 @@
     <!-- Avisos de tareas a la hora exacta -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <!-- 📍 Mis lugares: dónde pasas un rato (cada ~15 min y al entrar / salir de tus lugares) -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
 
     <application
         android:allowBackup="false"
@@ -101,6 +105,7 @@
         <receiver android:name=".EnergyReceiver" android:exported="false" />
         <receiver android:name=".RefreshReceiver" android:exported="false" />
         <receiver android:name=".ReminderReceiver" android:exported="false" />
+        <receiver android:name=".GeofenceReceiver" android:exported="false" />
         <receiver
             android:name=".BootReceiver"
             android:exported="true">

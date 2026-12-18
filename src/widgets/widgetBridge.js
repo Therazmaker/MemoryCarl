@@ -109,6 +109,12 @@ export function applyInboxItems(items = [], handlers = {}, opts = {}) {
         const ok = handlers.place?.(d.place, Date.parse(it.client_ts) || Date.now(), it);
         if (!ok) throw new Error("No se pudo anotar el lugar");
         summary.push(`📍 ${d.place}`);
+      } else if (it.kind === "visit") {
+        // 📍 Mis lugares: una estadía que la APK vio con la ubicación
+        const r = handlers.visit?.(d, it);
+        if (!r) throw new Error("No se pudo anotar la visita");
+        // Solo se cuenta en el aviso si ya sabe qué lugar es y acabas de llegar
+        if (r.spotName && d.to == null) summary.push(`📍 ${r.spotName}`);
       } else if ((it.kind === "task_done" || it.kind === "task_snooze") && String(d.taskId || "").startsWith("ag_") && handlers.agendaTask) {
         // Tarea de Mi Día
         const t = handlers.agendaTask(it.kind, d, Date.parse(it.client_ts) || Date.now());

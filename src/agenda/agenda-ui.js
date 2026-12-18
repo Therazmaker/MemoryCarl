@@ -36,6 +36,8 @@ import {
   settingsWithDays, stampWork, tagWorkEntry, stopWork, workToday, WORK_ACT, dedupeActivities,
 } from "./journalActivity.js";
 import { placesFromJournal, taskMinutesFromJournal, journalBusy, journalFeedback } from "./journalPlan.js";
+import { applyVisit, visitSpot, spotsForWidget } from "../places/placesEngine.js";
+import { viewPlaces, wirePlaces } from "../places/places-ui.js";
 import { callClaude } from "../shopping/shoppingAi.js";
 import { geminiJson } from "../shopping/basketBrain.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
@@ -756,14 +758,15 @@ function headerBar(d, C, place) {
   const pending = d.tasks.filter((t) => isOpen(t) && t.plannedAt && dayKey(t.plannedAt) === sel).length;
   const like = likeness(d.feedback, C.now);
   return `<div class="agTop">
-    <div><div class="agT">${ui.view === "chat" ? "Asistente" : ui.view === "me" ? "Lo que sé de ti" : ui.view === "learn" ? "Lo que voy aprendiendo" : "Mi Día"}</div>
-      <div class="agS">${ui.view === "learn" ? "De tu bitácora, día a día" : ui.view === "day" ? `${esc(dt.toLocaleDateString("es-PE", { weekday: "long", day: "numeric", month: "short" }))} · ${pending} ${pending === 1 ? "cosa" : "cosas"}${place && sel === C.today ? ` · ${PLACES[place].emoji} ${esc(PLACES[place].verb)}` : ""}` : ui.view === "chat" ? "Suelta lo que tengas en la cabeza" : like != null ? `Me parezco a ti en un ${like}%` : "Todavía estoy aprendiendo"}</div></div>
+    <div><div class="agT">${ui.view === "chat" ? "Asistente" : ui.view === "me" ? "Lo que sé de ti" : ui.view === "learn" ? "Lo que voy aprendiendo" : ui.view === "places" ? "Mis lugares" : "Mi Día"}</div>
+      <div class="agS">${ui.view === "places" ? "Enséñame qué es cada sitio" : ui.view === "learn" ? "De tu bitácora, día a día" : ui.view === "day" ? `${esc(dt.toLocaleDateString("es-PE", { weekday: "long", day: "numeric", month: "short" }))} · ${pending} ${pending === 1 ? "cosa" : "cosas"}${place && sel === C.today ? ` · ${PLACES[place].emoji} ${esc(PLACES[place].verb)}` : ""}` : ui.view === "chat" ? "Suelta lo que tengas en la cabeza" : like != null ? `Me parezco a ti en un ${like}%` : "Todavía estoy aprendiendo"}</div></div>
     ${battery(e, `data-ag="battery"`)}
   </div>
   <div class="agSeg">
     <button class="${ui.view === "day" ? "on" : ""}" data-ag="view" data-v="day">🗓️ Día</button>
     <button class="${ui.view === "chat" ? "on" : ""}" data-ag="view" data-v="chat">💬 Chat</button>
     <button class="${ui.view === "learn" ? "on" : ""}" data-ag="view" data-v="learn">📝 Aprendo</button>
+    <button class="${ui.view === "places" ? "on" : ""}" data-ag="view" data-v="places">📍 Lugares</button>
     <button class="${ui.view === "me" ? "on" : ""}" data-ag="view" data-v="me">🧠 Tú</button>
   </div>`;
 }
@@ -1036,12 +1039,12 @@ export function renderAgenda(state, ctx = {}) {
   const C = buildCtx(d, state, Date.now());
   if (Date.now() - ui.lastPlan > 60000) replan(d, C);
   const place = currentPlace(d, C.now);
-  const body = ui.view === "chat" ? viewChat(d, C) : ui.view === "me" ? viewMe(d, C) : ui.view === "learn" ? viewLearn(d, C) : viewDay(d, C, place, ctx);
+  const body = ui.view === "chat" ? viewChat(d, C) : ui.view === "me" ? viewMe(d, C) : ui.view === "learn" ? viewLearn(d, C) : ui.view === "places" ? viewPlaces(d, C.now) : viewDay(d, C, place, ctx);
   return `${styles()}<div class="agWrap">
     ${headerBar(d, C, place)}
     ${ui.error ? `<div class="agErr">${esc(ui.error)}</div>` : ""}
     ${body}
-    ${ui.view !== "me" && ui.view !== "learn" ? dock(place) : ""}
+    ${ui.view !== "me" && ui.view !== "learn" && ui.view !== "places" ? dock(place) : ""}
     ${ui.open ? taskSheet(d, C) : ""}
     ${ui.openTrk ? trackerSheet(d, C) : ""}
     ${ui.ending ? endSheet(d, C) : ""}
@@ -1149,6 +1152,9 @@ export function wireAgenda(root, ctx) {
     rerender();
     return res;
   };
+
+  // 📍 Mis lugares: el mapa
+  if (ui.view === "places") wirePlaces(wrap, { load: loadAgenda, withData: (fn) => withData(fn, { plan: false }), rerender, toast: ctx.toast });
 
   /** Haiku: ¿esta actividad es una que ya conozco? (en silencio; sin clave se queda la de palabras) */
   async function classifyActivity(entryId, text) {
@@ -1681,6 +1687,8 @@ export function agendaWidgetInfo() {
     // Preguntas de energía desde el teléfono
     energyAsk: { every: Number(s.askEvery) || 0, from: s.askFrom, to: s.askTo, atWork: s.askAtWork !== false },
     lastEnergy: last ? { at: new Date(last.ts).toISOString(), level: last.level } : null,
+    // 📍 Mis lugares: la APK los vigila (entrar / salir) y nombra la visita
+    spots: spotsForWidget(d),
   };
 }
 
@@ -1695,6 +1703,12 @@ export function applyAgendaFromWidget(kind, data = {}, ts = Date.now(), state = 
     addCheck(d, buildCtx(d, state, ts), lvl, ts, "widget");
     saveAgenda(d);
     return true;
+  }
+  if (kind === "visit") {
+    const v = applyVisit(d, data, Date.now());
+    if (!v) return false;
+    saveAgenda(d);
+    return { visit: v, spotName: visitSpot(d, v)?.name || "" };
   }
   if (kind === "place") {
     if (!PLACES[data.place]) return false;

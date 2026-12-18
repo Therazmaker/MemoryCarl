@@ -112,3 +112,15 @@ test("validar: Bitácora 1–10 desde la app de widgets", () => {
   assert.equal(validateInboxItem({ id: "w_scales004", kind: "scales", data: { date: "ayer", values: { stress: 5 } } }).ok, false);
   assert.equal(validateInboxItem({ id: "w_scales005", kind: "scales", data: { date: "2099-01-01", values: { stress: 5 } } }).ok, false);
 });
+
+test("validar: 📍 visita detectada por la ubicación", () => {
+  const now = Date.now();
+  const ok = validateInboxItem({ id: "w_visit0001", kind: "visit", ts: now, data: { vid: "v_abc12345", lat: -12.0912345678, lng: -77.0412, acc: 18.4, from: now - 1800000, to: now - 60000, spotId: "sp_x" } });
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.item.data, { vid: "v_abc12345", lat: -12.091235, lng: -77.0412, acc: 18, from: now - 1800000, to: now - 60000, spotId: "sp_x" });
+  // Abierta (todavía estás ahí)
+  assert.equal(validateInboxItem({ id: "w_visit0002", kind: "visit", data: { vid: "v_abc12345", lat: 1, lng: 2, from: now - 60000, to: null } }).item.data.to, null);
+  assert.equal(validateInboxItem({ id: "w_visit0003", kind: "visit", data: { vid: "v_abc12345", lat: 99, lng: 2, from: now } }).ok, false);
+  assert.equal(validateInboxItem({ id: "w_visit0004", kind: "visit", data: { vid: "v_abc12345", lat: 1, lng: 2, from: now, to: now - 5 } }).ok, false);
+  assert.equal(validateInboxItem({ id: "w_visit0005", kind: "visit", data: { lat: 1, lng: 2, from: now } }).ok, false);
+});
