@@ -283,6 +283,26 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "Búscalo en Ajustes → Accesibilidad", Toast.LENGTH_LONG).show()
             }
         })
+        col.addView(Ui.text(this, "Algunos bancos y Yape se ponen alerta si ven un lector de accesibilidad encendido. Si te molestan, apágalo aquí antes de abrirlos (para volver a usarlo, actívalo otra vez en el paso 3).", 13f, muted = true))
+        col.addView(Ui.button(this, "⏻ Apagar «leer el chat» ahora") {
+            val r = ChatReader.instance
+            if (r == null && !ChatReader.isEnabled(this)) Toast.makeText(this, "Ya está apagado", Toast.LENGTH_SHORT).show()
+            else {
+                try { r?.disableSelf() } catch (e: Exception) { }
+                if (ChatReader.isEnabled(this)) {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    Toast.makeText(this, "Apaga \"Teclado Carl: leer el chat\"", Toast.LENGTH_LONG).show()
+                } else Toast.makeText(this, "✓ Lector apagado", Toast.LENGTH_SHORT).show()
+            }
+        })
+
+        // 🔒 Apps excluidas
+        col.addView(Ui.text(this, "🔒 Apps excluidas: en Yape, bancos y billeteras el teclado se cambia solo a tu otro teclado y no lee ni aprende nada.", 13f, muted = true))
+        guardInfo = Ui.text(this, "", 13f)
+        col.addView(guardInfo)
+        col.addView(Ui.button(this, "Elegir apps excluidas") { pickExcluded() })
+        refreshGuard()
+
         col.addView(Ui.text(this, "📸 Capturas: cuando tomas una captura de pantalla, sale chiquita arriba en el teclado; tócala y se pega en el chat. Mantén apretada para descartarla.", 13f, muted = true))
         col.addView(Ui.button(this, "4. Permitir ver capturas") {
             if (Screenshots.hasPermission(this)) Toast.makeText(this, "✓ Ya está permitido", Toast.LENGTH_SHORT).show()
@@ -381,6 +401,38 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Mapa borrado: empieza a aprender de nuevo", Toast.LENGTH_SHORT).show()
         })
         refreshHeatmap()
+    }
+
+    private lateinit var guardInfo: android.widget.TextView
+
+    private fun refreshGuard() {
+        if (!::guardInfo.isInitialized) return
+        val apps = AppGuard.launchable(this).filter { AppGuard.isExcluded(this, it.first) }
+        guardInfo.text = if (apps.isEmpty()) "No encontré apps de bancos instaladas. Si usas alguna, agrégala aquí."
+        else "Excluidas: " + apps.joinToString(", ") { it.second }
+    }
+
+    private fun pickExcluded() {
+        val apps = AppGuard.launchable(this)
+        if (apps.isEmpty()) {
+            Toast.makeText(this, "No pude ver tus apps", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // Las excluidas primero
+        val sorted = apps.sortedBy { if (AppGuard.isExcluded(this, it.first)) 0 else 1 }
+        val checked = BooleanArray(sorted.size) { AppGuard.isExcluded(this, sorted[it].first) }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Apps sin Teclado Carl")
+            .setMultiChoiceItems(sorted.map { it.second }.toTypedArray(), checked) { _, i, on -> checked[i] = on }
+            .setPositiveButton("Guardar") { _, _ ->
+                sorted.forEachIndexed { i, (pkg, _) ->
+                    if (checked[i] != AppGuard.isExcluded(this, pkg)) AppGuard.setExcluded(this, pkg, checked[i])
+                }
+                refreshGuard()
+                Toast.makeText(this, "✓ Guardado", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private lateinit var heatInfo: android.widget.TextView
