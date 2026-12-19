@@ -199,18 +199,49 @@ class CarlKeyboard : InputMethodService() {
         return root
     }
 
+    /**
+     * 🔒 Yape, bancos y las apps que excluiste: el teclado se va solo a tu otro teclado.
+     * Se revisa apenas tocas el campo, antes de que el teclado aparezca.
+     */
+    override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(attribute, restarting)
+        guarded = AppGuard.isExcluded(this, attribute?.packageName)
+        if (guarded) leaveGuardedApp()
+    }
+
+    private var guarded = false
+    private var leftAt = 0L
+
+    private fun leaveGuardedApp() {
+        val now = SystemClock.uptimeMillis()
+        if (now - leftAt < 1500) return // no insistir en bucle si no hay otro teclado
+        leftAt = now
+        main.post {
+            val ok = try {
+                if (Build.VERSION.SDK_INT >= 28) switchToPreviousInputMethod() else {
+                    @Suppress("DEPRECATION")
+                    imm().switchToLastInputMethod(window?.window?.attributes?.token)
+                }
+            } catch (e: Exception) {
+                false
+            }
+            if (!ok && ::root.isInitialized) showStatus("🔒 En esta app usa tu otro teclado: toca 🌐 (aquí Carl no lee nada)")
+        }
+    }
+
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         requestSeq++
         busy = false
         original = null
         lastResult = null
-        aiAllowed = !KeyboardAi.isSensitive(info.inputType)
+        guarded = AppGuard.isExcluded(this, info.packageName)
+        aiAllowed = !guarded && !KeyboardAi.isSensitive(info.inputType)
         val cls = info.inputType and android.text.InputType.TYPE_MASK_CLASS
         layer = if (cls == android.text.InputType.TYPE_CLASS_NUMBER || cls == android.text.InputType.TYPE_CLASS_PHONE) Layer.SYMBOLS else Layer.LETTERS
         shift = Shift.OFF
         wordsOn = aiAllowed && wantsWords(info.inputType)
-        smartOn = KeyboardPrefs.smartKeys(this)
+        smartOn = KeyboardPrefs.smartKeys(this) && !guarded
         flushTouches()
         wordTouches.clear()
         prefixCache = null
@@ -227,6 +258,10 @@ class CarlKeyboard : InputMethodService() {
             refreshChatChips()
             if (chatPkg != null && ChatReader.instance != null) main.postDelayed({ readChat(null) }, 250)
             checkShot()
+            if (guarded) {
+                showStatus("🔒 En esta app usa tu otro teclado: toca 🌐 (aquí Carl no lee nada)")
+                leaveGuardedApp()
+            }
         }
     }
 
@@ -377,7 +412,7 @@ class CarlKeyboard : InputMethodService() {
     private fun showChips() {
         main.removeCallbacks(restoreChips)
         if (!aiAllowed) {
-            showStatus("🔒 Campo privado: aquí la IA no mira nada")
+            showStatus(if (guarded) "🔒 En esta app usa tu otro teclado: toca 🌐 (aquí Carl no lee nada)" else "🔒 Campo privado: aquí la IA no mira nada")
             return
         }
         statusOn = false
