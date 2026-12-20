@@ -129,7 +129,8 @@ export function refreshDailyStatus(items, log, todayKey = getDayKey()) {
     const max = maxUsesOf(item);
     const uses = Number.isFinite(Number(item.usesSinceWash)) ? Number(item.usesSinceWash) : 1;
     changed = true;
-    return { ...item, status: max > 0 && uses >= max ? "sucia" : "limpia", updatedAt: new Date().toISOString() };
+    const { statusBeforeWear: _prev, ...rest } = item;
+    return { ...rest, status: max > 0 && uses >= max ? "sucia" : "limpia", updatedAt: new Date().toISOString() };
   });
   return { items: next, changed };
 }
@@ -158,14 +159,19 @@ export function loadClosetState() {
   }
 }
 
+/** Avisa al motor de sincronización que el clóset cambió (sube a la nube en unos segundos). */
+function scheduleClosetSync() {
+  try {
+    if (typeof window !== "undefined" && !window.__mcSuppressSync && window.dbService?.scheduleSync) {
+      window.dbService.scheduleSync({ immediate: false });
+    }
+  } catch (_e) {}
+}
+
 export function saveClosetState(items, log) {
   if (items) writeJson(LS_CLOSET_KEY, items);
   if (log) writeJson(LS_CLOSET_LOG_KEY, log.slice(-CLOSET_LOG_LIMIT));
-  try {
-    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
-      window.dispatchEvent(new CustomEvent("memorycarl:closet-changed"));
-    }
-  } catch (_e) {}
+  scheduleClosetSync();
 }
 
 // ---- Fotos (opcionales) ----
@@ -184,6 +190,7 @@ export function setItemPhoto(id, dataUrl) {
   if (dataUrl) photos[id] = { data: dataUrl, updatedAt: new Date().toISOString() };
   else photos[id] = { data: null, updatedAt: new Date().toISOString() };
   writeJson(LS_CLOSET_PHOTOS_KEY, photos);
+  scheduleClosetSync();
 }
 
 // ---- Altas, ediciones y bajas ----
@@ -316,6 +323,8 @@ export function wearClothingItems(itemIds, currentItems, currentLog, dateKey = g
       warnings.push(`⚠️ ${item.name} estaba en la canasta (sucia).`);
     }
 
+    // Para poder deshacer: cómo estaba antes de ponérsela hoy
+    if (!alreadyToday && item.status !== "usada_hoy") item.statusBeforeWear = item.status === "sucia" ? "sucia" : "limpia";
     item.status = "usada_hoy";
     if (!alreadyToday) {
       item.usageCount = (item.usageCount || 0) + 1;
@@ -347,9 +356,10 @@ export function unwearClothingItem(itemId, currentItems, currentLog, dateKey = g
   const nowIso = new Date().toISOString();
   const items = currentItems.map(item => {
     if (item.id !== itemId) return item;
+    const { statusBeforeWear, ...rest } = item;
     return {
-      ...item,
-      status: "limpia",
+      ...rest,
+      status: statusBeforeWear === "sucia" ? "sucia" : "limpia",
       usageCount: had ? Math.max(0, (item.usageCount || 0) - 1) : item.usageCount,
       usesSinceWash: had ? Math.max(0, (Number(item.usesSinceWash) || 0) - 1) : item.usesSinceWash,
       updatedAt: nowIso

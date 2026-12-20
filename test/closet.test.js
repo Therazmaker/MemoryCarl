@@ -209,5 +209,21 @@ assert.deepStrictEqual(found, [{ name: "Jean azul", category: "pantalon", color:
 assert.strictEqual(sentBody.contents[0].parts[1].inline_data.data, "QUJD");
 await assert.rejects(() => detectClothesInPhoto("data:image/jpeg;base64,QUJD", { settings: {} }), /API key/);
 
+// 21. Undoing a wear puts a basket item back in the basket
+const dirtyOne = { id: "d1", name: "Polo", category: "camisa", status: "sucia", usageCount: 2, usesSinceWash: 1 };
+const wd = wearClothingItems(["d1"], [dirtyOne], [], "2025-06-01");
+const ud = unwearClothingItem("d1", wd.items, wd.log, "2025-06-01");
+assert.strictEqual(ud.items[0].status, "sucia");
+assert.strictEqual(ud.items[0].usageCount, 2);
+assert.strictEqual("statusBeforeWear" in ud.items[0], false);
+
+// 22. Saving the closet asks the sync engine to upload
+let syncCalls = 0;
+global.window = { dbService: { scheduleSync: () => { syncCalls++; } } };
+saveClosetState([], []);
+setItemPhoto("z", null);
+assert.strictEqual(syncCalls, 2);
+delete global.window;
+
 void LS_CLOSET_LOG_KEY;
 console.log("✅ All Closet Store Unit Tests passed successfully!");
