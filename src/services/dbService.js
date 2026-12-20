@@ -37,6 +37,7 @@ import { tdhaPayload, mergeTdha, loadTdha, saveTdha } from "../tdha/tdhaStore.js
 import { scalesPayload, mergeScales, loadScales, saveScales } from "../scales/dailyScalesStore.js";
 import { magicPayload, mergeMagicFromCloud } from "../todo/magicTodoStore.js";
 import { agendaPayload, mergeAgendaFromCloud } from "../agenda/agendaStore.js";
+import { closetPayload, closetPhotosPayload, mergeClosetFromCloud, mergeClosetPhotosFromCloud } from "./closetStore.js";
 import { currentWidgetSummary, summaryForHash } from "../widgets/widgetBridge.js";
 import { getFullChatHistory } from "../chat/neurochat.js";
 import {
@@ -609,6 +610,9 @@ function fastHash(item) {
     if (item.id === "magic_todo") return `mt:${contentHash(p)}`;
     // Mi Día: tareas, lugares, chequeos de energía y lo que sabe de ti
     if (item.id === "agenda") return `ag:${contentHash(p)}`;
+    // Mi clóset: ponerse o lavar una prenda cambia por dentro; las fotos van aparte
+    if (item.id === "closet") return `cl:${contentHash(p)}`;
+    if (item.id === "closet_photos") return `cp:${contentHash(Object.entries(p || {}).map(([k, v]) => [k, v?.updatedAt]))}`;
     // Resumen de los widgets: no cuenta la hora en que se armó
     if (item.id === "widget_summary") return `ws:${contentHash(summaryForHash(p))}`;
     if (item.id === "shopping") return `sh:${contentHash(p)}`;
@@ -717,6 +721,9 @@ function getAppModulesList() {
     { id: "magic_todo", payload: magicPayload() || undefined },
     // Mi Día: la agenda que arma el ABC (tareas, lugares, energía, lo que sabe de ti)
     { id: "agenda", payload: agendaPayload() || undefined },
+    // Mi clóset: prendas, uso y bajas (nunca se sube vacío); las fotos en su propio módulo
+    { id: "closet", payload: closetPayload() || undefined },
+    { id: "closet_photos", payload: closetPhotosPayload() || undefined },
     // Lo que muestran los widgets de la APK (cuentas, categorías, hasta el cobro, tareas con hora)
     { id: "widget_summary", payload: currentWidgetSummary() || undefined },
     { id: "inventory", payload: { inventory: st.inventory, inventoryLots: st.inventoryLots } },
@@ -1724,6 +1731,12 @@ export async function pullFromSupabase({ isManual = false, full = isManual } = {
           break;
         case "agenda":
           if (mergeAgendaFromCloud(p)) changed = true;
+          break;
+        case "closet":
+          if (mergeClosetFromCloud(p)) changed = true;
+          break;
+        case "closet_photos":
+          if (mergeClosetPhotosFromCloud(p)) changed = true;
           break;
         case "shopping":
         case "product_library": {
