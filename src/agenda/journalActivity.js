@@ -18,7 +18,7 @@
  * «Hoy no trabajo» / «no fui a trabajar» / «no pude ir al trabajo» marcan el día como libre (dayWorkMap) y el
  * planificador lo trata como fin de semana; trabajar un día que no te toca lo marca como día de trabajo.
  *
- * Entrada (además de lo de journalEngine): act (id de la actividad), endTs?, endSrc?: "stop"|"asked"|"manual",
+ * Entrada (además de lo de journalEngine): act (id de la actividad), endTs?, endSrc?: "stop"|"asked"|"manual"|"past" (anotado después, journalPast.js),
  *   durUnknown?, stillAt? (dijiste «sigo en eso»), workUntil? (hora de salida de esa jornada), dayOff? (ese día no trabajas)
  * Catálogo d.activities: [{ id, label, emoji, aliases: [claves locales], source: "local"|"ia", updatedAt }]
  */
