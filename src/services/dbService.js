@@ -38,6 +38,7 @@ import { scalesPayload, mergeScales, loadScales, saveScales } from "../scales/da
 import { magicPayload, mergeMagicFromCloud } from "../todo/magicTodoStore.js";
 import { agendaPayload, mergeAgendaFromCloud } from "../agenda/agendaStore.js";
 import { closetPayload, closetPhotosPayload, mergeClosetFromCloud, mergeClosetPhotosFromCloud } from "./closetStore.js";
+import { workConfigPayload, mergeWorkConfigFromCloud } from "./closetWork.js";
 import { currentWidgetSummary, summaryForHash } from "../widgets/widgetBridge.js";
 import { getFullChatHistory } from "../chat/neurochat.js";
 import {
@@ -722,7 +723,7 @@ function getAppModulesList() {
     // Mi Día: la agenda que arma el ABC (tareas, lugares, energía, lo que sabe de ti)
     { id: "agenda", payload: agendaPayload() || undefined },
     // Mi clóset: prendas, uso y bajas (nunca se sube vacío); las fotos en su propio módulo
-    { id: "closet", payload: closetPayload() || undefined },
+    { id: "closet", payload: (() => { const cp = closetPayload(); return cp ? { ...cp, work: workConfigPayload() } : undefined; })() },
     { id: "closet_photos", payload: closetPhotosPayload() || undefined },
     // Lo que muestran los widgets de la APK (cuentas, categorías, hasta el cobro, tareas con hora)
     { id: "widget_summary", payload: currentWidgetSummary() || undefined },
@@ -1734,6 +1735,7 @@ export async function pullFromSupabase({ isManual = false, full = isManual } = {
           break;
         case "closet":
           if (mergeClosetFromCloud(p)) changed = true;
+          if (mergeWorkConfigFromCloud(p?.work)) changed = true;
           break;
         case "closet_photos":
           if (mergeClosetPhotosFromCloud(p)) changed = true;

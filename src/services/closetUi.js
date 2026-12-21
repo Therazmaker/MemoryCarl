@@ -20,6 +20,7 @@ import {
   getDayKey
 } from "./closetStore.js";
 import { callClaude, getChefAiSettings } from "../shopping/shoppingAi.js";
+import { planWorkRotation, loadWorkConfig, saveWorkConfig, dayLabel, WEEKDAY_SHORT } from "./closetWork.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -41,7 +42,7 @@ function ensureStyles() {
   .cl-badge{position:absolute;top:4px;right:4px;font-size:10px;padding:1px 6px;border-radius:9px;background:rgba(0,0,0,.6)}
   .cl-sec{font-size:12px;font-weight:600;margin:6px 0;color:#cbd5e1}
   .cl-tabs{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
-  .cl-tabs .btn{flex:1;font-size:12px;min-width:70px}
+  .cl-tabs .btn{flex:1;font-size:11px;min-width:58px;padding-left:4px;padding-right:4px}
   .cl-row{display:flex;gap:6px;align-items:center}
   .cl-muted{font-size:11px;color:var(--text-dim,#9ca3af)}
   .cl-field{font-size:12px;display:block;margin:8px 0 3px}
@@ -63,6 +64,33 @@ function itemLabel(item) {
 
 function notifyChanged(cb) {
   if (typeof cb === "function") { try { cb(); } catch (e) { console.error(e); } }
+}
+
+/** Bloque "💼 Trabajo hoy" + próxima lavada, si hay ropa de trabajo marcada. */
+function renderWorkToday(items, log, todayKey) {
+  const plan = planWorkRotation(items, log, { todayKey });
+  if (!plan.hasWork || !plan.days.length) return "";
+  const first = plan.days[0];
+  const lines = [];
+  if (first.dateKey === todayKey) {
+    if (first.wornAlready && first.outfit.every(i => log.some(l => l.itemId === i.id && l.dateKey === todayKey))) {
+      lines.push(`💼 Hoy para el trabajo ya tienes puesto lo del plan.`);
+    } else if (first.outfit.length) {
+      const pending = first.outfit.filter(i => !log.some(l => l.itemId === i.id && l.dateKey === todayKey));
+      lines.push(`💼 Hoy para el trabajo: <strong>${first.outfit.map(i => esc(i.name)).join(" + ")}</strong>
+        ${pending.length ? `<button class="btn small secondary" id="btnClosetWearWork" data-ids="${esc(pending.map(i => i.id).join(","))}" style="font-size:11px; padding:1px 8px; margin-left:4px;">Me lo puse</button>` : ""}`);
+    }
+    if (first.short.length) lines.push(`<span style="color:#f87171;">⚠️ No te queda ${first.short.map(c => esc(getCategory(c).short.toLowerCase())).join(" ni ")} limpio para hoy.</span>`);
+  } else if (first.outfit.length) {
+    lines.push(`💼 ${esc(dayLabel(first.dateKey, todayKey)).replace(/^./, c => c.toUpperCase())} para el trabajo: ${first.outfit.map(i => esc(i.name)).join(" + ")}`);
+  }
+  const wash = plan.washes[0];
+  if (wash) {
+    const when = wash.dateKey === todayKey ? "<strong>Esta noche lava</strong>" : `Próxima lavada: ${esc(dayLabel(wash.dateKey, todayKey))} en la noche`;
+    lines.push(`🧺 ${when}: ${wash.items.map(i => esc(i.name)).join(", ")}`);
+  }
+  if (!lines.length) return "";
+  return `<div style="font-size:12px; line-height:1.5; background:rgba(234,179,8,0.08); border:1px solid rgba(234,179,8,0.25); border-radius:8px; padding:6px 8px; margin-bottom:8px;">${lines.join("<br>")}</div>`;
 }
 
 /**
@@ -103,12 +131,14 @@ export function renderTrackerVitalClosetWidget() {
 
   const hygiene = analyzeClosetHygiene(items, log, todayKey);
   const tip = hygiene.suggestions[0] || "";
+  const workTodayHtml = renderWorkToday(items, log, todayKey);
 
   return `
     <div id="trackerVitalClosetSection" style="margin-top:14px; padding-top:10px; border-top:1px dashed var(--border-color, rgba(255,255,255,0.1));">
       ${header}
       <div class="cl-muted" style="margin-bottom:6px;">✨ ${sum.clean} limpias · 👕 ${sum.wearing} puestas · 🧺 ${sum.dirty} en la canasta</div>
       <div style="display:flex; flex-wrap:wrap; align-items:center; margin-bottom:6px;">${wornHtml}</div>
+      ${workTodayHtml}
       <div class="cl-row">
         <button class="btn small primary" id="btnClosetDressed" style="font-size:12px;">👕 Me vestí</button>
         ${sum.dirty > 0 ? `<button class="btn small secondary" id="btnClosetWashAllQuick" style="font-size:12px;">🧺 Lavé todo (${sum.dirty})</button>` : ""}
@@ -181,6 +211,16 @@ export function wireTrackerVitalClosetWidget(root, onStateChanged) {
     saveClosetState(markItemsAsLaundry(ids, items, "wash"), log);
     notifyChanged(onStateChanged);
   }));
+
+  section.querySelector("#btnClosetWearWork")?.addEventListener("click", e => {
+    e.stopPropagation();
+    const ids = String(e.currentTarget.getAttribute("data-ids") || "").split(",").filter(Boolean);
+    const st = loadClosetState();
+    const r = wearClothingItems(ids, st.items, st.log);
+    saveClosetState(r.items, r.log);
+    if (r.warnings.length) { try { sessionStorage.setItem("closetLastWarnings", JSON.stringify(r.warnings)); } catch (_e) {} }
+    notifyChanged(onStateChanged);
+  });
 
   section.querySelectorAll("[data-cl-unwear]").forEach(el => el.addEventListener("click", stop(() => {
     const { items, log } = loadClosetState();
@@ -347,6 +387,9 @@ function editHtml(item, log) {
           <select class="input" id="clEditColor" style="width:100%;">${colorOptions(item.color)}</select>
         </div>
       </div>
+      <label style="display:flex; align-items:center; gap:6px; font-size:12px; margin-top:10px; cursor:pointer;">
+        <input type="checkbox" id="clEditWork" ${item.work ? "checked" : ""}> 💼 Es para el trabajo
+      </label>
       <label class="cl-field">Usos antes de lavar <span class="cl-muted">(0 = no se lava; vacío = ${cat.defaultMaxUses})</span></label>
       <input class="input" id="clEditMaxUses" type="number" min="0" max="30" value="${item.maxUses ?? ""}" placeholder="${cat.defaultMaxUses}" style="width:100px;">
       <label class="cl-field">Nota</label>
@@ -387,6 +430,64 @@ function addHtml(drafts, aiAvailable, busyMsg) {
       ${rows}
       <button type="button" class="btn primary" id="closetSaveDrafts" style="width:100%; margin-top:6px;">Guardar ${drafts.length} prenda${drafts.length === 1 ? "" : "s"} en mi clóset</button>` : ""}
   `;
+}
+
+function workHtml(items, log) {
+  const cfg = loadWorkConfig();
+  const plan = planWorkRotation(items, log, { config: cfg });
+  const todayKey = getDayKey();
+  const order = [1, 2, 3, 4, 5, 6, 0];
+  const dayChips = order.map(d => `<button type="button" class="cl-chip ${cfg.days.includes(d) ? "on" : ""}" data-cl-wday="${d}">${WEEKDAY_SHORT[d]}</button>`).join("");
+  const candidates = items.filter(i => i.work || (maxUsesOf(i) > 0 && !["boxer", "calcetines", "pijama"].includes(getCategory(i.category).id)));
+  const itemChips = CLOTHING_CATEGORIES.map(cat => {
+    const list = candidates.filter(i => getCategory(i.category).id === cat.id);
+    if (!list.length) return "";
+    return `<div class="cl-muted" style="margin:4px 0 2px;">${cat.icon} ${esc(cat.short)}</div>
+      <div>${list.map(i => `<button type="button" class="cl-chip ${i.work ? "on" : ""}" data-cl-work="${esc(i.id)}">${colorDot(i.color)} ${esc(i.name)}${i.work ? ` <span class="cl-muted">· ${maxUsesOf(i)} uso${maxUsesOf(i) === 1 ? "" : "s"}</span>` : ""}</button>`).join("")}</div>`;
+  }).join("");
+
+  let planHtml = "";
+  if (!plan.hasWork) {
+    planHtml = `<div class="cl-muted" style="padding:10px 0;">Marca arriba la ropa que usas para el trabajo y aquí verás qué ponerte cada día y cuándo lavar.</div>`;
+  } else if (!plan.days.length) {
+    planHtml = `<div class="cl-muted" style="padding:10px 0;">Elige tus días de trabajo.</div>`;
+  } else {
+    const washBy = new Map(plan.washes.map(w => [w.dateKey, w]));
+    const rows = [];
+    for (const d of plan.days) {
+      const label = `${WEEKDAY_SHORT[d.weekday]} ${Number(d.dateKey.slice(8))}${d.dateKey === todayKey ? " (hoy)" : ""}`;
+      const outfit = d.outfit.map(i => `${getCategory(i.category).icon} ${esc(i.name)}`).join("<br>");
+      const short = d.short.length ? `<div style="color:#f87171;">⚠️ Falta ${d.short.map(c => esc(getCategory(c).short.toLowerCase())).join(", ")} limpio</div>` : "";
+      rows.push(`<tr><td style="padding:6px 6px 6px 0; vertical-align:top; white-space:nowrap; font-weight:600;">${label}</td><td style="padding:6px 0; vertical-align:top;">${outfit}${short}</td></tr>`);
+      // Lavadas que caen en la noche de este día o en un día libre antes del siguiente
+      for (const w of plan.washes) {
+        const next = plan.days[plan.days.indexOf(d) + 1];
+        if (w.dateKey >= d.dateKey && (!next || w.dateKey < next.dateKey)) {
+          rows.push(`<tr><td></td><td style="padding:2px 0 6px; color:#fbbf24;">🧺 Lavar ${w.dateKey === d.dateKey ? "esa noche" : `el ${WEEKDAY_SHORT[new Date(w.dateKey + "T12:00:00").getDay()].toLowerCase()} en la noche`}: ${w.items.map(i => esc(i.name)).join(", ")}</td></tr>`);
+          washBy.delete(w.dateKey);
+        }
+      }
+    }
+    for (const w of washBy.values()) {
+      rows.unshift(`<tr><td></td><td style="padding:2px 0 6px; color:#fbbf24;">🧺 Lavar ${esc(dayLabel(w.dateKey, todayKey))} en la noche: ${w.items.map(i => esc(i.name)).join(", ")}</td></tr>`);
+    }
+    planHtml = `<table style="width:100%; border-collapse:collapse; font-size:12px;">${rows.join("")}</table>
+      <div class="cl-muted" style="margin-top:6px;">El plan se rehace solo con lo que marcas en «Me vestí» y «Lavé». Cuántas veces aguanta cada prenda se cambia en su ficha («Usos antes de lavar»).</div>`;
+  }
+
+  return `
+    <div class="cl-sec">Días de trabajo</div>
+    <div>${dayChips}</div>
+    <div class="cl-row" style="margin:6px 0 10px;">
+      <span class="cl-muted">Lo lavado se seca en</span>
+      <select class="input" id="closetDryNights" style="font-size:12px; padding:3px;">
+        ${[1, 2].map(n => `<option value="${n}" ${Number(cfg.dryNights) === n ? "selected" : ""}>${n} noche${n === 1 ? "" : "s"}</option>`).join("")}
+      </select>
+    </div>
+    <div class="cl-sec">Tu ropa de trabajo <span class="cl-muted">(toca para marcar)</span></div>
+    ${itemChips || `<div class="cl-muted">Primero agrega tu ropa.</div>`}
+    <div class="cl-sec" style="margin-top:12px;">Plan de los próximos días</div>
+    ${planHtml}`;
 }
 
 function laundryHtml(items, selected) {
@@ -459,6 +560,7 @@ export function openClosetModal(onStateChanged, startTab = "inventory") {
     else if (tab === "add") body = addHtml(drafts, aiAvailable, busyMsg);
     else if (tab === "laundry") body = laundryHtml(items, laundrySel);
     else if (tab === "history") body = historyHtml(items, log);
+    else if (tab === "work") body = workHtml(items, log);
     else {
       body = items.length ? `
         <input class="input" id="closetSearch" placeholder="Buscar: negro, jean, casaca…" value="${esc(query)}" style="width:100%; margin-bottom:6px;">
@@ -481,6 +583,7 @@ export function openClosetModal(onStateChanged, startTab = "inventory") {
             ${tabBtn("inventory", "👕 Mi ropa")}
             ${tabBtn("add", "➕ Agregar")}
             ${tabBtn("laundry", `🧺 Canasta${sum.dirty ? ` (${sum.dirty})` : ""}`)}
+            ${tabBtn("work", "💼 Trabajo")}
             ${tabBtn("history", "📜 Historial")}
           </div>
         </div>
@@ -523,7 +626,8 @@ export function openClosetModal(onStateChanged, startTab = "inventory") {
           category: form.querySelector("#clEditCategory").value,
           color: form.querySelector("#clEditColor").value,
           maxUses: form.querySelector("#clEditMaxUses").value,
-          note: form.querySelector("#clEditNote").value
+          note: form.querySelector("#clEditNote").value,
+          work: form.querySelector("#clEditWork").checked
         }, st.items);
         saveClosetState(updated, st.log);
         editingId = null;
@@ -625,6 +729,26 @@ export function openClosetModal(onStateChanged, startTab = "inventory") {
       render();
       changed();
     };
+
+    // ---- Trabajo ----
+    modal.querySelectorAll("[data-cl-wday]").forEach(b => b.onclick = () => {
+      const d = Number(b.getAttribute("data-cl-wday"));
+      const cfg = loadWorkConfig();
+      const days = cfg.days.includes(d) ? cfg.days.filter(x => x !== d) : [...cfg.days, d];
+      saveWorkConfig({ ...cfg, days });
+      render();
+      changed();
+    });
+    const dry = modal.querySelector("#closetDryNights");
+    if (dry) dry.onchange = () => { saveWorkConfig({ ...loadWorkConfig(), dryNights: Number(dry.value) }); render(); changed(); };
+    modal.querySelectorAll("[data-cl-work]").forEach(b => b.onclick = () => {
+      const id = b.getAttribute("data-cl-work");
+      const st = loadClosetState();
+      const it = st.items.find(i => i.id === id);
+      saveClosetState(updateClothingItem(id, { work: !it?.work }, st.items), st.log);
+      render();
+      changed();
+    });
 
     // ---- Canasta ----
     modal.querySelectorAll("[data-cl-lpick]").forEach(b => b.onclick = () => {
