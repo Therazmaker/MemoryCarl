@@ -36,6 +36,7 @@ import {
   settingsWithDays, stampWork, tagWorkEntry, stopWork, workToday, WORK_ACT, dedupeActivities,
 } from "./journalActivity.js";
 import { placesFromJournal, taskMinutesFromJournal, journalBusy, journalFeedback } from "./journalPlan.js";
+import { addPastEntry, gapsToFill, PAST_DURATIONS } from "./journalPast.js";
 import { applyVisit, visitSpot, spotsForWidget } from "../places/placesEngine.js";
 import { viewPlaces, wirePlaces } from "../places/places-ui.js";
 import { callClaude } from "../shopping/shoppingAi.js";
@@ -66,11 +67,12 @@ const ui = {
   jrDraft: "",        // 📝 lo que va escribiendo en la bitácora
   blocking: null,     // id de la entrada «no pude» con los motivos abiertos
   jrAll: false,       // ver todas las entradas del día
-  jrAt: null,         // ts al que va la próxima entrada (al tocar un hueco del gráfico)
+  jrAt: null,         // ts al que va la próxima entrada (si se anota a otra hora)
   openPin: null,      // id de la entrada abierta en el gráfico
   ending: null,       // id de la actividad con el modal «¿a qué hora terminaste?»
   endErr: "",
   endVal: "",
+  past: null,         // 🕑 «algo que hice antes»: { day, start, end, text, taskId?, gapKey?, err? }
 };
 
 /** Mensajes visibles (los vaciados quedan como marca para que la nube no los devuelva). */
@@ -431,7 +433,7 @@ function timeline(d, C, key) {
   const gaps = showGaps ? dayGaps(d, key, { now: C.now, settings: s }).gaps.filter((g) => g.end > startMin).map((g) => {
     const a = Math.max(g.start, startMin);
     const mid = Math.round((g.start + g.end) / 2);
-    return `<button class="agGap" data-ag="jr-gap" data-k="${esc(key)}" data-m="${mid}" style="top:${y(a)}px;height:${Math.max(16, (g.end - a) * PX_PER_MIN)}px"><span>🕳️ ${hm(g.start)}–${hm(g.end)} sin anotar${key === C.today || key === addDays(C.today, -1) ? `<small>toca para contarme qué hiciste</small>` : ""}</span></button>`;
+    return `<button class="agGap" data-ag="past-open" data-k="${esc(key)}" data-s="${hm(g.start)}" data-e="${hm(g.end)}" data-m="${mid}" style="top:${y(a)}px;height:${Math.max(16, (g.end - a) * PX_PER_MIN)}px"><span>🕳️ ${hm(g.start)}–${hm(g.end)} sin anotar${key === C.today || key === addDays(C.today, -1) ? `<small>toca para contarme qué hiciste</small>` : ""}</span></button>`;
   }).join("") : "";
   // Las cortas tienen un alto mínimo: si se encimarían, van lado a lado (en su hora real)
   const items = blocks.filter((b) => b.end > startMin).sort((a, b) => a.start - b.start).map((b) => {
@@ -648,6 +650,49 @@ function endSheet(d, C) {
   </div>`;
 }
 
+const PAST_ERR = { empty: "Escribe qué hiciste", bad: "Pon a qué hora empezó (HH:MM)", future: "Esa hora todavía no llega", long: "Es demasiado largo (más de 16 h)" };
+const dayLabel = (key, C) => (key === C.today ? "hoy" : key === addDays(C.today, -1) ? "ayer" : dateAt(key, 720).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" }));
+const durBetween = (s, e) => { const a = parseHM(s, -1), b = parseHM(e, -1); return a < 0 || b < 0 ? null : ((b - a + 1440) % 1440) || null; };
+
+/** 🕑 Modal: anotar algo que hiciste antes (qué, a qué hora empezó y cuánto duró). */
+function pastSheet(d, C) {
+  const p = ui.past;
+  const days = [C.today, addDays(C.today, -1)];
+  if (!days.includes(p.day)) days.push(p.day);
+  const dur = durBetween(p.start, p.end);
+  return `<div class="agSheetBg" data-ag="past-close"></div>
+  <div class="agEndM agPastM" role="dialog" aria-label="Anotar algo que hice antes">
+    <div class="agK">🕑 Algo que hice antes</div>
+    <input class="agIn" data-past-f="text" maxlength="300" autocomplete="off" placeholder="¿Qué hiciste? («limpié el cuarto»)" value="${esc(p.text || "")}"/>
+    <div class="agPastDays">${days.map((k) => `<button type="button" class="agChip${k === p.day ? " on" : ""}" data-ag="past-day" data-k="${esc(k)}">${esc(dayLabel(k, C))}</button>`).join("")}</div>
+    <div class="agPastT">
+      <label>Empezó<input type="time" class="agIn" data-past-f="start" value="${esc(p.start || "")}"/></label>
+      <label>Terminó<input type="time" class="agIn" data-past-f="end" value="${esc(p.end || "")}"/></label>
+    </div>
+    <div class="agPastDur">${PAST_DURATIONS.map((m) => `<button type="button" class="agChip${dur === m ? " on" : ""}" data-ag="past-dur" data-m="${m}">${fmtMin(m)}</button>`).join("")}</div>
+    <div class="agMuted">${dur ? `Duró ${fmtMin(dur)}. ` : "Toca cuánto duró o pon la hora en que terminó. "}Queda en su hora, como si lo hubieras anotado entonces.</div>
+    ${p.err ? `<div class="agEndErr">${esc(p.err)}</div>` : ""}
+    <div class="agBtns">
+      <button class="agB" data-ag="past-close">Cancelar</button>
+      <button class="agB p" data-ag="past-save">Anotar</button>
+    </div>
+  </div>`;
+}
+
+/** 🕳️ Huecos de hoy y ayer sin nada anotado, con lo que pudo ser (un toque abre el modal ya lleno). */
+function fillCard(d, C) {
+  const gaps = gapsToFill(d, { now: C.now, settings: C.settings, max: 2 });
+  if (!gaps.length) return "";
+  return `<div class="agFill"><div class="agK">🕳️ Huecos sin anotar</div>${gaps.map((g) => {
+    const open = (x) => `data-ag="past-open" data-k="${esc(g.day)}" data-gap="${esc(g.key)}" data-s="${hm(x.start)}" data-e="${hm(x.end)}"`;
+    return `<div class="agFillG">
+      <button class="agNdX" data-ag="fill-skip" data-key="${esc(g.key)}" aria-label="No hace falta">×</button>
+      <div><b>${esc(dayLabel(g.day, C))} ${hm(g.start)}–${hm(g.end)}</b> <span class="agMuted">(${fmtMin(g.end - g.start)})</span>${g.guesses.length ? " · ¿fue esto?" : ""}</div>
+      <div class="agNdB">${g.guesses.map((x) => `<button class="agChip" ${open(x)} data-t="${esc(x.text)}"${x.taskId ? ` data-task="${esc(x.taskId)}"` : ""} title="${esc(x.why)}">${esc(x.emoji)} ${esc(x.text)} <small>${hm(x.start)}–${hm(x.end)}</small></button>`).join("")}<button class="agChip" ${open(g)}>✏️ ${g.guesses.length ? "Otra cosa" : "Contar qué hice"}</button></div>
+    </div>`;
+  }).join("")}</div>`;
+}
+
 function journalCard(d, C, key) {
   const isToday = key === C.today;
   const list = entriesOn(d.journal || [], key).reverse();
@@ -665,6 +710,7 @@ function journalCard(d, C, key) {
   return `<div class="agJr">
     <div class="agK">📝 Mi bitácora · ${esc(label)}</div>
     ${isToday && !blk ? journalNudge(d, C) : ""}
+    ${isToday && !blk ? fillCard(d, C) : ""}
     ${isToday && ui.jrAt ? `<div class="agJrAt">🕑 Lo anoto para ${dayKey(ui.jrAt) === C.today ? "hoy" : esc(new Date(ui.jrAt).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" }))} a las <b>${hm(minOfDay(ui.jrAt))}</b> <button class="agLinkB" data-ag="jr-at-clear">✕ mejor ahora</button></div>` : ""}
     ${cur && cur.work ? `<div class="agJrNow w"><span>💼 <b>En el trabajo</b> <small>desde ${hm(minOfDay(cur.start))} · sales ${hm(minOfDay(cur.until))}</small>${cur.extra ? `<br/>↳ ahora: <b>${esc(cur.extra.e.text)}</b> <small>(${fmtDur(cur.extra.dur)})</small>` : ""}</span>
       <span class="agJrNowB">${cur.extra ? `<button class="agB" data-ag="jr-stop">⏹ Terminé eso</button>` : ""}<button class="agB" data-ag="jr-workend">🏁 Salí</button></span></div>`
@@ -675,7 +721,7 @@ function journalCard(d, C, key) {
       <input id="agJrMsg" autocomplete="off" maxlength="300" enterkeyhint="send" placeholder="${cur && cur.work ? "¿Algo extra en el trabajo? (queda dentro)" : cur && cur.status === "open" ? "¿Y ahora qué haces? (cierra lo de arriba)" : "¿Qué estás haciendo ahora?"}" value="${esc(ui.jrDraft)}"/>
       <button class="agJrSend" type="submit" aria-label="Anotar">➤</button>
     </form>
-    <div class="agJrQuick">${wt && wt.workDay && wt.canStart ? `<button type="button" class="agChip w" data-ag="jr-workstart">💼 Ya estoy trabajando</button>` : ""}${wt && !wt.off && !wt.open && wt.workDay && !ui.offAsk ? `<button type="button" class="agChip" data-ag="jr-offask">🏖️ Hoy no trabajo</button>` : ""}${wt && !wt.workDay && !wt.off && wt.canStart ? `<button type="button" class="agChip" data-ag="jr-workstart">💼 Hoy sí trabajo</button>` : ""}${QUICK.map((q) => `<button type="button" class="agChip" data-ag="jr-quick" data-p="${esc(q.prefix)}">${KINDS[q.kind].emoji} ${esc(q.prefix.trim())}…</button>`).join("")}</div>` : ""}
+    <div class="agJrQuick">${wt && wt.workDay && wt.canStart ? `<button type="button" class="agChip w" data-ag="jr-workstart">💼 Ya estoy trabajando</button>` : ""}${wt && !wt.off && !wt.open && wt.workDay && !ui.offAsk ? `<button type="button" class="agChip" data-ag="jr-offask">🏖️ Hoy no trabajo</button>` : ""}${wt && !wt.workDay && !wt.off && wt.canStart ? `<button type="button" class="agChip" data-ag="jr-workstart">💼 Hoy sí trabajo</button>` : ""}<button type="button" class="agChip" data-ag="past-open">🕑 Algo que hice antes</button>${QUICK.map((q) => `<button type="button" class="agChip" data-ag="jr-quick" data-p="${esc(q.prefix)}">${KINDS[q.kind].emoji} ${esc(q.prefix.trim())}…</button>`).join("")}</div>` : ""}
     ${blk ? journalBlockForm(blk, d) : ""}
     ${shown.length ? `<div class="agJrList">${shown.map((e) => journalRow(e, spanById[e.id], d, inWork(e))).join("")}</div>` : ""}
     ${list.length > 5 ? `<button class="agLinkB" data-ag="jr-all">${ui.jrAll ? "Ver menos" : `Ver las ${list.length} de ${isToday ? "hoy" : "ese día"} ›`}</button>` : ""}
@@ -1048,6 +1094,7 @@ export function renderAgenda(state, ctx = {}) {
     ${ui.open ? taskSheet(d, C) : ""}
     ${ui.openTrk ? trackerSheet(d, C) : ""}
     ${ui.ending ? endSheet(d, C) : ""}
+    ${ui.past ? pastSheet(d, C) : ""}
   </div>`;
 }
 
@@ -1169,21 +1216,9 @@ export function wireAgenda(root, ctx) {
     } catch (_e) { /* sin internet o sin saldo: queda agrupada por palabras */ }
   }
 
-  /** Abre la bitácora de hoy lista para escribir lo de esa hora. */
-  function prefillJr(ts) {
-    ui.jrAt = Number.isFinite(ts) && ts < Date.now() ? ts : null;
-    ui.view = "day";
-    ui.day = null;
-    ui.blocking = null;
-    if (!ui.jrDraft.trim()) ui.jrDraft = "Estuve ";
-    rerender();
-    setTimeout(() => {
-      const inp = document.getElementById("agJrMsg");
-      if (!inp) return;
-      inp.scrollIntoView({ block: "center" });
-      inp.focus();
-      try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (_e) {}
-    }, 30);
+  /** Pone el cursor en «¿qué hiciste?» del modal 🕑. */
+  function focusPast() {
+    setTimeout(() => { const inp = document.querySelector('[data-past-f="text"]'); if (inp && !inp.value) inp.focus(); }, 30);
   }
 
   async function send(text) {
@@ -1332,6 +1367,8 @@ export function wireAgenda(root, ctx) {
   wrap.addEventListener("input", (ev) => {
     if (ev.target.id === "agMsg") ui.draft = ev.target.value;
     if (ev.target.id === "agJrMsg") ui.jrDraft = ev.target.value;
+    const pf = ev.target.dataset?.pastF;
+    if (pf && ui.past) ui.past[pf] = ev.target.value;
   });
 
   wrap.addEventListener("change", (ev) => {
@@ -1518,7 +1555,49 @@ export function wireAgenda(root, ctx) {
         break;
       }
       case "jr-pin": ui.openPin = ui.openPin === id ? null : id; rerender(); break;
-      case "jr-gap": prefillJr(dateAt(b.dataset.k, Number(b.dataset.m)).getTime()); break;
+      case "past-open": {
+        const nowMs = Date.now();
+        const k = b.dataset.k || dayKey(nowMs);
+        const st = b.dataset.s || hm(Math.max(0, Math.floor((minOfDay(nowMs) - 60) / 15) * 15));
+        ui.past = { day: k, start: st, end: b.dataset.e || "", text: b.dataset.t || "", taskId: b.dataset.task || null, gapKey: b.dataset.gap || null };
+        rerender();
+        focusPast();
+        break;
+      }
+      case "past-close": ui.past = null; rerender(); break;
+      case "past-day": if (ui.past) { ui.past.day = b.dataset.k; rerender(); } break;
+      case "past-dur": {
+        if (!ui.past) break;
+        const st = parseHM(ui.past.start, -1);
+        if (st < 0) { ui.past.err = PAST_ERR.bad; rerender(); break; }
+        ui.past.end = hm(st + Number(b.dataset.m));
+        ui.past.err = "";
+        rerender();
+        break;
+      }
+      case "past-save": {
+        const p = ui.past;
+        if (!p) break;
+        for (const el of wrap.querySelectorAll("[data-past-f]")) p[el.dataset.pastF] = el.value;
+        let r = null, pendingAct = null;
+        withData((d, now) => {
+          r = addPastEntry(d, { text: p.text, day: p.day, start: p.start, end: p.end || null }, now);
+          if (r.error) { p.err = PAST_ERR[r.error] || "No pude anotarlo"; return; }
+          if (r.isNew) pendingAct = { id: r.e.id, text: r.e.kind === "distracted" ? r.e.thing || r.e.text : r.e.text };
+          // Lo que tenías en tu día (o tu costumbre de hoy) queda cumplido
+          const t = (p.taskId && d.tasks.find((x) => x.id === p.taskId && isOpen(x))) || (dayKey(r.e.ts) === dayKey(now) ? r.task : null);
+          if (t) { r.e.taskId = t.id; markDone(d, t, now, r.end ? Math.round((r.end - r.e.ts) / 60000) : null); r.done = t; }
+          if (r.e.kind === "blocked") ui.blocking = r.e.id;
+          ui.past = null;
+        }, { plan: true });
+        if (r && !r.error) {
+          const span = r.end ? ` ${hm(minOfDay(r.e.ts))}–${hm(minOfDay(r.end))}` : ` a las ${hm(minOfDay(r.e.ts))}`;
+          ctx.toast?.(r.done ? `✓ Anotado${span} y cumpliste «${r.done.text}»` : `📝 Anotado${span}${r.capped ? " (hasta lo siguiente que anotaste)" : ""}`);
+        }
+        if (pendingAct) classifyActivity(pendingAct.id, pendingAct.text);
+        break;
+      }
+      case "fill-skip": withData((d, now) => answerNudge(d, b.dataset.key, "skip", now), { plan: false }); break;
       case "jr-at-clear": ui.jrAt = null; rerender(); break;
       case "nd-skip": withData((d, now) => answerNudge(d, b.dataset.key, "skip", now), { plan: false }); break;
       case "nd-yes":
@@ -1557,15 +1636,17 @@ export function wireAgenda(root, ctx) {
       case "nd-write": {
         const from = Number(b.dataset.m);
         const nowMs = Date.now();
+        ui.past = { day: dayKey(nowMs), start: hm(from), end: hm(minOfDay(nowMs)), text: "" };
         withData((d, now) => answerNudge(d, b.dataset.key, "done", now), { plan: false });
-        prefillJr(Math.max(dateAt(dayKey(nowMs), Math.round((from + minOfDay(nowMs)) / 2)).getTime(), nowMs - 90 * 60000));
+        focusPast();
         break;
       }
       case "nd-yday": {
         const from = Number(b.dataset.m);
-        withData((d, now) => answerNudge(d, b.dataset.key, "done", now), { plan: false });
         const sleep = parseHM(loadAgenda().settings?.sleep, 1380) || 1380;
-        prefillJr(dateAt(b.dataset.k, Math.round((from + Math.max(sleep, from + 60)) / 2)).getTime());
+        ui.past = { day: b.dataset.k, start: hm(from), end: hm(Math.max(sleep, from + 60)), text: "" };
+        withData((d, now) => answerNudge(d, b.dataset.key, "done", now), { plan: false });
+        focusPast();
         break;
       }
       case "learn-vote":
@@ -1856,6 +1937,14 @@ function styles() {
   .agEndT{font-weight:800;font-size:15px}
   .agEndIn{font-size:22px;text-align:center;margin-top:4px}
   .agEndErr{color:#fda4af;font-size:12px}
+  .agPastM{gap:8px}
+  .agPastDays,.agPastDur{display:flex;gap:6px;flex-wrap:wrap}
+  .agPastT{display:flex;gap:8px}
+  .agPastT label{flex:1;display:flex;flex-direction:column;gap:2px;font-size:12px;opacity:.85}
+  .agPastT .agIn{font-size:18px;text-align:center}
+  .agFill{display:flex;flex-direction:column;gap:6px;margin:6px 0}
+  .agFillG{position:relative;padding:8px 28px 8px 10px;border-radius:12px;background:rgba(148,163,184,.08);border:1px dashed rgba(148,163,184,.35);font-size:13px}
+  .agFillG .agChip small{opacity:.7;margin-left:2px}
   .agRowF{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
   .agRowF label{display:flex;flex-direction:column;gap:3px;font-size:11px;opacity:.85;flex:1;min-width:90px}
   .agIn{box-sizing:border-box;width:100%;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);color:inherit;border-radius:10px;padding:8px 9px;font-size:14px;font-family:inherit}
