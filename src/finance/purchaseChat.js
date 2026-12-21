@@ -12,6 +12,7 @@
  */
 
 import { classifyProductName } from "../shopping/productGroups.js";
+import { matchProduct, isWeighed, isLoose } from "../shopping/basketEngine.js?v=2124";
 
 export const PURCHASE_MODEL = "claude-haiku-5-5";
 export const PURCHASE_CATS_KEY = "memorycarl_purchase_cats_v1";
@@ -94,6 +95,14 @@ export function parseItemLine(raw) {
   let unit = "";
   const um = s.match(UNIT_RE);
   if (um) { unit = um[1].toLowerCase(); s = s.slice(um[0].length); }
+  // Peso o volumen al final: «pan de aceitunas 150g», «queso 1/2 kg», «leche 1 l»
+  if (!um && qty === 1) {
+    const tm = s.match(/\s+(\d+(?:[.,]\d+)?|\d+\/\d+)\s*(kg|kilos?|kilogramos?|g|gr|grs|gramos?|l|lt|litros?|ml)\.?$/i);
+    if (tm) {
+      const [a, b] = tm[1].includes("/") ? tm[1].split("/").map(Number) : [Number(tm[1].replace(",", ".")), 1];
+      if (a > 0 && b > 0) { qty = a / b; unit = tm[2].toLowerCase(); s = s.slice(0, tm.index); }
+    }
+  }
   if (xQty && qty === 1) qty = xQty;
   const name = s.replace(/^de\s+/i, "").trim();
   if (!name) return null;
@@ -112,6 +121,47 @@ export function localParsePurchase(text, categories = [], learned = {}) {
     .map((it) => ({ ...it, category: localCategory(it.name, categories, learned) }));
   const tm = String(text || "").match(/\btotal\s*:?\s*(?:s\/\.?\s*)?(\d+(?:[.,]\d{1,2})?)/i);
   return { items: items.filter((it) => !/^total\b/i.test(it.name)), total: tm ? Number(tm[1].replace(",", ".")) : null, where: storeFromText(text), when: null, journalId: null, source: "local" };
+}
+
+// ─── Precios de la biblioteca ─────────────────────────────────────────────────
+
+/** Kg de una cantidad con unidad de peso («150 g» → 0.15, «1/2 kg» → 0.5); null si no es peso. */
+export function kgOf(qty, unit) {
+  const q = Number(qty) || 0;
+  const u = norm(unit).replace(/\.$/, "");
+  if (!(q > 0)) return null;
+  if (/^(kg|kilos?|kilogramos?)$/.test(u)) return q;
+  if (/^(g|gr|grs|gramos?)$/.test(u)) return q / 1000;
+  return null;
+}
+
+/**
+ * A los productos sin precio les pone el de la biblioteca: por kg × los kg escritos («pan de
+ * aceitunas 150g» con el kilo a S/ 40 → S/ 6), o precio de uno × cuántos. Lo escrito siempre manda.
+ * Marca libHint para mostrar de dónde salió el precio.
+ */
+export function fillPricesFromLibrary(items = [], products = []) {
+  const lib = (products || []).filter((p) => p && p.name && Number(p.price) > 0);
+  if (!lib.length) return items;
+  return (items || []).map((it) => {
+    if (!it || Number(it.price) > 0) return it;
+    let { qty, unit } = it;
+    let name = it.name;
+    // «Pan de aceitunas 150g» con el peso dentro del nombre
+    const tm = String(name || "").match(/\s+(\d+(?:[.,]\d+)?)\s*(kg|kilos?|g|gr|grs|gramos?)\.?$/i);
+    if (tm && !unit) { qty = Number(tm[1].replace(",", ".")); unit = tm[2]; name = name.slice(0, tm.index).trim(); }
+    const product = matchProduct(name, lib);
+    if (!product) return it;
+    const up = Number(product.price);
+    const kg = kgOf(qty, unit);
+    if (isWeighed(product)) {
+      if (!(kg > 0)) return it; // sin el peso no se sabe cuánto fue
+      return { ...it, name, qty, unit, price: round2(kg * up), libHint: `${kg < 1 ? `${Math.round(kg * 1000)} g` : `${round2(kg)} kg`} × S/ ${up.toFixed(2)}/kg` };
+    }
+    if (kg != null) return it; // pide por peso algo que en la biblioteca es por unidad: no adivinar
+    const n = Number(qty) > 0 ? Number(qty) : 1;
+    return { ...it, name, price: round2(n * up), libHint: `${n} × S/ ${up.toFixed(2)}${isLoose(product) ? " c/u" : ""}` };
+  });
 }
 
 // ─── Lugares ──────────────────────────────────────────────────────────────────
