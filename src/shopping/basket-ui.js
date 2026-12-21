@@ -20,7 +20,7 @@ import { classifyProductName, proposeGroups, groupEmoji, isGroup, GROUP_IDS } fr
 import { MEAL_TYPES, mealLabel, mealEmoji, guessMealType, runway, impact, streetPatterns, streetEntries, parseSpendIntent } from "../finance/streetFood.js";
 import { looksLikeRoutine, parseRoutineText, routinesOf, daysLabel, WEEKDAYS, ALL_DAYS } from "../finance/routines.js";
 import { loadAgenda, updateAgenda } from "../agenda/agendaStore.js";
-import { pendingPurchases, visitPrefill, linkPurchase, dismissVisit } from "../places/placesEngine.js";
+import { pendingPurchases, visitPrefill, linkPurchase, dismissVisit, movementsForVisit, linkedMovementIds, linkMovements, hmOf } from "../places/placesEngine.js?v=2126";
 import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js";
 
 const SKIPS_KEY = "memorycarl_street_skips_v1";
@@ -376,6 +376,21 @@ export function visitForPurchase(pend = pendingVisits(), pickedId = "", now = Da
   return pend.find((v) => now - (v.to ?? now) <= 12 * 3600000) || null;
 }
 
+/** Los gastos de Finanzas de ese día que pueden ser esta compra (para "🔗 Ya la anoté"). */
+function visitMovements(v, now = Date.now()) {
+  try {
+    return movementsForVisit(v, ENV.state?.financeLedger || [], { linked: linkedMovementIds(loadAgenda()), now });
+  } catch (_e) { return []; }
+}
+
+function movementRow(vid, g, primary = false) {
+  return `
+          <div class="bkVisitMov">
+            <span class="bkVisitMovTxt">${esc(g.label)}${g.count > 1 ? ` <span class="bkItemWhy">(${g.count} productos)</span>` : ""} · <b>${esc(soles(g.amount))}</b> <span class="bkItemWhy">${esc(hmOf(g.ts))}</span></span>
+            <button class="bkMiniBtn ${primary ? "bkMiniBtnOn" : ""}" data-bk-visit-link="${esc(vid)}" data-ids="${esc(g.ids.join(","))}">🔗 ${primary ? "Es esta" : "Vincular"}</button>
+          </div>`;
+}
+
 function visitsCard() {
   const pend = pendingVisits();
   if (!pend.length) return "";
@@ -391,9 +406,19 @@ function visitsCard() {
           <div class="bkVisitMain"><b>${esc(pre.label)}</b><span class="bkItemWhy">${esc(day)}${v.open ? " · todavía estás ahí" : ""}</span></div>
           <button class="bkMiniBtn" data-bk-visit-buy="${esc(v.id)}">🧾 Anotar</button>
           <button class="bkMiniBtn" data-bk-visit-no="${esc(v.id)}" title="No compré nada">No compré</button>
+        </div>${(() => {
+          const movs = visitMovements(v, now);
+          if (!movs.length) return "";
+          const best = movs[0].storeMatch ? movs[0] : null;
+          const rest = best ? movs.slice(1) : movs;
+          return `
+        <div class="bkVisitLinks">
+          ${best ? `<div class="bkItemWhy">¿Ya la anotaste? En Finanzas está:</div>${movementRow(v.id, best, true)}` : ""}
+          ${rest.length ? `<details class="bkVisitMore"${best ? "" : " open"}><summary class="bkItemWhy">${best ? "¿Era otro gasto?" : "¿Ya la anotaste en Finanzas? Gastos de ese día"} (${rest.length})</summary>${rest.slice(0, 8).map((g) => movementRow(v.id, g)).join("")}</details>` : ""}
         </div>`;
+        })()}`;
       }).join("")}
-      <div class="bkDueMeta">Lo sé por tu ubicación. Al guardar la compra queda vinculada a la visita: tienda, día y hora salen de ahí aunque la anotes tarde.</div>
+      <div class="bkDueMeta">Lo sé por tu ubicación. Al guardar la compra queda vinculada a la visita: tienda, día y hora salen de ahí aunque la anotes tarde. Si ya la anotaste en Finanzas, toca 🔗 en el gasto que es.</div>
     </div>`;
 }
 
@@ -1115,6 +1140,13 @@ export function wireBasket(root, ctx) {
     ctx.toast?.("Listo, esa visita ya no pide compra");
     rerender();
   }));
+  root.querySelectorAll("[data-bk-visit-link]").forEach((b) => b.addEventListener("click", () => {
+    const ids = String(b.dataset.ids || "").split(",").filter(Boolean);
+    let linked = null;
+    updateAgenda((d) => { linked = linkMovements(d, b.dataset.bkVisitLink, ids); });
+    ctx.toast?.(linked ? "🔗 Listo, la compra quedó vinculada a la visita" : "No encontré esa visita");
+    rerender();
+  }));
   root.querySelectorAll("[data-bk-visit-buy]").forEach((b) => b.addEventListener("click", () => {
     const ui = loadJson(UI_KEY, {}); ui.visitPick = b.dataset.bkVisitBuy; saveJson(UI_KEY, ui);
     // Con "Lo que falta" anotado, se arma la compra desde ahí; si no, escribes lo que compraste
@@ -1633,6 +1665,11 @@ function visitCss() {
   return `.bkVisits{border-left:4px solid #16a34a}
   .bkVisit{display:flex;align-items:center;gap:6px;padding:6px 0;border-top:1px solid rgba(100,116,139,.15)}
   .bkVisitMain{display:flex;flex-direction:column;flex:1;min-width:0}
+  .bkVisitLinks{padding:0 0 6px}
+  .bkVisitMov{display:flex;align-items:center;gap:6px;padding:4px 0 4px 8px;border-left:2px solid rgba(22,163,74,.35);margin:3px 0}
+  .bkVisitMovTxt{flex:1;min-width:0;font-size:13px;overflow-wrap:anywhere}
+  .bkVisitMore summary{cursor:pointer;padding:2px 0}
+  .bkMiniBtn.bkMiniBtnOn{background:#16a34a;color:#fff;border-color:#16a34a}
   .bkVisitChip{background:rgba(22,163,74,.1);border-radius:10px;padding:6px 8px;font-size:13px;justify-content:space-between}`;
 }
 

@@ -95,7 +95,7 @@ import { createMealBundle, consumeMealPortion, getActiveMealInventory, loadMealB
 import { generateDailyBriefing, buildDailyFlowContext, computeDailyLiquidity, getLimaDate, getLimaDateString } from "./services/dailyFlowEngine.js";
 import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
-import { renderBasket, wireBasket } from "./shopping/basket-ui.js?v=2124";
+import { renderBasket, wireBasket } from "./shopping/basket-ui.js?v=2126";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
 import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
 import { uploadStatsToday, fmtBytes } from "./services/syncTransfer.js";
@@ -108,7 +108,8 @@ import {
   PURCHASE_MODEL, PURCHASE_CATS_KEY, buildPurchasePrompt, parsePurchaseReply, localParsePurchase, resolveMoment, fillPricesFromLibrary,
   splitByCategory, splitByItem, itemsSummary, itemsTotal, allPriced, itemLabel, learnCategory, localParts,
 } from "./finance/purchaseChat.js?v=2125";
-import { loadAgenda } from "./agenda/agendaStore.js";
+import { loadAgenda, updateAgenda } from "./agenda/agendaStore.js";
+import { findPurchaseVisit, linkMovements } from "./places/placesEngine.js?v=2126";
 import { getNeuroChatSettings } from "./settings/neurochatSettings.js";
 import { STREET_CATEGORY, streetNote, runway as streetRunway } from "./finance/streetFood.js";
 import { routinesOf as routinesOfProducts } from "./finance/routines.js";
@@ -20936,17 +20937,29 @@ backdrop.querySelector('#finEntrySave')?.addEventListener('click', ()=>{
     const groups = splitByItem(c.items, amount);
     // Si José cambió a mano la categoría del formulario y todo es de una sola categoría, manda la suya
     if (groups.length === 1 && draft.category && draft.category !== groups[0].category) groups[0].category = draft.category;
+    const savedIds = [];
     for (const g of groups) {
       const gName = (store ? `${store}: ` : '') + g.name;
       const gNote = noteText ? `${gName} · ${noteText}` : gName;
-      addFinanceEntry({ ...entryPayload, amount: g.amount, category: g.category, note: gNote, items: g.items, store, journalId });
+      const saved = addFinanceEntry({ ...entryPayload, amount: g.amount, category: g.category, note: gNote, items: g.items, store, journalId });
+      if (saved?.id) savedIds.push(saved.id);
       financeAddUnifiedTransaction({ date: dateISO, amount: g.amount, direction: 'outflow', obligationId:null, sourceId, paidBy, responsibleParty, impactMode, notes: gNote, tags:[g.category] });
     }
     // Lo que José corrigió se recuerda para la próxima
     if (c.learned && Object.keys(c.learned).length) {
       try { localStorage.setItem(PURCHASE_CATS_KEY, JSON.stringify({ ...loadPurchaseCats(), ...c.learned })); } catch(_e) {}
     }
-    toast(groups.length > 1 ? `Guardado en ${groups.length} movimientos ✅` : 'Guardado ✅');
+    // 📍 Si estuviste en esa tienda ese día, la visita queda vinculada (deja de salir en "Compras por anotar")
+    let visitLinked = null;
+    if (store && savedIds.length) {
+      try {
+        updateAgenda((d) => {
+          const v = findPurchaseVisit(d, { date: dval, store });
+          if (v) visitLinked = linkMovements(d, v.id, savedIds);
+        });
+      } catch(_e) {}
+    }
+    toast((groups.length > 1 ? `Guardado en ${groups.length} movimientos ✅` : 'Guardado ✅') + (visitLinked ? ' · 📍 vinculado a tu visita' : ''));
     try { if (typeof window.neuronasRunDayUpdate === 'function') window.neuronasRunDayUpdate(); } catch(_e) {}
   }else{
     const savedEntry = addFinanceEntry(entryPayload);
