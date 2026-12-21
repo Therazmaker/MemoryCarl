@@ -25,6 +25,7 @@ import {
   detectCategory
 } from "../src/services/closetStore.js";
 import { sanitizeDetectedItems, detectClothesInPhoto } from "../src/services/closetAi.js";
+import { planWorkRotation, saveWorkConfig, loadWorkConfig, mergeWorkConfigFromCloud } from "../src/services/closetWork.js";
 
 // Mock localStorage for Node environment
 const localStorageMock = (() => {
@@ -224,6 +225,54 @@ saveClosetState([], []);
 setItemPhoto("z", null);
 assert.strictEqual(syncCalls, 2);
 delete global.window;
+
+// 23. Work rotation: 2 shirts (2 uses) + 2 pants (3 uses), Mon–Fri → one wash on Thursday night
+localStorage.clear();
+const wk = addClothingItems([
+  { name: "Camisa blanca", category: "camisa", maxUses: 2 },
+  { name: "Camisa celeste", category: "camisa", maxUses: 2 },
+  { name: "Pantalón negro", category: "pantalon" },
+  { name: "Pantalón azul", category: "pantalon" },
+  { name: "Polo negro", category: "camisa" }
+], []).items.map((i, k) => (k < 4 ? { ...i, work: true } : i));
+const plan = planWorkRotation(wk, [], { todayKey: "2026-12-21", config: { days: [1, 2, 3, 4, 5], dryNights: 1 } });
+assert.deepStrictEqual(plan.days.map(d => d.dateKey), ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"]);
+assert.ok(plan.days.every(d => d.outfit.length === 2 && d.short.length === 0));
+assert.notStrictEqual(plan.days[0].outfit[0].id, plan.days[1].outfit[0].id, "Shirts alternate");
+assert.ok(plan.days.every(d => !d.outfit.some(i => i.name === "Polo negro")), "Only work clothes are planned");
+assert.deepStrictEqual(plan.washes.map(w => w.dateKey), ["2026-12-24"]);
+assert.deepStrictEqual(plan.washes[0].items.map(i => i.name).sort(), ["Camisa blanca", "Camisa celeste"]);
+
+// 24. With 1 use per shirt it needs two washes; starting Wednesday skips the weekend
+const wk1 = wk.map(i => (i.category === "camisa" ? { ...i, maxUses: 1 } : i));
+assert.strictEqual(planWorkRotation(wk1, [], { todayKey: "2026-12-21", config: { days: [1, 2, 3, 4, 5], dryNights: 1 } }).washes.length, 2);
+const wed = planWorkRotation(wk, [], { todayKey: "2026-12-23", config: { days: [1, 2, 3, 4, 5], dryNights: 1 } });
+assert.deepStrictEqual(wed.days.map(d => d.dateKey), ["2026-12-23", "2026-12-24", "2026-12-25", "2026-12-28", "2026-12-29"]);
+
+// 25. Real state counts: a dirty shirt is not planned until it is washed
+const dirtyShirt = wk.map((i, k) => (k === 0 ? { ...i, status: "sucia", usesSinceWash: 2 } : i));
+const pd = planWorkRotation(dirtyShirt, [], { todayKey: "2026-12-21", config: { days: [1, 2, 3, 4, 5], dryNights: 1 } });
+assert.strictEqual(pd.days[0].outfit.find(i => i.category === "camisa").name, "Camisa celeste");
+assert.strictEqual(pd.washes[0].dateKey, "2026-12-22", "Celeste covers Mon and Tue; wash Tuesday night");
+
+// 26. What you already wore today is today's outfit
+const worn = wearClothingItems([wk[1].id], wk, [], "2026-12-21");
+const pw = planWorkRotation(worn.items, worn.log, { todayKey: "2026-12-21", config: { days: [1, 2, 3, 4, 5], dryNights: 1 } });
+assert.strictEqual(pw.days[0].outfit.find(i => i.category === "camisa").name, "Camisa celeste");
+
+// 26b. With 2 nights to dry, a wash only takes what is already dirty that night
+const plan2 = planWorkRotation(wk, [], { todayKey: "2026-12-21", config: { days: [1, 2, 3, 4, 5], dryNights: 2 } });
+assert.deepStrictEqual(plan2.washes.map(x => [x.dateKey, x.items.map(i => i.name)]), [["2026-12-23", ["Camisa blanca"]]]);
+assert.ok(plan2.days.every(d => d.short.length === 0));
+
+// 27. Work flag, config and cloud merge
+assert.strictEqual(updateClothingItem(wk[4].id, { work: true }, wk).find(i => i.id === wk[4].id).work, true);
+assert.strictEqual("work" in updateClothingItem(wk[0].id, { work: false }, wk)[0], false);
+saveWorkConfig({ days: [1, 3, 5], dryNights: 2 });
+assert.deepStrictEqual(loadWorkConfig().days, [1, 3, 5]);
+assert.strictEqual(mergeWorkConfigFromCloud({ days: [2], dryNights: 1, updatedAt: "2000-01-01T00:00:00Z" }), false, "Older cloud config loses");
+assert.strictEqual(mergeWorkConfigFromCloud({ days: [2], dryNights: 1, updatedAt: "2999-01-01T00:00:00Z" }), true);
+assert.deepStrictEqual(loadWorkConfig().days, [2]);
 
 void LS_CLOSET_LOG_KEY;
 console.log("✅ All Closet Store Unit Tests passed successfully!");

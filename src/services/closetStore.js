@@ -261,6 +261,9 @@ export function updateClothingItem(id, updates, currentItems) {
       updatedAt: nowIso
     };
     if (updates.color !== undefined) next.color = updates.color && getColor(updates.color) ? updates.color : "";
+    if (updates.work !== undefined) {
+      if (updates.work) next.work = true; else delete next.work;
+    }
     if (updates.note !== undefined) next.note = String(updates.note || "").trim();
     if (updates.maxUses !== undefined) {
       if (updates.maxUses === "" || updates.maxUses === null) delete next.maxUses;
