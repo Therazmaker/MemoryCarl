@@ -104,7 +104,7 @@ export function planWorkRotation(items, log = [], opts = {}) {
         dirty = max > 0 && uses >= max;
       }
       const lastDay = log.filter(l => l.itemId === it.id).reduce((m, l) => (l.dateKey > m ? l.dateKey : m), "");
-      sim.set(it.id, { item: it, max, uses, dirty, readyFrom: todayKey, lastDay });
+      sim.set(it.id, { item: it, max, uses, dirty, dirtyDay: "", readyFrom: todayKey, lastDay });
     }
   }
 
@@ -116,7 +116,8 @@ export function planWorkRotation(items, log = [], opts = {}) {
     const readyFrom = addDays(nightKey, Math.max(1, dry));
     for (const s of sim.values()) {
       // Ya que lavas, va todo lo de trabajo que esté sucio
-      if (!s.dirty) continue;
+      // Solo lo que ya está sucio esa noche (no lo que se ensucia después)
+      if (!s.dirty || String(s.dirtyDay || "") > nightKey) continue;
       if (s.washedFor === nightKey) continue;
       s.dirty = false;
       s.uses = 0;
@@ -168,7 +169,7 @@ export function planWorkRotation(items, log = [], opts = {}) {
       if (!s) continue;
       if (!(cursor === todayKey && wornToday.has(it.id))) s.uses += 1;
       s.lastDay = cursor;
-      if (s.max > 0 && s.uses >= s.max) s.dirty = true;
+      if (s.max > 0 && s.uses >= s.max) { s.dirty = true; s.dirtyDay = cursor; }
     }
     days.push({ dateKey: cursor, weekday: wd, outfit, wornAlready, short });
     prevWorkDay = cursor;

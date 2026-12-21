@@ -260,6 +260,11 @@ const worn = wearClothingItems([wk[1].id], wk, [], "2026-12-21");
 const pw = planWorkRotation(worn.items, worn.log, { todayKey: "2026-12-21", config: { days: [1, 2, 3, 4, 5], dryNights: 1 } });
 assert.strictEqual(pw.days[0].outfit.find(i => i.category === "camisa").name, "Camisa celeste");
 
+// 26b. With 2 nights to dry, a wash only takes what is already dirty that night
+const plan2 = planWorkRotation(wk, [], { todayKey: "2026-12-21", config: { days: [1, 2, 3, 4, 5], dryNights: 2 } });
+assert.deepStrictEqual(plan2.washes.map(x => [x.dateKey, x.items.map(i => i.name)]), [["2026-12-23", ["Camisa blanca"]]]);
+assert.ok(plan2.days.every(d => d.short.length === 0));
+
 // 27. Work flag, config and cloud merge
 assert.strictEqual(updateClothingItem(wk[4].id, { work: true }, wk).find(i => i.id === wk[4].id).work, true);
 assert.strictEqual("work" in updateClothingItem(wk[0].id, { work: false }, wk)[0], false);
