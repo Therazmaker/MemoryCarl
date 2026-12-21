@@ -73,6 +73,53 @@ export function weighedHistoryFields(line) {
   return { price: line.paid, qty: 1, weight_g: Math.round(line.kg * 1000), pricePerKg: line.pricePerKg, unit: "g", ...(line.estimated ? { weightEstimated: true } : {}) };
 }
 
+// ---- Productos sueltos (pan, queso en tajadas…): precio por unidad en la biblioteca ----
+
+/**
+ * ¿El producto se compra suelto? En la biblioteca su precio es POR UNIDAD (un pan, S/ 0.30) y lo
+ * que se anota al comprar es el TOTAL pagado (S/ 5 de pan), no el precio de uno.
+ */
+export const isLoose = (product) => Boolean(product?.loose) && !isWeighed(product);
+
+/**
+ * ¿Lo escrito parece el total de varias unidades y no el precio de una? Para productos que aún no
+ * están marcados como sueltos: "pan 5" con el pan a S/ 0.30 en la biblioteca es un total, no un
+ * pan de S/ 5 (eso dañaría la biblioteca). Con cantidad escrita ("3 leches 13.50"), es total si
+ * lo escrito entre la cantidad se parece más al precio de la biblioteca que lo escrito solo.
+ */
+export function looksLikeTotal(product, written, qtyWritten) {
+  const up = Number(product?.price) || 0;
+  const w = Number(written) || 0;
+  if (!(up > 0) || !(w > 0) || isWeighed(product)) return false;
+  const q = Number(qtyWritten) || 0;
+  if (!(q > 1)) return w >= up * 3;
+  const dist = (a) => Math.abs(Math.log(a / up));
+  return w >= up * 3 && dist(w / q) < dist(w);
+}
+
+/**
+ * Una línea suelta a partir de lo que se sepa: lo pagado, cuántos, o ambos.
+ *   - pagado + cuántos → precio real por unidad (se aprende)
+ *   - solo pagado      → cuántos estimados con el precio por unidad de la biblioteca
+ *   - solo cuántos     → lo que costó con el precio por unidad de la biblioteca
+ * @returns {{ paid: number, count: number, unitPrice: number, estimated: boolean } | null}
+ */
+export function looseLine({ unitPrice = 0, paid = 0, count = 0 } = {}) {
+  const up = Math.max(0, Number(unitPrice) || 0);
+  const pd = Math.max(0, Number(paid) || 0);
+  const c = Math.max(0, Number(count) || 0);
+  if (pd > 0 && c > 0) return { paid: round2(pd), count: round2(c), unitPrice: round2(pd / c), estimated: false };
+  // Sin precio por unidad conocido no se puede estimar cuántos: hace falta la cantidad
+  if (pd > 0) return up > 0 ? { paid: round2(pd), count: Math.max(1, Math.round(pd / up)), unitPrice: round2(up), estimated: true } : null;
+  if (c > 0 && up > 0) return { paid: round2(c * up), count: round2(c), unitPrice: round2(up), estimated: false };
+  return null;
+}
+
+/** Línea de historial suelta (compatible con lo demás): precio = lo pagado, qty 1, y aparte cuántos. */
+export function looseHistoryFields(line) {
+  return { price: line.paid, qty: 1, pieces: line.count, unitPrice: line.unitPrice, ...(line.estimated ? { piecesEstimated: true } : {}) };
+}
+
 /** Interpreta una cantidad suelta: "2", "1/2", "1.5", "dos". */
 function parseQty(tok) {
   if (tok == null) return null;
@@ -226,9 +273,18 @@ export function learnRhythm(history = [], { now = new Date(), products = [] } = 
       if (!byKey.has(k)) byKey.set(k, { key: k, name: it.name, productId: it.productId || "", category: it.category || "", buys: [] });
       // Compras por peso: la cantidad son los kg y el precio es por kg (no el total pagado)
       const wkg = Number(it.weight_g) > 0 ? Number(it.weight_g) / 1000 : 0;
+      // Compras sueltas: la cantidad son las unidades y el precio es por unidad (no el total pagado).
+      // Compras viejas de un producto suelto (antes se anotaba "pan × 1 a S/ 5"): se reparten con su precio por unidad.
+      const prod = it.productId ? productById.get(it.productId) : null;
+      const paidAll = (Number(it.price) || 0) * (Number(it.qty) || 1);
+      const loosePrice = Number(it.unitPrice) || (isLoose(prod) ? Number(prod.price) || 0 : 0);
+      const pieces = Number(it.pieces) > 0 ? Number(it.pieces)
+        : (!wkg && isLoose(prod) && loosePrice > 0 && paidAll >= loosePrice * 3 ? paidAll / loosePrice : 0);
       const buy = wkg
         ? { qty: Math.max(0.01, wkg * (Number(it.qty) || 1)), price: Number(it.pricePerKg) || (Number(it.price) || 0) / wkg }
-        : { qty: Math.max(0.01, Number(it.qty) || 1), price: Number(it.price) || 0 };
+        : pieces
+          ? { qty: Math.max(0.01, pieces), price: loosePrice || paidAll / pieces }
+          : { qty: Math.max(0.01, Number(it.qty) || 1), price: Number(it.price) || 0 };
       byKey.get(k).buys.push({ t: day.getTime(), ...buy, buyer: entry.buyer || "" });
     }
   }
@@ -330,6 +386,8 @@ export function analyzeList(parsed = [], { products = [], rhythm = new Map() } =
     const paidWritten = weighed && written ? written : 0;
     let price;
     let qty;
+    let loose = null;
+    let looseGuess = false;
     if (weighed) {
       // Por peso: los kg escritos mandan ("500 g" → 0.5); si solo dice lo pagado, se estiman
       const kgWritten = kgFromWritten(p.qty, p.unit);
@@ -338,6 +396,18 @@ export function analyzeList(parsed = [], { products = [], rhythm = new Map() } =
       else if (paidWritten && perKg) { qty = round3(paidWritten / perKg); price = perKg; }
       else if (paidWritten) { qty = 1; price = paidWritten; } // sin precio por kg: al guardar pide los kg
       else { qty = kgWritten ?? stat?.avgQty ?? 1; price = perKg; }
+    } else if (product && (isLoose(product) || looksLikeTotal(product, written, p.qty))) {
+      // Suelto: lo escrito es lo pagado (S/ 5 de pan), salvo que sea el precio de uno ("pan x10 a 0.30")
+      const up = ppk || stat?.lastPrice || 0;
+      const perUnit = written && up > 0 && written < up * 2 && Number(p.qty) > 1;
+      loose = looseLine({
+        unitPrice: up,
+        paid: written ? (perUnit ? written * p.qty : written) : 0,
+        count: p.qty || (written ? 0 : stat?.avgQty || 1),
+      });
+      if (loose) { looseGuess = !isLoose(product); qty = 1; price = loose.paid; }
+      else { qty = 1; price = written; } // sin precio por unidad: al guardar pide cuántos
+      if (!loose && written) loose = { paid: round2(written), count: 0, unitPrice: 0, estimated: true };
     } else {
       price = written || ppk || stat?.lastPrice || 0;
       qty = written ? (p.qty || 1) : (p.qty || stat?.avgQty || 1);
@@ -359,6 +429,8 @@ export function analyzeList(parsed = [], { products = [], rhythm = new Map() } =
     } else {
       reason = written && !product ? "Precio que escribiste (lo agrego a la biblioteca al guardar)" : stat ? "Todavía aprendo su ritmo" : "Primera vez que lo veo en una compra";
     }
+    if (loose?.count) reason = `${loose.estimated ? "≈ " : ""}${loose.count} × S/ ${loose.unitPrice.toFixed(2)} c/u${reason ? ` · ${reason}` : ""}`;
+    else if (loose) reason = `Pagaste S/ ${loose.paid.toFixed(2)}: dime cuántos al guardar para saber el precio de uno`;
     return {
       id: `li${i}`,
       name,
@@ -372,6 +444,7 @@ export function analyzeList(parsed = [], { products = [], rhythm = new Map() } =
       ...(weighed && kgFromWritten(p.qty, p.unit) != null ? { kgWritten: true } : {}),
       ...(paidWritten ? { paid: round2(paidWritten) } : {}),
       ...(written ? { writtenPrice: true } : {}),
+      ...(loose ? { loose: true, paid: loose.paid, pieces: loose.count, upp: loose.unitPrice, ...(loose.estimated ? { piecesEstimated: true } : {}), ...(looseGuess ? { looseGuess: true } : {}) } : {}),
       price: round2(price),
       line: round2(price * qty),
       group,

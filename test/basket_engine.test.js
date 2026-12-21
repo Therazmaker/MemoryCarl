@@ -207,3 +207,45 @@ test("lista: 'Pepsi 5.5' (decimales sin unidad) es precio; '2kg' y 'huevos 12' s
   // Con precios en la lista, el entero suelto también es precio ("Queso 9", "Nutella 8")
   assert.deepEqual(parseListText("Pepsi 5.5\nQueso 9\nNutella 8").map((x) => [x.name, x.qty, x.price]), [["Pepsi", null, 5.5], ["Queso", null, 9], ["Nutella", null, 8]]);
 });
+
+test("sueltos: lo anotado es el total y la biblioteca guarda el precio de uno", async () => {
+  const { looseLine, looksLikeTotal } = await import("../src/shopping/basketEngine.js");
+  const lib = [{ id: "pan", name: "Pan francés", price: 0.3, loose: true }, { id: "queso", name: "Queso fresco", price: 1.5 }, { id: "leche", name: "Leche Gloria", price: 4.5 }];
+  // "pan 5 soles": S/ 5 en total, ≈17 panes a S/ 0.30
+  let it = analyzeList(parseListText("pan frances 5 soles"), { products: lib }).items[0];
+  assert.equal(it.loose, true);
+  assert.equal(it.line, 5);
+  assert.equal(it.pieces, 17);
+  assert.equal(it.upp, 0.3);
+  assert.equal(it.piecesEstimated, true);
+  // Con cuántos: aprende el precio real de uno
+  it = analyzeList(parseListText("15 pan frances a 5 soles"), { products: lib }).items[0];
+  assert.equal(it.line, 5);
+  assert.equal(it.pieces, 15);
+  assert.equal(it.upp, 0.33);
+  // Precio de uno escrito con cantidad: no se toma como total
+  it = analyzeList(parseListText("pan frances x10 a 0.30"), { products: lib }).items[0];
+  assert.equal(it.line, 3);
+  // No marcado como suelto, pero S/ 6 de queso con el queso a S/ 1.50: es un total
+  it = analyzeList(parseListText("queso fresco 6 soles"), { products: lib }).items[0];
+  assert.equal(it.loose, true);
+  assert.equal(it.looseGuess, true);
+  assert.equal(it.line, 6);
+  // Un precio normal no cambia
+  it = analyzeList(parseListText("leche gloria 4.80 soles"), { products: lib }).items[0];
+  assert.ok(!it.loose);
+  assert.equal(it.line, 4.8);
+  assert.equal(looksLikeTotal(lib[2], 4.8, null), false);
+  assert.deepEqual(looseLine({ unitPrice: 0, paid: 5 }), null);
+});
+
+test("sueltos: el ritmo cuenta unidades, también en compras viejas anotadas como total", () => {
+  const lib = [{ id: "pan", name: "Pan", price: 0.3, loose: true }];
+  const h = [
+    { date: "2026-12-01", items: [{ name: "Pan", productId: "pan", price: 6, qty: 1 }] },
+    { date: "2026-12-03", items: [{ name: "Pan", productId: "pan", price: 5, qty: 1, pieces: 18, unitPrice: 0.28 }] },
+  ];
+  const r = learnRhythm(h, { products: lib, now: new Date("2026-12-04T12:00:00") }).get("p:pan");
+  assert.equal(r.avgQty, 19);
+  assert.equal(r.lastPrice, 0.3);
+});

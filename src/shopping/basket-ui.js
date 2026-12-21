@@ -9,7 +9,7 @@
  * - Preguntas libres van a Claude con el contexto de lo aprendido.
  */
 
-import { parseListText, learnRhythm, weeklyMinimum, analyzeList, weeklySpend, categorySpend, matchProduct, isWeighed, weighedLine, weighedHistoryFields } from "./basketEngine.js";
+import { parseListText, learnRhythm, weeklyMinimum, analyzeList, weeklySpend, categorySpend, matchProduct, isWeighed, weighedLine, weighedHistoryFields, isLoose, looseLine, looseHistoryFields } from "./basketEngine.js?v=2124";
 import { enrichProductData } from "./productIntelligence.js";
 import { callClaude } from "./shoppingAi.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
@@ -446,8 +446,8 @@ function analysisCard(msg) {
         ${items.map((it) => d.editing === it.id && !d.saved ? `
           <div class="bkItem bkItemEdit" data-edit-row="${esc(msg.id)}" data-item="${esc(it.id)}">
             <input class="bkInput" data-e="name" value="${esc(it.name)}" aria-label="Producto"/>
-            <input class="bkInput bkNum" type="number" step="0.01" min="0" data-e="qty" value="${esc(it.qty || 1)}" aria-label="Cantidad"/>
-            <input class="bkInput bkNum" type="number" step="0.01" min="0" data-e="price" value="${esc(it.weighed && it.paid ? it.paid : (it.price || ""))}" placeholder="${it.weighed ? "Pagué S/" : "S/ c/u"}" aria-label="Precio"/>
+            <input class="bkInput bkNum" type="number" step="0.01" min="0" data-e="qty" value="${esc(it.loose ? (it.pieces && !it.piecesEstimated ? it.pieces : "") : (it.qty || 1))}" placeholder="${it.loose ? "¿cuántos?" : ""}" aria-label="Cantidad"/>
+            <input class="bkInput bkNum" type="number" step="0.01" min="0" data-e="price" value="${esc((it.weighed || it.loose) && it.paid ? it.paid : (it.price || ""))}" placeholder="${it.weighed || it.loose ? "Pagué S/" : "S/ c/u"}" aria-label="Precio"/>
             <button class="bkMiniBtn" data-e-save>✓</button><button class="bkMiniBtn" data-e-cancel>✕</button>
             <div class="bkLibPick">
               <span>📦 Es de la biblioteca:</span>
@@ -458,7 +458,7 @@ function analysisCard(msg) {
           <label class="bkItem ${off.has(it.id) ? "bkItemOff" : ""}">
             <input type="checkbox" data-bk-toggle="${esc(msg.id)}" data-item="${esc(it.id)}" ${off.has(it.id) ? "" : "checked"} ${d.saved ? "disabled" : ""}/>
             <div class="bkItemMain">
-              <div class="bkItemName">${esc(it.name)}${it.qty && it.qty !== 1 ? ` <span class="bkQty">× ${esc(it.qty)}${esc(it.unit ? ` ${it.unit}` : "")}</span>` : ""}</div>
+              <div class="bkItemName">${esc(it.name)}${it.loose && it.pieces ? ` <span class="bkQty">× ${it.piecesEstimated ? "≈" : ""}${esc(it.pieces)}</span>` : it.qty && it.qty !== 1 ? ` <span class="bkQty">× ${esc(it.qty)}${esc(it.unit ? ` ${it.unit}` : "")}</span>` : ""}</div>
               <div class="bkItemWhy">${esc(it.reason)}</div>
             </div>
             <div class="bkItemPrice">${it.price ? esc(soles(it.price * it.qty)) : "—"}</div>
@@ -580,6 +580,12 @@ function buyForm(msg, ctx) {
         <input class="bkInput bkNum" type="number" step="0.001" min="0" data-f="kg" placeholder="¿kg?" value="${it.kgWritten ? esc(it.qty) : ""}" aria-label="Kilos (si lo sabes)"/>
         <input class="bkInput bkNum" type="number" step="0.01" min="0" data-f="paid" placeholder="Pagué S/" value="${esc(it.paid || "")}" aria-label="Lo que pagaste"/>
         <span class="bkWeighHint" data-weigh-hint>${(it.ppk ?? it.price) ? `Pon lo que pagaste; los kg son opcionales (S/ ${esc(it.ppk ?? it.price)}/kg)` : "Pon lo que pagaste y los kg para aprender el precio por kg"}</span>
+      </div>` : it.loose ? `
+      <div class="bkFormItem bkWeighed bkLoose" data-item="${esc(it.id)}" data-upp="${esc(it.upp || 0)}">
+        <span class="bkFormName">${esc(it.name)} <span class="bkQty">suelto</span></span>
+        <input class="bkInput bkNum" type="number" step="1" min="0" data-f="count" placeholder="¿cuántos?" value="${it.pieces && !it.piecesEstimated ? esc(it.pieces) : ""}" aria-label="Cuántos (si lo sabes)"/>
+        <input class="bkInput bkNum" type="number" step="0.01" min="0" data-f="paid" placeholder="Pagué S/" value="${esc(it.paid || "")}" aria-label="Lo que pagaste en total"/>
+        <span class="bkWeighHint" data-loose-hint>${it.upp ? `Pon lo que pagaste en total; cuántos es opcional (S/ ${esc(Number(it.upp).toFixed(2))} c/u)` : "Pon lo que pagaste y cuántos, para aprender el precio de uno"}</span>
       </div>` : `
       <div class="bkFormItem" data-item="${esc(it.id)}">
         <input class="bkInput bkFormName" data-f="name" value="${esc(it.name)}" aria-label="Producto"/>
@@ -614,6 +620,11 @@ function purchaseEditor(e) {
       <div class="bkFormItem bkEdItem" data-idx="${i}" data-weighed="1">
         <span class="bkFormName">${esc(it.name)} <span class="bkQty">${it.weightEstimated ? "≈" : ""}kg · pagado</span></span>
         <input class="bkInput bkNum" type="number" step="0.001" min="0" data-f="kg" value="${it.weightEstimated ? "" : esc(Number(it.weight_g) / 1000)}" placeholder="${esc(Math.round(Number(it.weight_g)) / 1000)}" aria-label="Kilos"/>
+        <span class="bkPriceCell"><input class="bkInput bkNum" type="number" step="0.01" min="0" data-f="price" value="${esc(it.price ?? 0)}" aria-label="Pagado"/><button class="bkX" data-bk-rmitem="${i}" title="Quitar">✕</button></span>
+      </div>` : Number(it.pieces) > 0 ? `
+      <div class="bkFormItem bkEdItem" data-idx="${i}" data-loose="1">
+        <span class="bkFormName">${esc(it.name)} <span class="bkQty">${it.piecesEstimated ? "≈" : ""}${esc(it.pieces)} u · pagado</span></span>
+        <input class="bkInput bkNum" type="number" step="1" min="0" data-f="count" value="${it.piecesEstimated ? "" : esc(it.pieces)}" placeholder="${esc(it.pieces)}" aria-label="Cuántos"/>
         <span class="bkPriceCell"><input class="bkInput bkNum" type="number" step="0.01" min="0" data-f="price" value="${esc(it.price ?? 0)}" aria-label="Pagado"/><button class="bkX" data-bk-rmitem="${i}" title="Quitar">✕</button></span>
       </div>` : `
       <div class="bkFormItem bkEdItem" data-idx="${i}">
@@ -684,7 +695,7 @@ export function renderBasket(state, env = {}) {
         <div><div class="bkTitle">🧺 La Canasta</div><div class="bkSub">Pega la lista, yo aprendo cómo compran</div></div>
       </div>
       <div class="bkTabs"><button class="bkTab bkTabOn" data-bk-view="chat">💬 Chat</button><button class="bkTab" data-bk-view="purchases">🧾 Compras guardadas (${(state.shoppingHistory || []).length})</button></div>
-      <datalist id="bkLibList">${(state.products || []).filter((p) => p && p.name).slice(0, 500).map((p) => `<option value="${esc(p.name)}">${esc(soles(p.price))}${/kg|kilo/i.test(String(p.unit || "")) ? "/kg" : ""}</option>`).join("")}</datalist>
+      <datalist id="bkLibList">${(state.products || []).filter((p) => p && p.name).slice(0, 500).map((p) => `<option value="${esc(p.name)}">${esc(soles(p.price))}${/kg|kilo/i.test(String(p.unit || "")) ? "/kg" : p.loose ? " c/u" : ""}</option>`).join("")}</datalist>
       ${visitsCard()}
       ${missingCard()}
       ${paydayCard(moneyNow(L))}
@@ -823,6 +834,17 @@ export function wireBasket(root, ctx) {
       const readRows = () => box.querySelectorAll(".bkEdItem").forEach((row) => {
         const it = draft.items[Number(row.dataset.idx)];
         if (!it) return;
+        if (row.dataset.loose) {
+          // Suelto: precio = lo pagado; los cuántos escritos son reales, si no se estiman
+          const paid = Math.max(0, Number(row.querySelector('[data-f="price"]').value) || 0);
+          const product = (state.products || []).find((p) => p.id === it.productId);
+          const line = looseLine({ unitPrice: Number(it.unitPrice) || Number(product?.price) || 0, paid, count: row.querySelector('[data-f="count"]').value });
+          if (line) {
+            const { piecesEstimated: _drop, ...rest } = it;
+            Object.assign(it, { ...rest, ...looseHistoryFields(line) });
+          } else { it.price = paid; it.qty = 1; }
+          return;
+        }
         if (row.dataset.weighed) {
           // Por peso: precio = lo pagado; los kg escritos son reales, si no se estiman
           const paid = Math.max(0, Number(row.querySelector('[data-f="price"]').value) || 0);
@@ -858,6 +880,17 @@ export function wireBasket(root, ctx) {
         // Si es la compra más reciente de un producto, el precio corregido pasa a la biblioteca
         const before = new Map((target.items || []).map((it) => [it.id, Number(it.price) || 0]));
         for (const it of draft.items) {
+          if (Number(it.pieces) > 0) {
+            // Suelto: solo se aprende el precio por unidad si se sabe cuántos (y nunca el total pagado)
+            if (!it.productId || it.piecesEstimated || !(it.unitPrice > 0)) continue;
+            const newerL = (state.shoppingHistory || []).some((h) => h.id !== target.id && String(h.date) > String(target.date) && (h.items || []).some((x) => x.productId === it.productId));
+            const prodL = (state.products || []).find((p) => p.id === it.productId);
+            if (newerL || !prodL || Math.abs(Number(prodL.price || 0) - it.unitPrice) < 0.01) continue;
+            prodL.history = Array.isArray(prodL.history) ? prodL.history : [];
+            prodL.history.push({ price: prodL.price, date: new Date().toISOString() });
+            prodL.price = it.unitPrice;
+            continue;
+          }
           if (Number(it.weight_g) > 0) {
             // Por peso: solo se aprende el precio por kg si los kg son reales
             if (!it.productId || it.weightEstimated || !(it.pricePerKg > 0)) continue;
@@ -870,6 +903,7 @@ export function wireBasket(root, ctx) {
             continue;
           }
           if (!it.productId || before.get(it.id) === it.price || !(it.price > 0)) continue;
+          if (isLoose((state.products || []).find((p) => p.id === it.productId))) continue; // un total viejo no es el precio de uno
           const newer = (state.shoppingHistory || []).some((h) => h.id !== target.id && String(h.date) > String(target.date) && (h.items || []).some((x) => x.productId === it.productId));
           const product = (state.products || []).find((p) => p.id === it.productId);
           if (newer || !product || Math.abs(Number(product.price || 0) - it.price) < 0.01) continue;
@@ -1271,7 +1305,8 @@ export function wireBasket(root, ctx) {
     });
     row.querySelector("[data-e-save]")?.addEventListener("click", () => {
       const name = row.querySelector('[data-e="name"]').value.trim();
-      const qty = Math.max(0.01, Number(row.querySelector('[data-e="qty"]').value) || 1);
+      const rawQty = Math.max(0, Number(row.querySelector('[data-e="qty"]').value) || 0);
+      const qty = Math.max(0.01, rawQty || 1);
       const price = Math.max(0, Number(row.querySelector('[data-e="price"]').value) || 0);
       const forceNew = Boolean(row.querySelector('[data-e="new"]')?.checked);
       const lib = forceNew ? null : findLib(libInput?.value);
@@ -1284,7 +1319,7 @@ export function wireBasket(root, ctx) {
           if (idx < 0) return;
           const old = m.data.items[idx];
           const paidOrUnit = price > 0 ? price : null;
-          const a = analyzeList([{ raw: lib.name, name: lib.name, qty: weighed ? null : qty, unit: "", ...(paidOrUnit ? { price: paidOrUnit } : {}) }], { products: L.products, rhythm: L.rhythm });
+          const a = analyzeList([{ raw: lib.name, name: lib.name, qty: weighed ? null : lib.loose ? (rawQty || null) : qty, unit: "", ...(paidOrUnit ? { price: paidOrUnit } : {}) }], { products: L.products, rhythm: L.rhythm });
           const fresh = a.items[0];
           if (fresh) m.data.items[idx] = { ...fresh, id: old.id, productId: lib.id, linkedByHand: true };
           delete m.data.editing;
@@ -1295,6 +1330,17 @@ export function wireBasket(root, ctx) {
       update(id, (m) => {
         const it = m.data.items.find((x) => x.id === row.dataset.item);
         if (it && forceNew) { it.forceNew = true; it.productId = ""; it.weighed = false; delete it.paid; delete it.ppk; }
+        if (it && it.loose && (forceNew || (name && name !== it.name))) {
+          for (const k of ["loose", "paid", "pieces", "upp", "piecesEstimated", "looseGuess"]) delete it[k];
+        }
+        if (it && it.loose) {
+          // Suelto: el precio es lo pagado en total; cuántos es opcional
+          const l = looseLine({ unitPrice: it.upp, paid: price, count: rawQty });
+          if (l) Object.assign(it, { paid: l.paid, pieces: l.count, upp: l.unitPrice, qty: 1, price: l.paid, line: l.paid, piecesEstimated: l.estimated, writtenPrice: true });
+          else if (price > 0) Object.assign(it, { paid: Math.round(price * 100) / 100, pieces: 0, qty: 1, price: Math.round(price * 100) / 100, line: Math.round(price * 100) / 100 });
+          delete m.data.editing;
+          return;
+        }
         if (it) {
           if (name && name !== it.name) { it.name = name; it.written = name; it.productId = ""; }
           it.qty = qty;
@@ -1316,7 +1362,8 @@ export function wireBasket(root, ctx) {
     update(b.dataset.bkAddmissing, (m) => {
       const parsed = [...m.data.items.map((it) => ({ raw: it.written, name: it.written, qty: it.qty, unit: it.unit,
           // Por peso, lo escrito es lo pagado (no el precio por kg)
-          ...(it.weighed && it.paid ? { price: it.paid } : it.writtenPrice && !it.weighed ? { price: it.price } : {}) })),
+          ...(it.loose ? { qty: it.pieces && !it.piecesEstimated ? it.pieces : null } : {}),
+          ...((it.weighed || it.loose) && it.paid ? { price: it.paid } : it.writtenPrice && !it.weighed ? { price: it.price } : {}) })),
         ...m.data.missing.map((x) => ({ raw: x.name, name: x.name, qty: x.qty, unit: "" }))];
       const a = analyzeList(parsed, { products: L.products, rhythm: L.rhythm });
       m.data = { ...a, missing: [], off: [], ...(m.data.prefill ? { prefill: m.data.prefill } : {}), ...(m.data.brain ? { brain: m.data.brain } : {}) };
@@ -1332,7 +1379,19 @@ export function wireBasket(root, ctx) {
     box.hidden = false;
     b.hidden = true;
     // Por peso: muestra al momento cuántos kg salen de lo pagado (o el precio real por kg)
-    box.querySelectorAll(".bkWeighed").forEach((row) => {
+    box.querySelectorAll(".bkLoose").forEach((row) => {
+      const hint = row.querySelector("[data-loose-hint]");
+      const upd = () => {
+        const l = looseLine({ unitPrice: Number(row.dataset.upp) || 0, paid: row.querySelector('[data-f="paid"]').value, count: row.querySelector('[data-f="count"]').value });
+        if (!hint) return;
+        if (!l) { if (Number(row.querySelector('[data-f="paid"]').value) > 0) hint.textContent = "Sin precio por unidad todavía: pon también cuántos"; return; }
+        hint.textContent = l.estimated
+          ? `≈ ${l.count} a S/ ${l.unitPrice.toFixed(2)} c/u (estimado)`
+          : `${l.count} · S/ ${l.paid} · S/ ${l.unitPrice.toFixed(2)} c/u${Math.abs(l.unitPrice - (Number(row.dataset.upp) || 0)) > 0.009 ? " (lo aprendo)" : ""}`;
+      };
+      row.querySelectorAll("input").forEach((x) => x.addEventListener("input", upd));
+    });
+    box.querySelectorAll(".bkWeighed:not(.bkLoose)").forEach((row) => {
       const hint = row.querySelector("[data-weigh-hint]");
       const upd = () => {
         const l = weighedLine({ pricePerKg: Number(row.dataset.ppk) || 0, paid: row.querySelector('[data-f="paid"]').value, kg: row.querySelector('[data-f="kg"]').value });
@@ -1372,6 +1431,10 @@ export function wireBasket(root, ctx) {
     const liveAmount = (itemId) => {
       const row = box.querySelector(`.bkFormItem[data-item="${CSS.escape(itemId)}"]`);
       if (!row) return 0;
+      if (row.classList.contains("bkLoose")) {
+        const l = looseLine({ unitPrice: Number(row.dataset.upp) || 0, paid: row.querySelector('[data-f="paid"]')?.value, count: row.querySelector('[data-f="count"]')?.value });
+        return l ? l.paid : 0;
+      }
       if (row.classList.contains("bkWeighed")) return Number(row.querySelector('[data-f="paid"]')?.value) || 0;
       return (Number(row.querySelector('[data-f="qty"]')?.value) || 1) * (Number(row.querySelector('[data-f="price"]')?.value) || 0);
     };
@@ -1411,8 +1474,41 @@ export function wireBasket(root, ctx) {
     const date = box.querySelector('[data-f="date"]')?.value || todayISO();
     const sourceListId = `basket_${id}`;
     const items = [];
+    const looseLearned = [];
     for (const it of msg.data.items.filter((x) => !off.has(x.id))) {
       const row = box.querySelector(`.bkFormItem[data-item="${CSS.escape(it.id)}"]`);
+      if (it.loose) {
+        // Suelto: lo pagado es el total; con cuántos también aprende el precio real de uno
+        const product = it.productId ? (state.products || []).find((p) => p.id === it.productId) : matchProduct(it.name, state.products || []);
+        const line = looseLine({
+          unitPrice: Number(product?.price) || it.upp,
+          paid: row?.querySelector('[data-f="paid"]')?.value,
+          count: row?.querySelector('[data-f="count"]')?.value,
+        });
+        if (!line) {
+          if (Number(row?.querySelector('[data-f="paid"]')?.value) > 0) {
+            ctx.toast?.(`Pon también cuántos ${product?.name || it.name}: aún no sé el precio de uno.`);
+            return;
+          }
+          continue;
+        }
+        if (product && !line.estimated && line.unitPrice > 0 && Math.abs(Number(product.price || 0) - line.unitPrice) > 0.009) {
+          product.history = Array.isArray(product.history) ? product.history : [];
+          product.history.push({ price: product.price, date: new Date().toISOString() });
+          product.price = line.unitPrice;
+        }
+        // Se anotó el total de varios: la biblioteca lo recuerda como suelto y no pisa el precio de uno
+        if (product && !product.loose && it.looseGuess) {
+          product.loose = true;
+          if (!/kg|kilo/i.test(String(product.unit || ""))) product.unit = "u";
+          looseLearned.push(`${product.name} (S/ ${Number(product.price).toFixed(2)} c/u)`);
+        }
+        items.push({
+          id: ctx.uid("i"), srcId: it.id, name: product?.name || it.name, bought: true, ...looseHistoryFields(line),
+          productId: product?.id || "", category: groupOfItem({ productId: product?.id, name: product?.name || it.name, category: it.category }, state.products || []), essential: Boolean(product?.essential), unit: "u", sourceListId,
+        });
+        continue;
+      }
       if (it.weighed) {
         // Por peso: basta con lo pagado; con los kg también aprende el precio real por kg
         const product = it.productId ? (state.products || []).find((p) => p.id === it.productId) : matchProduct(it.name, state.products || []);
@@ -1528,7 +1624,7 @@ export function wireBasket(root, ctx) {
     const mfText = mf.removed.length ? ` Taché de “Lo que falta”: ${mf.removed.join(", ")}.` : "";
     push({ role: "carl", type: "text", text: `Listo, guardé la compra (${soles(total)}). Con esto ya conozco mejor su ritmo.${extra}${mfText}` });
     ctx.persist();
-    ctx.toast?.("🧺 Compra guardada");
+    ctx.toast?.(looseLearned.length ? `🧺 Compra guardada · 🥖 Anoté el total, no el precio de uno: ${looseLearned.join(", ")} quedan como sueltos en la biblioteca` : "🧺 Compra guardada");
     rerender();
   };
 }
