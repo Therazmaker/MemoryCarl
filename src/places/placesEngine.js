@@ -237,15 +237,20 @@ export function visitPrefill(v, now = Date.now()) {
  * La visita que corresponde a una compra que estás anotando: la elegida, o la de ese día cuya
  * tienda se llama parecido, o la única de ese día.
  */
-export function findPurchaseVisit(d, { visitId = "", date = "", store = "" } = {}, now = Date.now()) {
+export function findPurchaseVisit(d, { visitId = "", date = "", store = "", ts = NaN } = {}, now = Date.now()) {
   const pend = pendingPurchases(d, { now, days: 30 });
   if (visitId) return pend.find((v) => v.id === visitId) || null;
   const sameDay = pend.filter((v) => dayKey(visitEnd(v, now)) === date || dayKey(v.from) === date);
   if (!sameDay.length) return null;
   const s = norm(store);
   if (s) {
-    const named = sameDay.find((v) => { const n = norm(v.spot?.name); return n && (n.includes(s) || s.includes(n)); });
-    if (named) return named;
+    const named = sameDay.filter((v) => { const n = norm(v.spot?.name); return n && (n.includes(s) || s.includes(n)); });
+    if (named.length === 1) return named[0];
+    // Dos visitas a la misma cadena ese día: la más cercana a la hora de la compra, o ninguna
+    if (named.length > 1) {
+      if (!Number.isFinite(ts)) return null;
+      return named.reduce((a, b) => (Math.abs(visitEnd(b, now) - ts) < Math.abs(visitEnd(a, now) - ts) ? b : a));
+    }
     // Escribiste otra tienda: no se adivina
     return null;
   }
@@ -305,7 +310,7 @@ export function movementsForVisit(v, movements = [], { linked = new Set(), now =
     if (linked.has(m.id) || m.weekExcluded) continue;
     const ts = movementTs(m);
     if (!Number.isFinite(ts) || !days.has(dayKey(ts))) continue;
-    const key = m.store || (Array.isArray(m.items) && m.items.length) ? `${m.store || ""}|${m.date}|${m.journalId || ""}` : m.id;
+    const key = m.store || (Array.isArray(m.items) && m.items.length) ? `${m.store || ""}|${m.date}|${m.journalId || ""}|${m.sourceListId || ""}` : m.id;
     let g = groups.get(key);
     if (!g) {
       g = { key, ids: [], amount: 0, count: 0, ts, store: m.store || "", names: [], storeMatch: false };

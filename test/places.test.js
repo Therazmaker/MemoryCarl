@@ -162,3 +162,28 @@ test("ya la anoté: los gastos de Finanzas de ese día se ofrecen y se vinculan 
   assert.deepEqual([...linkedMovementIds(d)], ["m1", "m2"]);
   assert.deepEqual(movementsForVisit(visit, ledger, { now, linked: linkedMovementIds(d) }).map((g) => g.ids), [["m3"]]);
 });
+
+test("dos visitas a la misma cadena el mismo día: se elige por la hora de la compra, sin hora ninguna", () => {
+  const d = empty();
+  saveSpot(d, { name: "Tambo Benavides", kind: "store", ...TOTTUS });
+  saveSpot(d, { name: "Tambo Larco", kind: "store", ...HOME });
+  applyVisit(d, { vid: "v_a", ...TOTTUS, from: at(9, 0), to: at(9, 5) });
+  applyVisit(d, { vid: "v_b", ...HOME, from: at(19, 0), to: at(19, 5) });
+  const now = at(21);
+  assert.equal(findPurchaseVisit(d, { date: "2026-12-15", store: "Tambo" }, now), null);
+  assert.equal(findPurchaseVisit(d, { date: "2026-12-15", store: "Tambo", ts: at(9, 10) }, now)?.id, "v_a");
+  assert.equal(findPurchaseVisit(d, { date: "2026-12-15", store: "Tambo", ts: at(18, 50) }, now)?.id, "v_b");
+});
+
+test("dos compras de la Canasta a la misma hora y tienda no se juntan", async () => {
+  const { movementsForVisit } = await import("../src/places/placesEngine.js");
+  const d = empty();
+  saveSpot(d, { name: "Tottus", kind: "store", ...TOTTUS });
+  applyVisit(d, { vid: "v_t", ...TOTTUS, from: at(10, 0), to: at(10, 20) });
+  const visit = pendingPurchases(d, { now: at(21) })[0];
+  const ledger = [
+    { id: "x1", type: "expense", amount: 20, date: "2026-12-15T12:00:00", store: "Tottus", sourceListId: "l1" },
+    { id: "x2", type: "expense", amount: 30, date: "2026-12-15T12:00:00", store: "Tottus", sourceListId: "l2" },
+  ];
+  assert.equal(movementsForVisit(visit, ledger, { now: at(21) }).length, 2);
+});

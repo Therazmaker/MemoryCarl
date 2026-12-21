@@ -20954,7 +20954,7 @@ backdrop.querySelector('#finEntrySave')?.addEventListener('click', ()=>{
     if (store && savedIds.length) {
       try {
         updateAgenda((d) => {
-          const v = findPurchaseVisit(d, { date: dval, store });
+          const v = findPurchaseVisit(d, { date: dval, store, ts: new Date(dateISO).getTime() });
           if (v) visitLinked = linkMovements(d, v.id, savedIds);
         });
       } catch(_e) {}
