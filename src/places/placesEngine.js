@@ -7,7 +7,7 @@
  * Aquí se guardan en Mi Día (agenda), junto con los lugares que le enseñas en el mapa:
  *
  *   spots:  [{ id, name, kind, lat, lng, r, ts, updatedAt, deleted? }]           ← lo que le enseñaste
- *   visits: [{ id: vid, ts: from, from, to|null, lat, lng, acc, spotId?, purchaseId?, dismissed?, updatedAt }]
+ *   visits: [{ id: vid, ts: from, from, to|null, lat, lng, acc, spotId?, purchaseId?, movementIds?, dismissed?, updatedAt }]
  *
  * Con eso:
  * - Mi Día sabe solo si estás en casa, en el trabajo o en la calle.
@@ -237,15 +237,20 @@ export function visitPrefill(v, now = Date.now()) {
  * La visita que corresponde a una compra que estás anotando: la elegida, o la de ese día cuya
  * tienda se llama parecido, o la única de ese día.
  */
-export function findPurchaseVisit(d, { visitId = "", date = "", store = "" } = {}, now = Date.now()) {
+export function findPurchaseVisit(d, { visitId = "", date = "", store = "", ts = NaN } = {}, now = Date.now()) {
   const pend = pendingPurchases(d, { now, days: 30 });
   if (visitId) return pend.find((v) => v.id === visitId) || null;
   const sameDay = pend.filter((v) => dayKey(visitEnd(v, now)) === date || dayKey(v.from) === date);
   if (!sameDay.length) return null;
   const s = norm(store);
   if (s) {
-    const named = sameDay.find((v) => { const n = norm(v.spot?.name); return n && (n.includes(s) || s.includes(n)); });
-    if (named) return named;
+    const named = sameDay.filter((v) => { const n = norm(v.spot?.name); return n && (n.includes(s) || s.includes(n)); });
+    if (named.length === 1) return named[0];
+    // Dos visitas a la misma cadena ese día: la más cercana a la hora de la compra, o ninguna
+    if (named.length > 1) {
+      if (!Number.isFinite(ts)) return null;
+      return named.reduce((a, b) => (Math.abs(visitEnd(b, now) - ts) < Math.abs(visitEnd(a, now) - ts) ? b : a));
+    }
     // Escribiste otra tienda: no se adivina
     return null;
   }
@@ -258,6 +263,82 @@ export function linkPurchase(d, { visitId = "", date = "", store = "", purchaseI
   if (!found || !purchaseId) return null;
   const v = (d.visits || []).find((x) => x && x.id === found.id);
   v.purchaseId = purchaseId;
+  v.updatedAt = now;
+  return v;
+}
+
+// ---------- 🔗 La compra ya estaba anotada en Finanzas ----------
+
+/** La hora de un movimiento de Finanzas (fecha local "YYYY-MM-DDTHH:MM", ISO con Z, o solo el día). */
+export function movementTs(m) {
+  const raw = String(m?.date || "");
+  if (!raw) return NaN;
+  return new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T12:00:00` : raw).getTime();
+}
+
+const STORE_STOP = new Set(["el", "la", "los", "las", "de", "del", "tienda", "market", "super", "supermercado", "mercado", "minimarket"]);
+const storeWords = (t) => norm(t).split(" ").filter((w) => w.length >= 3 && !STORE_STOP.has(w));
+
+/** ¿El texto (tienda o nota del movimiento) nombra esta tienda? "Tambo: pan" ↔ "Tambo Benavides". */
+export function storeMatches(spotName, text) {
+  const a = storeWords(spotName);
+  const b = new Set(storeWords(text));
+  return a.length > 0 && a.some((w) => b.has(w));
+}
+
+/** Los ids de movimientos que ya están vinculados a alguna visita. */
+export function linkedMovementIds(d) {
+  const out = new Set();
+  for (const v of d?.visits || []) for (const id of (v && v.movementIds) || []) out.add(id);
+  return out;
+}
+
+/**
+ * Gastos ya anotados en Finanzas que pueden ser la compra de una visita: los del mismo día,
+ * juntando los productos de una misma compra del chat (misma tienda y hora). Primero los que
+ * nombran la tienda, luego los más cercanos a la hora de salida.
+ * @returns {Array<{ key, ids, amount, count, label, ts, storeMatch }>}
+ */
+export function movementsForVisit(v, movements = [], { linked = new Set(), now = Date.now() } = {}) {
+  if (!v) return [];
+  const end = visitEnd(v, now);
+  const days = new Set([dayKey(v.from), dayKey(end)]);
+  const spotName = v.spot?.name || "";
+  const groups = new Map();
+  for (const m of movements) {
+    if (!m || !m.id || m.deleted || m.archived || m.type !== "expense" || !(Number(m.amount) > 0)) continue;
+    if (linked.has(m.id) || m.weekExcluded) continue;
+    const ts = movementTs(m);
+    if (!Number.isFinite(ts) || !days.has(dayKey(ts))) continue;
+    const key = m.store || (Array.isArray(m.items) && m.items.length) ? `${m.store || ""}|${m.date}|${m.journalId || ""}|${m.sourceListId || ""}` : m.id;
+    let g = groups.get(key);
+    if (!g) {
+      g = { key, ids: [], amount: 0, count: 0, ts, store: m.store || "", names: [], storeMatch: false };
+      groups.set(key, g);
+    }
+    g.ids.push(m.id);
+    g.amount = Math.round((g.amount + Number(m.amount)) * 100) / 100;
+    g.count++;
+    let name = String(m.note || m.category || "").split(" · ")[0].trim();
+    if (m.store && name.startsWith(`${m.store}: `)) name = name.slice(m.store.length + 2);
+    if (name) g.names.push(name);
+    if (storeMatches(spotName, `${m.store || ""} ${m.note || ""}`)) g.storeMatch = true;
+  }
+  return [...groups.values()]
+    .map((g) => {
+      const what = g.names.slice(0, 3).join(", ") + (g.names.length > 3 ? ` y ${g.names.length - 3} más` : "");
+      return { key: g.key, ids: g.ids, amount: g.amount, count: g.count, ts: g.ts, storeMatch: g.storeMatch, label: `${g.store ? `${g.store}: ` : ""}${what || "Gasto"}` };
+    })
+    .sort((a, b) => (b.storeMatch - a.storeMatch) || (Math.abs(a.ts - end) - Math.abs(b.ts - end)));
+}
+
+/** "Ya la anoté": la visita queda vinculada a esos movimientos y deja de pedir la compra. */
+export function linkMovements(d, visitId, ids = [], now = Date.now()) {
+  const v = (d.visits || []).find((x) => x && x.id === visitId);
+  const list = (ids || []).filter(Boolean);
+  if (!v || !list.length) return null;
+  v.movementIds = list;
+  v.purchaseId = `fin:${list[0]}`;
   v.updatedAt = now;
   return v;
 }

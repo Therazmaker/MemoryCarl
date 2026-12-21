@@ -123,3 +123,67 @@ test("para la APK: geocercas con nombre, tipo y si es tienda", () => {
   assert.equal(g.shop, true);
   assert.equal(g.emoji, "🛒");
 });
+
+test("ya la anoté: los gastos de Finanzas de ese día se ofrecen y se vinculan a la visita", async () => {
+  const { movementsForVisit, linkMovements, linkedMovementIds, storeMatches, movementTs } = await import("../src/places/placesEngine.js");
+  const d = empty();
+  saveSpot(d, { name: "Tambo Benavides", kind: "store", ...TOTTUS });
+  applyVisit(d, { vid: "v_t", ...TOTTUS, from: at(10, 0), to: at(10, 6) });
+  const now = at(21);
+  const visit = pendingPurchases(d, { now })[0];
+  const ledger = [
+    // Compra del chat: dos productos, misma tienda y hora
+    { id: "m1", type: "expense", amount: 3.5, date: "2026-12-15T10:10:00", store: "Tambo", note: "Tambo: Pan", items: [{ name: "pan" }] },
+    { id: "m2", type: "expense", amount: 4, date: "2026-12-15T10:10:00", store: "Tambo", note: "Tambo: Leche", items: [{ name: "leche" }] },
+    // Otro gasto del día sin tienda
+    { id: "m3", type: "expense", amount: 12, date: "2026-12-15T09:00:00", note: "Menú" },
+    // Otro día, un ingreso y uno sin monto: no
+    { id: "m4", type: "expense", amount: 5, date: "2026-12-14T10:00:00", store: "Tambo", note: "Tambo: pan" },
+    { id: "m5", type: "income", amount: 50, date: "2026-12-15T10:00:00" },
+    { id: "m6", type: "expense", amount: 0, date: "2026-12-15T10:00:00" },
+  ];
+  assert.ok(storeMatches("Tambo Benavides", "Tambo: pan"));
+  assert.ok(!storeMatches("Tambo Benavides", "Menú"));
+  assert.equal(new Date(movementTs({ date: "2026-12-15" })).getHours(), 12);
+
+  const movs = movementsForVisit(visit, ledger, { now });
+  assert.equal(movs.length, 2);
+  assert.deepEqual(movs[0].ids, ["m1", "m2"]);
+  assert.equal(movs[0].amount, 7.5);
+  assert.equal(movs[0].count, 2);
+  assert.ok(movs[0].storeMatch);
+  assert.match(movs[0].label, /^Tambo: Pan, Leche$/);
+  assert.deepEqual(movs[1].ids, ["m3"]);
+
+  const v = linkMovements(d, "v_t", movs[0].ids, now);
+  assert.deepEqual(v.movementIds, ["m1", "m2"]);
+  assert.equal(pendingPurchases(d, { now }).length, 0);
+  // Lo ya vinculado no se vuelve a ofrecer en otra visita
+  assert.deepEqual([...linkedMovementIds(d)], ["m1", "m2"]);
+  assert.deepEqual(movementsForVisit(visit, ledger, { now, linked: linkedMovementIds(d) }).map((g) => g.ids), [["m3"]]);
+});
+
+test("dos visitas a la misma cadena el mismo día: se elige por la hora de la compra, sin hora ninguna", () => {
+  const d = empty();
+  saveSpot(d, { name: "Tambo Benavides", kind: "store", ...TOTTUS });
+  saveSpot(d, { name: "Tambo Larco", kind: "store", ...HOME });
+  applyVisit(d, { vid: "v_a", ...TOTTUS, from: at(9, 0), to: at(9, 5) });
+  applyVisit(d, { vid: "v_b", ...HOME, from: at(19, 0), to: at(19, 5) });
+  const now = at(21);
+  assert.equal(findPurchaseVisit(d, { date: "2026-12-15", store: "Tambo" }, now), null);
+  assert.equal(findPurchaseVisit(d, { date: "2026-12-15", store: "Tambo", ts: at(9, 10) }, now)?.id, "v_a");
+  assert.equal(findPurchaseVisit(d, { date: "2026-12-15", store: "Tambo", ts: at(18, 50) }, now)?.id, "v_b");
+});
+
+test("dos compras de la Canasta a la misma hora y tienda no se juntan", async () => {
+  const { movementsForVisit } = await import("../src/places/placesEngine.js");
+  const d = empty();
+  saveSpot(d, { name: "Tottus", kind: "store", ...TOTTUS });
+  applyVisit(d, { vid: "v_t", ...TOTTUS, from: at(10, 0), to: at(10, 20) });
+  const visit = pendingPurchases(d, { now: at(21) })[0];
+  const ledger = [
+    { id: "x1", type: "expense", amount: 20, date: "2026-12-15T12:00:00", store: "Tottus", sourceListId: "l1" },
+    { id: "x2", type: "expense", amount: 30, date: "2026-12-15T12:00:00", store: "Tottus", sourceListId: "l2" },
+  ];
+  assert.equal(movementsForVisit(visit, ledger, { now: at(21) }).length, 2);
+});
