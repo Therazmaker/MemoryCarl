@@ -393,6 +393,7 @@ import "./finance/neuron_financiera.js";
 import { checkMovementAnomaly } from "./finance/finance_habits.js";
 import { renderQuincenaPlanSection, quincenaPlanCardFor, renderRoadmapTab } from "./finance/finance_quincena_ui.js";
 import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js?v=2117";
+import { renderAdvisorTab } from "./finance/advisor-ui.js?v=1";
 import { computeQuincenaPlan } from "./finance/finance_quincena_plan.js";
 import { commitmentCardSpark, ensureCommitmentSparkStyles } from "./finance/finance_commitment_profile_ui.js";
 import "./sleep_radial_chart.js";
@@ -24805,6 +24806,7 @@ function viewFinance(){
   const topTabs = `
     <div class="finTopTabs">
       <button class="finTopTab ${state.financeSubTab==="main"?"active":""}" onclick="setFinanceSubTab('main')">Principal</button>
+      <button class="finTopTab ${state.financeSubTab==="advisor"?"active":""}" onclick="setFinanceSubTab('advisor')">🧭 Asesor</button>
       <button class="finTopTab ${state.financeSubTab==="movements"?"active":""}" onclick="setFinanceSubTab('movements')">Movimientos</button>
       <button class="finTopTab ${state.financeSubTab==="stats"?"active":""}" onclick="setFinanceSubTab('stats')">📊 Estadísticas</button>
       <button class="finTopTab ${state.financeSubTab==="crypto"?"active":""}" onclick="setFinanceSubTab('crypto')">🪙 Crypto / BTC</button>
@@ -25099,7 +25101,9 @@ function viewFinance(){
 
   const cryptoHtml = renderFinanceCryptoTab();
 
-  const body = (state.financeSubTab==="movements")
+  const body = (state.financeSubTab==="advisor")
+    ? renderAdvisorTab()
+    : (state.financeSubTab==="movements")
     ? movList
     : (state.financeSubTab==="reminders" ? remindersHtml
       : (state.financeSubTab==="debts" ? debtsHtml

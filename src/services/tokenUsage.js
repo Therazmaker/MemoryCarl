@@ -45,6 +45,7 @@ export const USAGE_KINDS = {
   hitos: { icon: "✨", label: "Sugerir hitos" },
   semana: { icon: "🧠", label: "Aprender la semana" },
   comidas: { icon: "🍳", label: "Desglosar comidas" },
+  asesor: { icon: "🧭", label: "Asesor financiero" },
   otro: { icon: "🔧", label: "Otros" },
 };
 
