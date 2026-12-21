@@ -109,8 +109,9 @@ export function rebuildFromPurchases({ history = [], lists = [], existing = [], 
     const k = norm(name);
     if (known.has(k)) return;
     const weighed = Number(it.weight_g) > 0 || Number(it.pricePerKg) > 0;
-    const price = weighed ? (Number(it.pricePerKg) || (Number(it.price) / (Number(it.weight_g) / 1000)) || 0) : Number(it.price) || 0;
-    if (!byName.has(k)) byName.set(k, { name, category: it.category || "", unit: weighed ? "kg" : (it.unit && it.unit !== "g" ? it.unit : "u"), essential: Boolean(it.essential), prices: [], store: store || "", id: it.productId || "" });
+    const loose = !weighed && Number(it.pieces) > 0 && Number(it.unitPrice) > 0;
+    const price = loose ? Number(it.unitPrice) : weighed ? (Number(it.pricePerKg) || (Number(it.price) / (Number(it.weight_g) / 1000)) || 0) : Number(it.price) || 0;
+    if (!byName.has(k)) byName.set(k, { name, category: it.category || "", unit: weighed ? "kg" : (it.unit && it.unit !== "g" ? it.unit : "u"), essential: Boolean(it.essential), prices: [], store: store || "", id: it.productId || "", loose });
     const p = byName.get(k);
     if (!p.category && it.category) p.category = it.category;
     if (!p.id && it.productId) p.id = it.productId;
@@ -129,6 +130,7 @@ export function rebuildFromPurchases({ history = [], lists = [], existing = [], 
       category: p.category,
       unit: p.unit,
       essential: p.essential,
+      ...(p.loose ? { loose: true } : {}),
       store: p.store,
       history: prices.slice(0, -1).map((x) => ({ price: x.price, date: x.date })),
       rebuiltFrom: "compras",

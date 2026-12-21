@@ -95,12 +95,12 @@ import { createMealBundle, consumeMealPortion, getActiveMealInventory, loadMealB
 import { generateDailyBriefing, buildDailyFlowContext, computeDailyLiquidity, getLimaDate, getLimaDateString } from "./services/dailyFlowEngine.js";
 import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
-import { renderBasket, wireBasket } from "./shopping/basket-ui.js?v=2112";
+import { renderBasket, wireBasket } from "./shopping/basket-ui.js?v=2124";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
 import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
 import { uploadStatsToday, fmtBytes } from "./services/syncTransfer.js";
 import { renderAgenda, wireAgenda, agendaWidgetTasks, agendaWidgetInfo, applyAgendaFromWidget } from "./agenda/agenda-ui.js";
-import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js";
+import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js?v=2124";
 import { proposeGroups, groupEmoji, classifyProductName } from "./shopping/productGroups.js";
 import { classifyWithAi } from "./shopping/basketBrain.js";
 import { getClaudeSettings } from "./services/claudeClient.js";
@@ -14453,7 +14453,7 @@ function openProductLibrary(){
           const ess = p.essential ? `<span class="libEss">⭐</span>` : ``;
           const u = String(p.unit||"u").toLowerCase();
           const isKg = u.includes("kg");
-          const priceLabel = isKg ? `${money(p.price)}/kg` : money(p.price);
+          const priceLabel = isKg ? `${money(p.price)}/kg` : p.loose ? `${money(p.price)} c/u · 🥖 suelto` : money(p.price);
           const ratingStars = "★".repeat(Math.max(1, Math.min(5, p.rating || 3)));
           const tierBadge = p.tier === "premio_premium" ? "👑 Premio" : p.tier === "gusto_medio" ? "✨ Gusto" : "⚡ Base";
           const lastCons = p.lastConsumedAt ? `<span style="font-size:11px;opacity:0.75;">· Visto: ${p.lastConsumedAt.slice(5,10)}</span>` : "";
@@ -16128,9 +16128,10 @@ function openNewProduct(){
       {key:"store", label:"Tienda"},
       {key:"category", label:"Categoría", value:""},
       {key:"unit", label:"Unidad (u, kg, L)", value:"u"},
+      {key:"loose", label:"🥖 Se compra suelto (1/0): el precio de arriba es el de UNO", value:"0"},
       {key:"essential", label:"Esencial (1/0)", value:"1"}
     ],
-    onSubmit: ({name, price, rating, tier, context, store, category, unit, essential})=>{
+    onSubmit: ({name, price, rating, tier, context, store, category, unit, essential, loose})=>{
       state.products.unshift({
         id: uid("p"),
         name:name,
@@ -16144,6 +16145,7 @@ function openNewProduct(){
         category:(category||"").trim(),
         unit:(unit||"u").trim() || "u",
         essential: String(essential||"").trim() !== "0",
+        loose: String(loose||"").trim() === "1" && !/kg|kilo/i.test(String(unit||"")),
         history:[]
       });
       persist(); view();
@@ -16186,7 +16188,8 @@ function editProductDetails(productId){
       {key:"context", label:"Contexto (oficina / desayuno_casa / almuerzo_casa / calle_rapida)", value:String(p.context || "almuerzo_casa")},
       {key:"category", label:"Categoría", value:String(p.category||"")},
       {key:"unit", label:"Unidad (u, kg, L)", value:String(p.unit||"u")},
-      {key:"price", label:(String(p.unit||"u").toLowerCase().includes("kg") ? "Precio por kg" : "Precio"), type:"number", value:String(p.price||0)},
+      {key:"price", label:(String(p.unit||"u").toLowerCase().includes("kg") ? "Precio por kg" : p.loose ? "Precio de UNO (c/u)" : "Precio"), type:"number", value:String(p.price||0)},
+      {key:"loose", label:"🥖 Se compra suelto (1/0): al comprar anoto el total (S/ 5 de pan) y aquí va el precio de uno", value:(p.loose? "1":"0")},
       {key:"store", label:"Tienda", value:String(p.store||"")},
       {key:"essential", label:"Esencial (1/0)", value:(p.essential? "1":"0")}
     ],
@@ -16201,6 +16204,7 @@ function editProductDetails(productId){
       p.unit = (vals.unit||"u").trim() || "u";
       p.store = (vals.store||"").trim();
       p.essential = String(vals.essential||"").trim() !== "0";
+      p.loose = String(vals.loose||"").trim() === "1" && !/kg|kilo/i.test(p.unit);
 
       const np = Number(vals.price||0);
       if(Number(p.price||0) !== np){
