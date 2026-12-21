@@ -105,9 +105,9 @@ import { proposeGroups, groupEmoji, classifyProductName } from "./shopping/produ
 import { classifyWithAi } from "./shopping/basketBrain.js";
 import { getClaudeSettings } from "./services/claudeClient.js";
 import {
-  PURCHASE_MODEL, PURCHASE_CATS_KEY, buildPurchasePrompt, parsePurchaseReply, localParsePurchase, resolveMoment,
+  PURCHASE_MODEL, PURCHASE_CATS_KEY, buildPurchasePrompt, parsePurchaseReply, localParsePurchase, resolveMoment, fillPricesFromLibrary,
   splitByCategory, splitByItem, itemsSummary, itemsTotal, allPriced, itemLabel, learnCategory, localParts,
-} from "./finance/purchaseChat.js?v=2118";
+} from "./finance/purchaseChat.js?v=2125";
 import { loadAgenda } from "./agenda/agendaStore.js";
 import { getNeuroChatSettings } from "./settings/neurochatSettings.js";
 import { STREET_CATEGORY, streetNote, runway as streetRunway } from "./finance/streetFood.js";
@@ -20728,7 +20728,7 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
       <div class="finChatItems">
         ${c.items.map((it, i) => `
           <div class="finChatItem">
-            <div class="finChatItemName">${escapeHtml(itemLabel(it))}</div>
+            <div class="finChatItemName">${escapeHtml(itemLabel(it))}${it.libHint ? `<small style="display:block;opacity:.7;">📦 ${escapeHtml(it.libHint)}</small>` : ''}</div>
             <input class="finChatItemPrice" data-i="${i}" inputmode="decimal" placeholder="S/" value="${it.price ?? ''}">
             <select class="finChatItemCat" data-i="${i}">
               ${cats.map(cat => `<option value="${escapeHtml(cat.name)}" ${cat.name===it.category?'selected':''}>${cat.icon} ${escapeHtml(cat.name)}</option>`).join('')}
@@ -20757,6 +20757,7 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
       if (!it) return;
       const v = financeParseAmount(inp.value);
       it.price = v > 0 ? v : null;
+      delete it.libHint;
       applyChatToForm(); renderChat();
     }));
     chatOut.querySelectorAll('.finChatItemDel').forEach(b => b.addEventListener('click', () => {
@@ -20794,6 +20795,8 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
       error = 'Sin clave de Claude lo ordeno con reglas simples (configúrala en Ajustes).';
     }
     if (!parsed) parsed = localParsePurchase(text, cats, learned);
+    // Lo que no trae precio lo saca de la biblioteca (por kg × peso, o precio de uno × cuántos)
+    parsed.items = fillPricesFromLibrary(parsed.items, state.products || []);
     if (!parsed.items.length) {
       draft.chat = null;
       if (chatOut) chatOut.innerHTML = `<div class="finChatNote warn">No entendí productos ahí. Prueba: «2 leches 8.40, pan 3».</div>`;

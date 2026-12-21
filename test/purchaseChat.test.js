@@ -121,3 +121,16 @@ test("Desde Finanzas, cada producto es su propio movimiento", () => {
   assert.equal(m[2].items.length, 1);
   assert.deepEqual(movementItemLines({ amount: m[1].amount, items: m[1].items }), [{ name: "Pollo", amount: 12 }]);
 });
+
+test("sin precio: lo saca de la biblioteca (por kg × peso, o precio de uno × cuántos)", async () => {
+  const { fillPricesFromLibrary, localParsePurchase } = await import("../src/finance/purchaseChat.js");
+  const products = [{ id: "pa", name: "Pan de aceitunas", price: 40, unit: "kg" }, { id: "l", name: "Leche Gloria", price: 4.5 }];
+  const cats = [{ name: "Alimentos" }, { name: "Otros" }];
+  const items = fillPricesFromLibrary(localParsePurchase("Pan de aceitunas 150g, 2 leche gloria, pan de aceitunas 150g 7", cats).items, products);
+  assert.equal(items[0].name, "Pan de aceitunas");
+  assert.equal(items[0].price, 6);
+  assert.equal(items[1].price, 9);
+  assert.equal(items[2].price, 7); // lo escrito manda
+  // Por kg sin peso: no adivina
+  assert.equal(fillPricesFromLibrary([{ name: "Pan de aceitunas", qty: 1, unit: "", price: null }], products)[0].price, null);
+});
