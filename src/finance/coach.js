@@ -64,6 +64,9 @@ export function normalizeCoachMeta(raw) {
     answers: c.answers && typeof c.answers === "object" ? c.answers : {},
     facts: Array.isArray(c.facts) ? c.facts.filter((f) => f && f.id && String(f.text || "").trim()).slice(-40) : [],
     cuadres: Array.isArray(c.cuadres) ? c.cuadres.slice(-30) : [],
+    day: c.day && typeof c.day === "object" && c.day.date && Array.isArray(c.day.items)
+      ? { date: String(c.day.date), items: c.day.items.filter((i) => i && i.id && String(i.label || "").trim()).slice(0, 20) }
+      : null,
   };
 }
 
@@ -172,6 +175,81 @@ function payerMap(plans, monthKey) {
   const plan = normalizePlan(p);
   for (const per of Object.values(plan.periods)) for (const r of per.rows) if (r.itemId) map[r.itemId] = r.payer;
   return map;
+}
+
+// ─── El día: lo que tienes pendiente hoy ────────────────────────────────────
+
+const WORD_SYNS = [
+  ["pasaje", "pasajes", "transporte", "movilidad", "taxi", "bus", "combi", "metro", "uber", "indriver", "cabify", "colectivo"],
+  ["almuerzo", "menu", "almorzar"],
+  ["cena", "cenar"],
+  ["desayuno", "desayunar"],
+  ["compra", "compras", "mercado", "bodega", "super", "supermercado", "canasta", "tienda"],
+];
+const STOP = new Set(["para", "por", "con", "regreso", "vuelta", "casa", "calle", "manana", "tarde", "noche", "llegar", "comprar", "pagar", "algo", "cosas", "esas", "este", "esta"]);
+/** Las palabras de un pendiente, cada una con sus parecidas («pasaje» → taxi, movilidad…). */
+function termsOf(label) {
+  const words = norm(label).split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 4 && !STOP.has(w));
+  return words.map((w) => WORD_SYNS.find((g) => g.includes(w)) || [w]);
+}
+function mentions(m, terms) {
+  const items = Array.isArray(m.items) ? m.items.map((i) => (typeof i === "string" ? i : i?.name || "")).join(" ") : "";
+  const t = norm(`${m.note || ""} ${m.category || ""} ${items}`);
+  return terms.some((w) => new RegExp(`(^|[^a-z0-9ñ])${w}`).test(t));
+}
+
+/** Lo que suele costar algo («almuerzo», «pasaje»): la mediana de tus últimos 60 días. */
+export function typicalCost(movements, label, todayKey) {
+  const from = addDays(todayKey, -60);
+  const pool = (movements || []).filter((m) => isDailySpend(m) && keyOf(m.date) >= from && keyOf(m.date) < todayKey);
+  for (const terms of termsOf(label)) {
+    const amts = pool.filter((m) => mentions(m, terms)).map(amountOf).filter((a) => a > 0).sort((a, b) => a - b);
+    if (amts.length) return { amount: round2(amts[Math.floor(amts.length / 2)]), count: amts.length };
+  }
+  return null;
+}
+
+const DAILY_NEEDS = ["Almuerzo", "Pasaje", "Desayuno", "Cena", "Compra"];
+
+/**
+ * El plan de hoy: lo que Carlos dijo que tiene pendiente, cuánto suele costar y quién lo pone.
+ * Un pendiente se da por hecho cuando aparece un gasto de hoy que lo nombra.
+ */
+export function buildDayPlan(movements, meta, todayKey, pocket) {
+  const live = movements || [];
+  const day = meta?.day && meta.day.date === todayKey ? meta.day : { date: todayKey, items: [] };
+  const todayMoves = live.filter((m) => keyOf(m.date) === todayKey && isExpense(m));
+  const used = new Set();
+  const items = day.items.map((it) => {
+    const est = Number(it.amount) > 0 ? { amount: round2(it.amount), count: 0, given: true } : typicalCost(live, it.label, todayKey);
+    let done = !!it.done;
+    let spent = Number(it.spent) > 0 ? round2(it.spent) : null;
+    if (!done) {
+      const terms = termsOf(it.label);
+      const hit = todayMoves.find((m) => !used.has(m.id) && terms.some((t) => mentions(m, t)));
+      if (hit) { used.add(hit.id); done = true; spent = amountOf(hit); }
+    }
+    return { id: it.id, label: String(it.label), payer: it.payer === "fergis" ? "fergis" : "me", amount: est ? est.amount : null, learned: !!(est && !est.given), done, spent };
+  });
+  const open = items.filter((i) => !i.done);
+  const sum = (list) => round2(list.reduce((s, i) => s + (i.amount || 0), 0));
+  const mine = sum(open.filter((i) => i.payer === "me"));
+  const fergis = sum(open.filter((i) => i.payer === "fergis"));
+  const have = round2(Math.max(0, Number(pocket) || 0));
+  const taken = new Set(items.map((i) => norm(i.label)));
+  const suggestions = DAILY_NEEDS
+    .filter((n) => ![...taken].some((t) => termsOf(t).some((g) => g.includes(norm(n)))))
+    .map((n) => ({ label: n, ...(typicalCost(live, n, todayKey) || { amount: null, count: 0 }) }))
+    .filter((x) => x.count >= 2)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 4);
+  return {
+    items, mine, fergis, have,
+    unknown: open.filter((i) => i.amount === null).length,
+    short: round2(Math.max(0, mine - have)),
+    spare: round2(Math.max(0, have - mine)),
+    suggestions,
+  };
 }
 
 // ─── Modelo de Carl ─────────────────────────────────────────────────────────
@@ -284,16 +362,18 @@ export function buildCoachModel({ movements = [], accounts = [], plans = {}, ite
 
   // El cobro que viene: cuánto entra y qué compromisos salen de ahí
   const nextDays = Math.max(1, daysBetween(win.nextPay, nextWin.nextPay));
-  const myBills = afterPay;
-  const fergisBills = pending.filter((i) => i.due >= win.nextPay && i.due < nextWin.nextPay && i.payer === "fergis");
-  const carry = survivalGap;
+  // Lo que vence antes del cobro y no se pagó también sale del cobro (Carlos paga el último o antes)
+  const myBills = [...myBeforePay, ...afterPay];
+  const myBillsTotal = round2(myBills.reduce((s, i) => s + i.amount, 0));
+  const fergisBills = pending.filter((i) => i.due < nextWin.nextPay && i.payer === "fergis");
+  const carry = 0;
   // Sin saber cuánto entra no se puede decir cuánto queda
-  const payLeft = nextPlan.me > 0 ? round2(nextPlan.me - afterPayTotal - carry) : null;
+  const payLeft = nextPlan.me > 0 ? round2(nextPlan.me - myBillsTotal) : null;
   const payday = {
     date: win.nextPay, until: nextWin.nextPay, days: nextDays,
     me: round2(nextPlan.me), fergis: round2(nextPlan.fergis), learnedMe: nextPlan.learnedMe, learnedFergis: nextPlan.learnedFergis,
     bills: myBills.map((i) => ({ name: i.name, amount: i.amount, due: i.due, moved: i.moved })).sort((a, b) => (a.due < b.due ? -1 : 1)),
-    billsTotal: afterPayTotal,
+    billsTotal: myBillsTotal,
     fergisBills: fergisBills.map((i) => ({ name: i.name, amount: i.amount, due: i.due })),
     fergisBillsTotal: round2(fergisBills.reduce((s, i) => s + i.amount, 0)),
     carry, left: payLeft, perDay: payLeft === null ? null : round2(Math.max(0, payLeft) / nextDays),
@@ -306,6 +386,11 @@ export function buildCoachModel({ movements = [], accounts = [], plans = {}, ite
     fromFergis: round2(givenToday.filter(isFergis).reduce((s, m) => s + amountOf(m), 0)),
   };
   todayMoney.left = round2(todayMoney.given - spentToday);
+
+  // Hoy: con qué cuentas (lo que te pasaron hoy, o lo que hay en tus cuentas)
+  const pocket = todayMoney.given > 0 ? todayMoney.left : cashNow;
+  const day = buildDayPlan(live, meta, todayKey, pocket);
+  day.pocketFrom = todayMoney.given > 0 ? (todayMoney.fromFergis >= todayMoney.given ? "fergis" : "given") : "accounts";
 
   // Últimos cuadres
   const lastCuadre = meta.cuadres.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)))[0] || null;
@@ -326,6 +411,7 @@ export function buildCoachModel({ movements = [], accounts = [], plans = {}, ite
     survival: { dailyNorm, need: survivalNeed, gap: survivalGap, days: daysLeft },
     coping: howYouCope(live, meta.extras, todayKey),
     today: todayMoney,
+    day,
     facts: meta.facts,
     fergisPays: fergisPatterns(live, todayKey),
     incomeWindow,
@@ -523,20 +609,33 @@ export function cuadreDiff(expected, real) {
 
 const fmt = (n) => `S/ ${Math.round(Number(n) || 0).toLocaleString("es-PE")}`;
 
-/** Lo que dice Carl sin IA (y lo que la IA usa de base). */
+const tilde = (n) => `~${fmt(n)}`;
+
+/** Lo que dice Carl sin IA (y lo que la IA usa de base). Sin alarmas: ayuda con lo de hoy. */
 export function ruleMessage(model) {
   const lines = [];
   const w = model.window;
-  if (!model.hasAccounts) return ["Crea tus cuentas (banco, efectivo) para que sepa cuánta plata tienes de verdad."];
-  const sv = model.survival || { gap: 0, need: 0, dailyNorm: 0 };
-  if (model.free < 0) lines.push(`Estás en ${fmt(model.free)} hasta el ${niceDate(w.nextPay)}: lo que vence antes (${fmt(model.reserved)}) es más de lo que tienes (${fmt(model.cashNow)}).${sv.need ? ` Para vivir esos ${w.daysLeft} días sueles necesitar ${fmt(sv.need)}.` : ""} Mueve algún pago o veamos de dónde sale.`);
-  else if (sv.gap > 0) lines.push(`Tienes ${fmt(model.free)} libres hasta el ${niceDate(w.nextPay)}, pero sueles gastar ${fmt(sv.dailyNorm)} al día: te faltarían ${fmt(sv.gap)}. Hoy intenta quedarte en ${fmt(model.daily)}.`);
-  else lines.push(`Te quedan ${fmt(model.free)} libres hasta el ${niceDate(w.nextPay)}: puedes usar ${fmt(model.daily)} al día.${model.spentYesterday ? ` Ayer usaste ${fmt(model.spentYesterday)}.` : ""}`);
-  if (model.overdue.length) lines.push(`${model.overdue[0].name} ya venció (${fmt(model.overdue[0].amount)}). Dime cuándo piensas pagarlo y lo acomodo.`);
-  else if (model.payday && model.payday.left !== null && model.payday.left < 0) {
-    lines.push(`El ${niceDate(model.payday.date)} entran ${fmt(model.payday.me)}, pero salen ${fmt(model.payday.billsTotal)} en compromisos${model.payday.carry ? ` y ${fmt(model.payday.carry)} de lo que falte ahora` : ""}: faltarán ${fmt(-model.payday.left)}.`);
+  if (!model.hasAccounts) return ["Crea tus cuentas (banco, efectivo) para que sepa con cuánto cuentas."];
+  const d = model.day;
+  if (d && d.items.length) {
+    const open = d.items.filter((i) => !i.done);
+    const mine = open.filter((i) => i.payer === "me");
+    const fer = open.filter((i) => i.payer === "fergis");
+    const from = d.pocketFrom === "fergis" ? "con lo que te pasó Fergis" : d.pocketFrom === "given" ? "con lo que te pasaron" : "con lo que tienes";
+    if (!open.length) lines.push("Hoy ya está todo lo que tenías pendiente. Bien ahí.");
+    else if (mine.length) {
+      const list = mine.map((i) => `${i.label.toLowerCase()}${i.amount ? ` (${tilde(i.amount)})` : ""}`).join(" y ");
+      lines.push(`Hoy te toca ${list}. ${d.short > 0 ? `Te faltan ${tilde(d.short)} ${from}; eso lo puede poner Fergis.` : `${from[0].toUpperCase()}${from.slice(1)} te alcanza${d.spare >= 1 ? ` y sobran ${tilde(d.spare)}` : ""}.`}`);
+    }
+    if (fer.length) lines.push(`Lo de Fergis: ${fer.map((i) => i.label.toLowerCase()).join(", ")}${d.fergis ? ` (${tilde(d.fergis)})` : ""}.`);
+  } else {
+    lines.push("¿Qué tienes hoy? Dime lo pendiente (almuerzo, pasaje, compra…) y te digo cuánto suele costar y quién lo pone.");
   }
-  if (model.unrecordedPending.length) lines.push("Tienes un cuadre sin repartir: dime en qué se fue y tus números quedan completos.");
+  const p = model.payday;
+  if (p && p.me) lines.push(`El ${niceDate(p.date)} cobras${p.learnedMe ? " lo de siempre" : ""} (${fmt(p.me)}): de ahí salen tus cuentas${p.fergis ? "; Fergis cubre su parte" : ""}.`);
+  else lines.push(`Faltan ${w.daysLeft} día${w.daysLeft === 1 ? "" : "s"} para el cobro del ${niceDate(w.nextPay)}.`);
+  if (model.overdue.length) lines.push(`${model.overdue[0].name} quedó pendiente; cuando sepas qué día lo pagas, dímelo y lo acomodo.`);
+  if (model.unrecordedPending.length) lines.push("Hay un cuadre sin repartir: cuando puedas, dime en qué se fue.");
   return lines;
 }
 
@@ -548,10 +647,12 @@ export function buildCoachDigest(model, flow) {
     fecha_proximo_cobro: model.window.nextPay,
     dias_hasta_cobro: model.window.daysLeft,
     vence_antes_del_cobro: model.beforePay.map((i) => `${i.name}: ${i.amount} el ${i.due}${i.payer === "fergis" ? " (paga Fergis)" : ""}${i.moved ? " (movido)" : ""}`),
-    libre: model.free, por_dia: model.daily, hoy_gastado: model.spentToday, ayer_gastado: model.spentYesterday,
+    hoy_pendiente: model.day ? model.day.items.map((i) => `${i.label}${i.amount ? ` ~${i.amount}` : ""} (${i.payer === "fergis" ? "pone Fergis" : "pone Carlos"})${i.done ? " ya hecho" : ""}`) : [],
+    hoy_con_cuanto_cuenta: model.day ? { tiene: model.day.have, de_donde: model.day.pocketFrom, lo_suyo_pendiente: model.day.mine, falta: model.day.short, sobra: model.day.spare } : null,
+    hoy_gastado: model.spentToday, ayer_gastado: model.spentYesterday,
     entro_esta_quincena: model.incomeWindow,
-    proximo_cobro: model.payday ? { fecha: model.payday.date, carlos: model.payday.me, fergis: model.payday.fergis, aprendido: model.payday.learnedMe || model.payday.learnedFergis, compromisos_de_carlos: model.payday.bills.map((b) => `${b.name}: ${b.amount} (${b.due})`), compromisos_de_fergis: model.payday.fergisBillsTotal, arrastra: model.payday.carry, queda_para_vivir: model.payday.left, por_dia: model.payday.perDay } : null,
-    para_llegar_al_cobro: model.survival,
+    proximo_cobro: model.payday ? { fecha: model.payday.date, carlos: model.payday.me, fergis: model.payday.fergis, aprendido: model.payday.learnedMe || model.payday.learnedFergis, compromisos_de_carlos: model.payday.bills.map((b) => `${b.name}: ${b.amount} (${b.due})`), compromisos_de_fergis: model.payday.fergisBillsTotal, queda_para_vivir: model.payday.left, por_dia: model.payday.perDay } : null,
+    suelen_gastar_al_dia: model.survival ? model.survival.dailyNorm : 0,
     como_se_cubre_90_dias: (model.coping || []).map((c) => `${c.label}: ${c.amount} (${c.count} veces)`),
     vence_despues_del_cobro: model.afterPayTotal,
     extras: model.extras.slice(-5).map((x) => `${x.person}: ${x.amount} el ${x.date}${x.note ? ` (${x.note})` : ""}`),
@@ -565,12 +666,15 @@ export function buildCoachDigest(model, flow) {
   };
 }
 
-const VOICE = `Eres Carl, el coach de dinero de Carlos (Lima, Perú; soles S/). Vive con Fergis; los dos cobran el 15 y el último día del mes. Viven al día, a veces al extremo: no los juzgues, acompaña.
-Hablas como un amigo que sabe de plata: cercano, directo, frases cortas, español de Perú, con montos concretos. Nada de sermones ni tecnicismos. Usa SOLO los números que te dan.
-Se llama Carlos (nunca José). Ten en cuenta "lo_que_sabes_de_carlos" y "fergis_suele_pagar": es lo que has aprendido de cómo viven; si hoy le pasaron plata para el día, habla de eso.`;
+const VOICE = `Eres Carl, el coach de dinero de Carlos (Lima, Perú; soles S/). Vive con Fergis; cobran el 15 y el último día del mes (a veces antes). Viven al día y lo saben: tu trabajo es ser una ayuda, no un peso.
+Su forma de llegar: cuando cobra paga sus cuentas, él cubre una parte y Fergis otra; en el día a día, lo que él no tiene lo suele poner Fergis.
+Hablas como un amigo práctico: tranquilo, cercano, frases cortas, español de Perú, montos concretos. Usa SOLO los números que te dan.
+NUNCA alarmes ni regañes: nada de "estás super negativo", "no puedes gastar nada", "peligro", "cuidado", saldos negativos ni cifras en negativo. Si algo no alcanza, di cuánto falta y una salida concreta (lo pone Fergis, se mueve un pago) en tono normal.
+Lo más importante es lo de HOY: lo pendiente del día ("hoy_pendiente"), cuánto suele costar y quién lo pone.
+Se llama Carlos (nunca José). Ten en cuenta "lo_que_sabes_de_carlos" y "fergis_suele_pagar": es lo que has aprendido de cómo viven.`;
 
 const DAILY_SYSTEM = `${VOICE}
-Escribe el mensaje de hoy para la pantalla de inicio: 2 o 3 frases. Primero cómo va (lo libre y cuánto puede usar al día), luego lo más importante que viene, y si hace falta una acción concreta. Responde solo el texto.`;
+Escribe el mensaje de hoy para la pantalla de inicio: 2 frases. Primero lo de hoy (lo pendiente y si le alcanza, o quién lo pone). Si no hay nada en "hoy_pendiente", pregúntale qué tiene hoy. Luego, si sirve, una cosa útil que viene (el cobro, un pago). Responde solo el texto.`;
 
 const CHAT_SYSTEM = `${VOICE}
 Carlos te escribe. Responde corto (máximo 4 frases). Si te cuenta algo que cambia la planificación, conviértelo en acciones.
@@ -581,6 +685,7 @@ Acciones posibles:
 - {"tipo":"extra","persona":"fergis"|"carlos","monto":300,"fecha":"YYYY-MM-DD","nota":"de qué"}  (dinero extra que entra o entró)
 - {"tipo":"repartir_no_anotado","partes":[{"categoria":"Comida","monto":180}]}  (dice en qué se fue lo no anotado)
 - {"tipo":"recibi","persona":"fergis"|"carlos","monto":30,"nota":"para el día"}  (plata que YA tiene en la mano o en la cuenta y no anotó, p. ej. "Fergis me pasó 30 esta mañana")
+- {"tipo":"hoy","cosas":[{"que":"Almuerzo en la calle","monto":null,"quien":"carlos"|"fergis"}]}  (lo que tiene pendiente HOY: comidas, pasajes, compras. "monto" solo si lo dice; si no, null y la app usa lo que suele costar. "quien": fergis si dice que lo pone o probablemente lo ponga Fergis)
 - {"tipo":"aprender","hecho":"frase corta y general"}  (algo que se repite o que conviene recordar, p. ej. "La cena la suele poner Fergis", "Fergis le pasa plata para el día cuando no alcanza"). Solo hábitos o datos que sirvan para siempre, no cosas de un solo día.
 Si no hay nada que cambiar, "acciones": []. Las fechas sin año son del próximo día que corresponda desde hoy.`;
 
@@ -631,6 +736,10 @@ export function parseChatReply(text = "") {
     if (a.tipo === "mover_pago" && a.pago && isDate(a.fecha)) actions.push({ type: "postpone", item: String(a.pago).slice(0, 80), date: a.fecha });
     else if (a.tipo === "extra" && Number(a.monto) > 0) actions.push({ type: "extra", person: norm(a.persona) === "fergis" ? "fergis" : "me", amount: round2(a.monto), date: isDate(a.fecha) ? a.fecha : null, note: String(a.nota || "").slice(0, 60) });
     else if (a.tipo === "recibi" && Number(a.monto) > 0) actions.push({ type: "received", person: norm(a.persona) === "fergis" ? "fergis" : "me", amount: round2(a.monto), note: String(a.nota || "").slice(0, 60) });
+    else if (a.tipo === "hoy" && Array.isArray(a.cosas)) {
+      const items = a.cosas.filter((c) => c && String(c.que || "").trim()).map((c) => ({ label: String(c.que).trim().slice(0, 50), amount: Number(c.monto) > 0 ? round2(c.monto) : null, payer: norm(c.quien) === "fergis" ? "fergis" : "me" }));
+      if (items.length) actions.push({ type: "today", items });
+    }
     else if (a.tipo === "aprender" && String(a.hecho || "").trim()) actions.push({ type: "learn", text: String(a.hecho).trim().slice(0, 160) });
     else if (a.tipo === "repartir_no_anotado" && Array.isArray(a.partes)) {
       const parts = a.partes.filter((p) => p && p.categoria && Number(p.monto) > 0).map((p) => ({ category: String(p.categoria).slice(0, 40), amount: round2(p.monto) }));
