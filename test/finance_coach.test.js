@@ -285,3 +285,51 @@ test("sin saber cuánto entra no inventa lo que queda; el mes usa el mayor entre
   const f = C.buildFlow({ movements: [inc("2026-11-15", 1800), inc("2026-11-30", 1500)], plans: { "2026-11": plans["2026-12"] }, monthKey: "2026-11" });
   assert.equal(f.sources.find((x) => x.id === "me").amount, 3300);
 });
+
+test("lo que te pasaron hoy y lo que Fergis suele pagar", () => {
+  const movements = [
+    inc("2026-12-22", 30, { paidBy: "fergis", note: "Me pasó Fergis · para el día" }),
+    exp("2026-12-22", 9, { note: "Metropolitano" }),
+    exp("2026-12-01", 25, { category: "Cena", paidBy: "fergis" }),
+    exp("2026-12-08", 30, { category: "Cena", paidBy: "fergis" }),
+    exp("2026-12-09", 60, { category: "Mercado", paidBy: "fergis" }),
+  ];
+  const m = C.buildCoachModel({ movements, accounts, items, coach: { facts: [{ id: "f1", text: "La cena la suele poner Fergis" }] }, today: TODAY });
+  assert.deepEqual(m.today, { given: 30, fromFergis: 30, left: 21 });
+  assert.deepEqual(m.fergisPays.map((x) => [x.label, x.count]), [["Cena", 2]]);
+  const d = C.buildCoachDigest(m, null);
+  assert.deepEqual(d.lo_que_sabes_de_carlos, ["La cena la suele poner Fergis"]);
+  assert.equal(d.hoy_le_pasaron.le_queda_hoy, 21);
+  const r = C.parseChatReply('{"respuesta":"Anotado.","acciones":[{"tipo":"recibi","persona":"Fergis","monto":30,"nota":"para el día"},{"tipo":"aprender","hecho":"La cena la suele poner Fergis"},{"tipo":"aprender","hecho":"  "}]}');
+  assert.deepEqual(r.actions, [{ type: "received", person: "fergis", amount: 30, note: "para el día" }, { type: "learn", text: "La cena la suele poner Fergis" }]);
+});
+
+test("chat con Carl: anota lo que te pasó Fergis, aprende y se puede deshacer", async () => {
+  globalThis.window = globalThis;
+  globalThis.document = { getElementById: (id) => (id === "cchInput" ? { value: "Fergis me pasó 30 esta mañana para el día, la cena seguro la pone ella" } : null), querySelectorAll: () => [] };
+  localStorage.setItem("memorycarl_chef_settings", JSON.stringify({ claudeApiKey: "k" }));
+  const ledger = [];
+  globalThis.state = { financeLedger: ledger, financeAccounts: [{ id: "bcp", name: "BCP", type: "bank", balance: 100 }, { id: "cash", name: "Efectivo", type: "cash", balance: 0 }], financeMeta: {} };
+  globalThis.financeMissionControlModel = () => ({ items: [] });
+  globalThis.addFinanceEntry = (p) => { const e = { id: `n${ledger.length}`, ...p }; ledger.push(e); return e; };
+  globalThis.deleteFinanceEntry = (id) => { const i = ledger.findIndex((e) => e.id === id); if (i >= 0) ledger.splice(i, 1); };
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ content: [{ type: "text", text: '{"respuesta":"Listo, Carlos.","acciones":[{"tipo":"recibi","persona":"fergis","monto":30,"nota":"para el día"},{"tipo":"aprender","hecho":"La cena la suele poner Fergis"}]}' }] }) });
+  const ui = await import("../src/finance/coach-ui.js");
+  window.coachSetView("hoy");
+  window.coachSend();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ledger.length, 1);
+  assert.equal(ledger[0].accountId, "cash");
+  assert.equal(ledger[0].paidBy, "fergis");
+  assert.equal(ledger[0].type, "income");
+  assert.equal(globalThis.state.financeMeta.coach.facts[0].text, "La cena la suele poner Fergis");
+  const html = ui.renderCoachTab();
+  assert.match(html, /LO QUE CARL SABE DE TI/);
+  assert.match(html, /Aprendí: La cena la suele poner Fergis/);
+  const chat = JSON.parse(localStorage.getItem("memorycarl_coach_chat_v1"));
+  const last = chat[chat.length - 1];
+  window.coachUndo(last.id, 0);
+  assert.equal(ledger.length, 0);
+  window.coachForget(globalThis.state.financeMeta.coach.facts[0].id);
+  assert.equal(globalThis.state.financeMeta.coach.facts.length, 0);
+});

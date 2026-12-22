@@ -10,11 +10,12 @@
 import {
   buildCoachModel, buildFlow, buildCoachDigest, ruleMessage, coachDailyMessage, coachChat,
   estimateUnrecordedSplit, matchItem, normalizeCoachMeta, niceDate, niceDay, effectiveDue, COACH_MODEL,
-} from "./coach.js?v=3";
+} from "./coach.js?v=4";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { recordUsage } from "../services/tokenUsage.js";
 
-const DAILY_KEY = "memorycarl_coach_daily_v1";
+// v2: los saludos guardados antes decían «José»
+const DAILY_KEY = "memorycarl_coach_daily_v2";
 const CHAT_KEY = "memorycarl_coach_chat_v1";
 const ui = { view: "hoy", busyDaily: false, dailyTried: "", chatBusy: false, chatError: "", dailyError: "", showWhy: false, flowOffset: 0, cuadreMsg: "", draft: "" };
 
@@ -85,7 +86,7 @@ function currentFlow(offset = 0) {
 // ─── IA ──────────────────────────────────────────────────────────────────────
 
 function dailySig(model) {
-  return `${Math.round(model.free / 25)}|${model.overdue.length}|${model.beforePay.length}|${model.unrecordedPending.length}`;
+  return `${Math.round(model.free / 25)}|${model.overdue.length}|${model.beforePay.length}|${model.unrecordedPending.length}|${model.today?.given || 0}|${(model.facts || []).length}`;
 }
 
 function maybeDaily(model, force = false) {
@@ -123,6 +124,23 @@ function applyActions(actions, items, model) {
       const x = { id: newId("ex"), person: a.person, amount: a.amount, date: a.date || model.todayKey, note: a.note || "" };
       meta.extras = [...meta.extras, x].slice(-60);
       applied.push({ label: `Extra de ${a.person === "fergis" ? "Fergis" : "ti"}: ${fmt(a.amount)} el ${niceDate(x.date)}`, undo: { type: "extra", id: x.id } });
+    } else if (a.type === "received") {
+      const st = g().state || {};
+      const accs = (st.financeAccounts || []).filter((x) => x && !x.archived && x.status !== "archived");
+      const acc = accs.find((x) => x.type === "cash") || accs.find((x) => x.id === st.financePrimaryAccountId) || accs.find((x) => x.type === "bank") || accs[0];
+      if (!acc) { applied.push({ label: "No tienes cuentas para anotar lo que te pasaron" }); continue; }
+      const fromFergis = a.person === "fergis";
+      const d = new Date();
+      const date = `${model.todayKey}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:00`;
+      const entry = g().addFinanceEntry?.({
+        type: "income", amount: a.amount, accountId: acc.id, category: fromFergis ? "De Fergis" : "Ingreso",
+        note: `${fromFergis ? "Me pasó Fergis" : "Recibí"}${a.note ? ` · ${a.note}` : ""}`, date, paidBy: fromFergis ? "fergis" : "me",
+      });
+      applied.push({ label: `Anoté ${fmt(a.amount)} ${fromFergis ? "que te pasó Fergis" : "que recibiste"} en ${acc.name || "tu cuenta"}`, undo: entry?.id ? { type: "entry", id: entry.id } : null });
+    } else if (a.type === "learn") {
+      const f = { id: newId("lf"), text: a.text, at: Date.now() };
+      meta.facts = [...meta.facts.filter((x) => x.text.toLowerCase() !== a.text.toLowerCase()), f].slice(-40);
+      applied.push({ label: `Aprendí: ${a.text}`, undo: { type: "fact", id: f.id } });
     } else if (a.type === "split") {
       const u = model.unrecordedPending.find((p) => p.type === "expense");
       if (!u) { applied.push({ label: "No hay nada sin repartir" }); continue; }
@@ -130,7 +148,7 @@ function applyActions(actions, items, model) {
       applied.push({ label: `Repartí los ${fmt(u.amount)} no anotados` });
     }
   }
-  saveCoach({ postponed: meta.postponed, extras: meta.extras });
+  saveCoach({ postponed: meta.postponed, extras: meta.extras, facts: meta.facts });
   return applied;
 }
 
@@ -166,6 +184,10 @@ function undo(op) {
     saveCoach({ postponed: next });
   } else if (op.type === "extra") {
     saveCoach({ extras: meta.extras.filter((x) => x.id !== op.id) });
+  } else if (op.type === "fact") {
+    saveCoach({ facts: meta.facts.filter((x) => x.id !== op.id) });
+  } else if (op.type === "entry") {
+    try { g().deleteFinanceEntry?.(op.id); } catch {}
   }
 }
 
@@ -207,6 +229,8 @@ function hoyHtml(model) {
       <div class="cchBig">${fmt(model.daily)}</div>
       <div class="cchBar"><i style="width:${pct}%;background:${barColor}"></i></div>
       <div class="cchText">${model.spentToday ? `Llevas ${fmt(model.spentToday)} hoy${model.todayLines.length ? ` · ${esc(model.todayLines.slice(0, 3).map((l) => l.label.toLowerCase()).join(", "))}` : ""}` : "Hoy todavía no anotas gastos."}</div>
+      ${model.today?.given ? `<div class="cchRowBetween cchTop"><span>Hoy te pasaron${model.today.fromFergis ? (model.today.fromFergis === model.today.given ? " (Fergis)" : ` (Fergis ${fmt(model.today.fromFergis)})`) : ""}</span><b class="cchGood">${fmt(model.today.given)}</b></div>
+      <div class="cchRowBetween"><span>Te queda de eso</span><b style="color:${model.today.left < 0 ? "#fb7185" : "#34d399"}">${fmt(model.today.left)}</b></div>` : ""}
     </div>
 
     ${q ? `
@@ -241,9 +265,11 @@ function hoyHtml(model) {
     ${paydayHtml(model)}
     ${upcomingHtml(model)}
 
+    ${learnedHtml(model)}
+
     <div class="cchCard">
       <div class="cchLabel">CUÉNTALE A CARL</div>
-      <div class="cchMuted">«No pagué el internet, lo pago el 2» · «Fergis hizo 300 extra» · «¿Me alcanza para…?»</div>
+      <div class="cchMuted">«Fergis me pasó 30 para el día» · «La cena la suele poner Fergis» · «No pagué el internet, lo pago el 2» · «Fergis hizo 300 extra»</div>
       <div class="cchAsk">
         <label for="cchInput" class="cchSr">Escríbele a Carl</label>
         <input id="cchInput" class="cchInput" placeholder="Escríbele a Carl…" value="${esc(ui.draft)}" ${ui.chatBusy ? "disabled" : ""} onkeydown="if(event.key==='Enter')coachSend()"/>
@@ -256,6 +282,17 @@ function hoyHtml(model) {
           <div class="cchA">${esc(h.a)}</div>
           ${(h.applied || []).map((a, i) => `<div class="cchApplied">✓ ${esc(a.label)}${a.undo && !a.undone ? ` <button type="button" class="cchLink cchLink--sm" onclick="coachUndo('${esc(h.id)}',${i})">Deshacer</button>` : a.undone ? " · deshecho" : ""}</div>`).join("")}
         </div>`).join("")}
+    </div>`;
+}
+
+function learnedHtml(model) {
+  const facts = model.facts || [];
+  const pays = model.fergisPays || [];
+  return `
+    <div class="cchCard">
+      <div class="cchLabel">LO QUE CARL SABE DE TI</div>
+      ${facts.length ? facts.slice().reverse().map((f) => `<div class="cchRowBetween"><span>${esc(f.text)}</span><button type="button" class="cchLink cchLink--sm" aria-label="Olvidar: ${esc(f.text)}" onclick="coachForget('${esc(f.id)}')">Olvidar</button></div>`).join("") : `<div class="cchMuted">Todavía nada. Cuéntale cómo se organizan (quién pone qué, cuándo te pasan plata) y lo guarda aquí.</div>`}
+      ${pays.length ? `<div class="cchSub">LO QUE VE EN TUS MOVIMIENTOS</div><div class="cchMuted">Fergis suele pagar: ${esc(pays.map((x) => `${x.label.toLowerCase()} (${x.count} veces)`).join(", "))}.</div>` : ""}
     </div>`;
 }
 
@@ -532,6 +569,13 @@ function coachMoveItem(id, date) {
   rerender();
 }
 
+function coachForget(id) {
+  const meta = coachMeta();
+  saveCoach({ facts: meta.facts.filter((f) => f.id !== id) });
+  ui.dailyTried = "";
+  rerender();
+}
+
 function coachCuadrar(accountId) {
   const v = document.getElementById(`cq_${accountId}`)?.value;
   if (v === undefined || v === null || String(v).trim() === "") return;
@@ -560,7 +604,7 @@ function coachTellSplit(amount) {
 }
 
 try {
-  Object.assign(window, { coachPayItem, coachEditItem, coachMoveItem, coachSetView, coachToggleWhy, coachFlowMonth, coachRefreshDaily, coachAnswer, coachSend, coachUndo, coachCuadrar, coachSplitGuess, coachTellSplit });
+  Object.assign(window, { coachForget, coachPayItem, coachEditItem, coachMoveItem, coachSetView, coachToggleWhy, coachFlowMonth, coachRefreshDaily, coachAnswer, coachSend, coachUndo, coachCuadrar, coachSplitGuess, coachTellSplit });
 } catch {}
 
 function css() {
