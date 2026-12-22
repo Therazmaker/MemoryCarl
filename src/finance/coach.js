@@ -286,7 +286,7 @@ export function savingsIds(movements, accounts, todayKey, chosen = null) {
 export function buildSavings(movements, accounts, todayKey, fromKey, pick = { ids: new Set(), learned: false }) {
   const savIds = pick.ids;
   const acc = (accounts || []).find((a) => savIds.has(a.id));
-  const out = { has: savIds.size > 0, id: acc?.id || null, name: acc?.name || "", learned: !!pick.learned, today: 0, window: 0, month: 0, times: 0, balance: 0, typical: 0, last: null };
+  const out = { has: savIds.size > 0, id: acc?.id || null, name: savIds.size > 1 ? "tus ahorros" : acc?.name || "", learned: !!pick.learned, today: 0, window: 0, month: 0, times: 0, balance: 0, typical: 0, last: null };
   if (!savIds.size) return out;
   out.balance = round2((accounts || []).filter((a) => savIds.has(a.id)).reduce((s, a) => s + (Number(a.balance) || 0), 0));
   const mk = mkOf(todayKey);
