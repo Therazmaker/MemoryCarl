@@ -9,15 +9,15 @@
 
 import {
   buildCoachModel, buildFlow, buildCoachDigest, ruleMessage, coachDailyMessage, coachChat,
-  estimateUnrecordedSplit, matchItem, normalizeCoachMeta, niceDate, niceDay, effectiveDue, COACH_MODEL, isSpendableAccount, isSavingsAccount,
-} from "./coach.js?v=7";
+  estimateUnrecordedSplit, matchItem, normalizeCoachMeta, niceDate, niceDay, effectiveDue, COACH_MODEL, isSpendableAccount, isSavingsAccount, parseQuickSpends, quickCategory,
+} from "./coach.js?v=8";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { recordUsage } from "../services/tokenUsage.js";
 
 // v2: los saludos guardados antes decían «José»
 const DAILY_KEY = "memorycarl_coach_daily_v3";
 const CHAT_KEY = "memorycarl_coach_chat_v1";
-const ui = { view: "hoy", busyDaily: false, dailyTried: "", chatBusy: false, chatError: "", dailyError: "", showWhy: false, flowOffset: 0, cuadreMsg: "", draft: "" };
+const ui = { closeMsg: "", view: "hoy", busyDaily: false, dailyTried: "", chatBusy: false, chatError: "", dailyError: "", showWhy: false, flowOffset: 0, cuadreMsg: "", draft: "" };
 
 const g = () => (typeof globalThis !== "undefined" ? globalThis : {});
 const esc = (s) => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;");
@@ -126,9 +126,7 @@ function applyActions(actions, items, model) {
       meta.extras = [...meta.extras, x].slice(-60);
       applied.push({ label: `Extra de ${a.person === "fergis" ? "Fergis" : "ti"}: ${fmt(a.amount)} el ${niceDate(x.date)}`, undo: { type: "extra", id: x.id } });
     } else if (a.type === "received") {
-      const st = g().state || {};
-      const accs = (st.financeAccounts || []).filter(isSpendableAccount);
-      const acc = accs.find((x) => x.type === "cash") || accs.find((x) => x.id === st.financePrimaryAccountId) || accs.find((x) => x.type === "bank") || accs[0];
+      const acc = pickCashAccount(model);
       if (!acc) { applied.push({ label: "No tienes cuentas para anotar lo que te pasaron" }); continue; }
       const fromFergis = a.person === "fergis";
       const d = new Date();
@@ -163,6 +161,26 @@ function applyActions(actions, items, model) {
   }
   saveCoach({ postponed: meta.postponed, extras: meta.extras, facts: meta.facts, day: meta.day });
   return applied;
+}
+
+/** Cuenta donde anotar lo del día: efectivo, la principal o un banco (nunca la de guardar). */
+function pickCashAccount(model) {
+  const st = g().state || {};
+  const saveId = model?.savings?.id;
+  const accs = (st.financeAccounts || []).filter((a) => isSpendableAccount(a) && a.id !== saveId);
+  return accs.find((x) => x.type === "cash") || accs.find((x) => x.id === st.financePrimaryAccountId) || accs.find((x) => x.type === "bank") || accs[0] || null;
+}
+
+/** Anota un gasto del día (de cierre o de un pendiente). */
+function addDaySpend(model, dateKey, { label, amount, payer }) {
+  const acc = pickCashAccount(model);
+  if (!acc) return null;
+  const d = new Date();
+  const time = dateKey === model.todayKey ? `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` : "20:00";
+  return g().addFinanceEntry?.({
+    type: "expense", amount, accountId: acc.id, category: quickCategory(label), note: label,
+    date: `${dateKey}T${time}:00`, paidBy: payer === "fergis" ? "fergis" : "me",
+  }) || null;
 }
 
 /** Ajusta las partes al monto: lo que falta va a «No sé»; si se pasan, se recortan. */
@@ -237,6 +255,7 @@ function hoyHtml(model) {
       ${ui.showWhy ? whyHtml(model) : ""}
     </div>
 
+    ${closeHtml(model)}
     ${dayHtml(model)}
 
     ${savingsHtml(model)}
@@ -320,6 +339,7 @@ function dayHtml(model) {
   return `
     <div class="cchCard">
       <div class="cchRowBetween"><span class="cchLabel">HOY</span><span class="cchMuted">${w.daysLeft} día${w.daysLeft === 1 ? "" : "s"} para el cobro (${esc(niceDate(w.nextPay))})</span></div>
+      ${d.auto ? `<div class="cchMuted">Lo armé con lo que sueles hacer los ${esc(d.weekday)}. Cámbialo si hoy es distinto.</div>` : ""}
       ${d.items.length ? d.items.map(row).join("") : `<p class="cchText">¿Qué tienes pendiente hoy? Añádelo y Carl te dice cuánto suele costar.</p>`}
       ${mineOpen ? `<div class="cchRowBetween cchTop"><span>Lo tuyo</span><b>~${fmt(d.mine)}${d.unknown ? " + ¿?" : ""}</b></div>
       <div class="cchRowBetween"><span>Tienes ${esc(from)}</span><b>${fmt(d.have)}</b></div>
@@ -333,6 +353,34 @@ function dayHtml(model) {
       ${d.suggestions.length ? `<div class="cchRow cchRow--btns">${d.suggestions.map((x) => `<button type="button" class="cchChip" onclick="coachDayAdd('${esc(x.label)}')">+ ${esc(x.label)} ~${fmt(x.amount)}</button>`).join("")}</div>` : ""}
       <div class="cchText">${model.spentToday ? `Llevas ${fmt(model.spentToday)} hoy${model.todayLines.length ? ` · ${esc(model.todayLines.slice(0, 3).map((l) => l.label.toLowerCase()).join(", "))}` : ""}` : "Hoy todavía no anotas gastos."}</div>
       ${model.today?.given ? `<div class="cchRowBetween"><span>Hoy te pasaron${model.today.fromFergis ? (model.today.fromFergis === model.today.given ? " (Fergis)" : ` (Fergis ${fmt(model.today.fromFergis)})`) : ""}</span><b class="cchGood">${fmt(model.today.given)}</b></div>` : ""}
+    </div>`;
+}
+
+function closeHtml(model) {
+  const c = model.close;
+  if (!c || c.closed) {
+    return ui.closeMsg ? `<div class="cchCard"><div class="cchApplied">✓ ${esc(ui.closeMsg)}</div>${model.closedStreak >= 2 ? `<div class="cchMuted">${model.closedStreak} días cerrados seguidos.</div>` : ""}</div>` : "";
+  }
+  const when = c.which === "ayer" ? `AYER (${niceDay(c.date).toUpperCase()}) QUEDÓ ABIERTO` : "CERRAR EL DÍA";
+  return `
+    <div class="cchCard cchCard--carl">
+      ${carlBadge()}
+      <div class="cchLabel">${esc(when)}</div>
+      ${c.lines.length ? `<p class="cchText">${c.which === "ayer" ? "Ayer" : "Hoy"} anotaste:</p>${c.lines.map((l) => `<div class="cchRowBetween cchMutedRow"><span>${esc(l.label)}${l.fergis ? " (Fergis)" : ""}</span><span>${fmt(l.amount)}</span></div>`).join("")}
+      <div class="cchRowBetween cchTop"><span>Lo tuyo</span><b>${fmt(c.total)}</b></div>${c.fergisTotal ? `<div class="cchRowBetween"><span>Lo de Fergis</span><b>${fmt(c.fergisTotal)}</b></div>` : ""}` : `<p class="cchText">${c.which === "ayer" ? "Ayer" : "Hoy"} no anotaste gastos.</p>`}
+      ${c.pending.map((p) => `
+        <div class="cchDay">
+          <span class="cchDayLabel">¿${esc(p.label)}${p.payer === "fergis" ? " (Fergis)" : ""}?</span>
+          ${p.amount ? `<button type="button" class="cchChip cchChip--sm" onclick="coachClosePending('${esc(c.date)}','${esc(p.id)}',true)">Sí, ${fmt(p.amount)}</button>` : ""}
+          <button type="button" class="cchChip cchChip--sm" onclick="coachClosePending('${esc(c.date)}','${esc(p.id)}',false)">No pasó</button>
+        </div>`).join("")}
+      <div class="cchAsk">
+        <label for="cchCloseInput" class="cchSr">Lo que faltó anotar</label>
+        <input id="cchCloseInput" class="cchInput" placeholder="¿Algo más? gaseosa 3, pan 2 (Fergis)" onkeydown="if(event.key==='Enter')coachCloseAdd('${esc(c.date)}')"/>
+        <button type="button" class="cchBtn cchBtn--ghost" onclick="coachCloseAdd('${esc(c.date)}')">Anotar</button>
+      </div>
+      ${ui.closeMsg ? `<div class="cchApplied">✓ ${esc(ui.closeMsg)}</div>` : ""}
+      <button type="button" class="cchBtn" onclick="coachCloseDone('${esc(c.date)}')">Eso fue todo, cerrar ${c.which === "ayer" ? "ayer" : "el día"}</button>
     </div>`;
 }
 
@@ -647,7 +695,10 @@ function coachMoveItem(id, date) {
 function dayEdit(fn) {
   const meta = coachMeta();
   const today = localKey();
-  const day = meta.day && meta.day.date === today ? { date: today, items: meta.day.items.map((x) => ({ ...x })) } : { date: today, items: [] };
+  const shown = meta.day && meta.day.date === today ? null : currentModel().model.day;
+  const day = shown
+    ? { date: today, items: (shown.items || []).map((x) => ({ id: x.id, label: x.label, amount: null, payer: x.payer, done: !!x.done })) }
+    : { date: today, items: meta.day.items.map((x) => ({ ...x })) };
   fn(day);
   saveCoach({ day: { date: today, items: day.items.slice(0, 20) } });
   rerender();
@@ -670,6 +721,40 @@ function coachDayPayer(id) {
 }
 function coachDayRemove(id) {
   dayEdit((day) => { day.items = day.items.filter((x) => x.id !== id); });
+}
+
+function coachCloseAdd(dateKey) {
+  const el = typeof document !== "undefined" ? document.getElementById("cchCloseInput") : null;
+  const items = parseQuickSpends(el?.value || "");
+  if (!items.length) { ui.closeMsg = "Escribe qué y cuánto, por ejemplo: gaseosa 3, pan 2"; rerender(); return; }
+  const model = currentModel().model;
+  const done = items.filter((it) => addDaySpend(model, dateKey, it));
+  if (el) el.value = "";
+  ui.closeMsg = done.length ? `Anoté ${done.map((it) => `${it.label.toLowerCase()} ${fmt(it.amount)}${it.payer === "fergis" ? " (Fergis)" : ""}`).join(", ")}` : "No tienes una cuenta para anotar";
+  rerender();
+}
+
+function coachClosePending(dateKey, id, happened) {
+  const model = currentModel().model;
+  const item = model.close?.pending.find((p) => p.id === id);
+  if (!item) return;
+  if (happened && item.amount) addDaySpend(model, dateKey, { label: item.label, amount: item.amount, payer: item.payer });
+  const meta = coachMeta();
+  if (dateKey === model.todayKey) {
+    dayEdit((day) => { const it = day.items.find((x) => x.id === id); if (it) it.done = true; });
+  } else if (meta.day && meta.day.date === dateKey) {
+    saveCoach({ day: { ...meta.day, items: meta.day.items.map((x) => (x.id === id ? { ...x, done: true } : x)) } });
+  }
+  ui.closeMsg = happened ? `Anoté ${item.label.toLowerCase()} ${fmt(item.amount)}` : `${item.label}: no pasó`;
+  rerender();
+}
+
+function coachCloseDone(dateKey) {
+  const closed = { ...coachMeta().closed, [dateKey]: Date.now() };
+  const keep = Object.keys(closed).sort().slice(-60);
+  saveCoach({ closed: Object.fromEntries(keep.map((k) => [k, closed[k]])) });
+  ui.closeMsg = `Día cerrado. Tus números de ${dateKey === localKey() ? "hoy" : "ayer"} quedan completos.`;
+  rerender();
 }
 
 function coachSaveAccount(id) {
@@ -712,7 +797,7 @@ function coachTellSplit(amount) {
 }
 
 try {
-  Object.assign(window, { coachForget, coachSaveAccount, coachDayAdd, coachDayToggle, coachDayPayer, coachDayRemove, coachPayItem, coachEditItem, coachMoveItem, coachSetView, coachToggleWhy, coachFlowMonth, coachRefreshDaily, coachAnswer, coachSend, coachUndo, coachCuadrar, coachSplitGuess, coachTellSplit });
+  Object.assign(window, { coachForget, coachSaveAccount, coachCloseAdd, coachClosePending, coachCloseDone, coachDayAdd, coachDayToggle, coachDayPayer, coachDayRemove, coachPayItem, coachEditItem, coachMoveItem, coachSetView, coachToggleWhy, coachFlowMonth, coachRefreshDaily, coachAnswer, coachSend, coachUndo, coachCuadrar, coachSplitGuess, coachTellSplit });
 } catch {}
 
 function css() {
