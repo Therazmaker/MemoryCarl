@@ -406,6 +406,8 @@ export function isWeekExcluded(e) {
 export function isSpendingEntry(e) {
   if (!e || e.archived) return false;
   if (isWeekExcluded(e)) return false;
+  // Lo que salió al cuadrar (no anotado) no es un gasto de un día concreto
+  if (String(e.kind || "") === "unrecorded") return false;
   // Allow pending_price entries even with amount=0
   if (Number(e.amount) <= 0 && !e.pending_price) return false;
   const type = String(e.type || "").toLowerCase();
