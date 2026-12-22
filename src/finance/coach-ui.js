@@ -338,17 +338,39 @@ function dayHtml(model) {
 
 function savingsHtml(model) {
   const sv = model.savings;
-  if (!sv || !sv.has) return "";
-  const where = esc(sv.name || "tus ahorros");
+  const st = g().state || {};
+  const chosen = coachMeta().saveAccountId;
+  const accs = (st.financeAccounts || []).filter((a) => a && !a.archived && a.status !== "archived" && a.type !== "crypto" && a.type !== "card");
+  const picker = `
+    <label class="cchRowBetween cchTop"><span class="cchMuted">${sv && sv.has ? (sv.learned ? "Carl vio que guardas aquí" : "Guardas en") : "¿Dónde guardas?"}</span>
+      <select class="cchInput cchInput--sm" onchange="coachSaveAccount(this.value)">
+        <option value="" ${!chosen ? "selected" : ""}>${sv && sv.learned ? `Que aprenda Carl (${esc(sv.name)})` : "Que aprenda Carl"}</option>
+        ${accs.map((a) => `<option value="${esc(a.id)}" ${chosen === a.id ? "selected" : ""}>${esc(a.name || a.id)}</option>`).join("")}
+        <option value="none" ${chosen === "none" ? "selected" : ""}>No guardo</option>
+      </select>
+    </label>`;
+  if (!sv || !sv.has) {
+    if (chosen === "none") return "";
+    return `
+    <div class="cchCard">
+      <div class="cchLabel">LO QUE GUARDAS</div>
+      <p class="cchText">Cuando muevas algo a una cuenta para guardar (aunque sea S/ 1), Carl lo aprende y te dirá cuánto puedes guardar cada día.</p>
+      ${picker}
+    </div>`;
+  }
+  const where = esc(sv.name || "tu ahorro");
   return `
     <div class="cchCard">
       <div class="cchLabel">LO QUE GUARDAS · ${where.toUpperCase()}</div>
-      ${sv.today > 0 ? `<p class="cchText cchText--big">Hoy guardaste <b class="cchGood">${fmt(sv.today)}</b>. Día asegurado y algo guardado.</p>` : `<p class="cchText">Hoy todavía nada. Aunque sea S/ 1 cuenta: haz una transferencia a ${where}.</p>`}
+      ${sv.today > 0 ? `<p class="cchText cchText--big">Hoy guardaste <b class="cchGood">${fmt(sv.today)}</b>. Día asegurado y algo guardado.</p>`
+        : sv.suggest > 0 ? `<p class="cchText cchText--big">Hoy puedes guardar <b class="cchGood">${fmt(sv.suggest)}</b> y el día sigue cubierto.</p>`
+        : `<p class="cchText">Hoy mejor no mover nada: lo que hay es para el día.</p>`}
       <div class="cchGrid3">
         <div class="cchStat"><span>Desde el cobro</span><b class="cchGood">${fmt(Math.max(0, sv.window))}</b></div>
         <div class="cchStat"><span>Días guardando</span><b>${sv.times}</b></div>
-        <div class="cchStat"><span>Hay en ${where}</span><b>${fmt(sv.balance)}</b></div>
+        <div class="cchStat"><span>Sueles guardar</span><b>${sv.typical ? fmt(sv.typical) : "—"}</b></div>
       </div>
+      ${picker}
     </div>`;
 }
 
@@ -489,7 +511,7 @@ function rioHtml() {
 
 function cuadreHtml(model) {
   const st = g().state || {};
-  const accs = (st.financeAccounts || []).filter((a) => isSpendableAccount(a) || isSavingsAccount(a));
+  const accs = (st.financeAccounts || []).filter((a) => isSpendableAccount(a) || isSavingsAccount(a) || a.id === model.savings?.id);
   const pending = model.unrecordedPending.filter((u) => u.type === "expense");
   const meta = coachMeta();
   const hist = meta.cuadres.slice(-5).reverse();
@@ -650,6 +672,11 @@ function coachDayRemove(id) {
   dayEdit((day) => { day.items = day.items.filter((x) => x.id !== id); });
 }
 
+function coachSaveAccount(id) {
+  saveCoach({ saveAccountId: id || null });
+  rerender();
+}
+
 function coachForget(id) {
   const meta = coachMeta();
   saveCoach({ facts: meta.facts.filter((f) => f.id !== id) });
@@ -685,7 +712,7 @@ function coachTellSplit(amount) {
 }
 
 try {
-  Object.assign(window, { coachForget, coachDayAdd, coachDayToggle, coachDayPayer, coachDayRemove, coachPayItem, coachEditItem, coachMoveItem, coachSetView, coachToggleWhy, coachFlowMonth, coachRefreshDaily, coachAnswer, coachSend, coachUndo, coachCuadrar, coachSplitGuess, coachTellSplit });
+  Object.assign(window, { coachForget, coachSaveAccount, coachDayAdd, coachDayToggle, coachDayPayer, coachDayRemove, coachPayItem, coachEditItem, coachMoveItem, coachSetView, coachToggleWhy, coachFlowMonth, coachRefreshDaily, coachAnswer, coachSend, coachUndo, coachCuadrar, coachSplitGuess, coachTellSplit });
 } catch {}
 
 function css() {
@@ -724,6 +751,7 @@ function css() {
   .cchBtn--ghost { background: transparent; border: 1px solid #4a3f7a; color: #c4b5fd; }
   .cchBtn[disabled] { opacity: .5; }
   .cchChip { min-height: 44px; padding: 0 14px; border-radius: 14px; border: 1px solid #4a3f7a; background: #221c38; color: #ece9f7; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+  .cchInput.cchInput--sm { max-width: 55%; min-height: 40px; padding: 0 8px; }
   .cchChip--sm { min-height: 36px; padding: 0 10px; font-size: 12.5px; }
   .cchChip--on { background: #3b2f63; border-color: #8b7be0; }
   .cchDay { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,.06); }

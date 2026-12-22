@@ -64,6 +64,7 @@ export function normalizeCoachMeta(raw) {
     answers: c.answers && typeof c.answers === "object" ? c.answers : {},
     facts: Array.isArray(c.facts) ? c.facts.filter((f) => f && f.id && String(f.text || "").trim()).slice(-40) : [],
     cuadres: Array.isArray(c.cuadres) ? c.cuadres.slice(-30) : [],
+    saveAccountId: typeof c.saveAccountId === "string" ? c.saveAccountId : null,
     day: c.day && typeof c.day === "object" && c.day.date && Array.isArray(c.day.items)
       ? { date: String(c.day.date), items: c.day.items.filter((i) => i && i.id && String(i.label || "").trim()).slice(0, 20) }
       : null,
@@ -254,20 +255,46 @@ export function buildDayPlan(movements, meta, todayKey, pocket) {
 
 // ─── Lo que guardas ─────────────────────────────────────────────────────────
 
+const isTransfer = (m) => m && !m.archived && String(m.type || "").toLowerCase() === "transfer";
+
 /**
- * Lo que Carlos mueve a sus cuentas de ahorro (Sip…): hoy, desde el cobro y en el mes.
- * Lo que saca de ahí se resta. Las cuentas de ahorro las detecta por nombre o tipo.
+ * Dónde guarda Carlos: la cuenta que eligió (o "none"), las de tipo ahorro, o la que aprende Carl:
+ * una cuenta que recibió 2 o más transferencias chicas (≤ S/ 20) en los últimos 30 días.
  */
-export function buildSavings(movements, accounts, todayKey, fromKey) {
-  const savIds = new Set((accounts || []).filter(isSavingsAccount).map((a) => a.id));
-  const name = (accounts || []).find((a) => savIds.has(a.id))?.name || "";
-  const out = { has: savIds.size > 0, name, today: 0, window: 0, month: 0, times: 0, balance: 0, last: null };
+export function savingsIds(movements, accounts, todayKey, chosen = null) {
+  const active = (accounts || []).filter((a) => a && !a.archived && a.status !== "archived");
+  if (chosen === "none") return { ids: new Set(), learned: false };
+  if (chosen && active.some((a) => a.id === chosen)) return { ids: new Set([chosen]), learned: false };
+  const ids = new Set(active.filter(isSavingsAccount).map((a) => a.id));
+  if (ids.size) return { ids, learned: false };
+  const from = addDays(todayKey, -30);
+  const count = new Map();
+  for (const m of movements || []) {
+    if (!isTransfer(m) || !m.toAccountId || m.toAccountId === m.accountId) continue;
+    const k = keyOf(m.date);
+    if (k < from || k > todayKey || amountOf(m) > 20 || amountOf(m) <= 0) continue;
+    count.set(m.toAccountId, (count.get(m.toAccountId) || 0) + 1);
+  }
+  const best = [...count.entries()].filter(([id, n]) => n >= 2 && active.some((a) => a.id === id && a.type !== "crypto")).sort((a, b) => b[1] - a[1])[0];
+  return best ? { ids: new Set([best[0]]), learned: true } : { ids, learned: false };
+}
+
+/**
+ * Lo que Carlos mueve a su cuenta de guardar: hoy, desde el cobro y en el mes (lo que saca se resta),
+ * y cuánto suele guardar cada vez (mediana de 60 días).
+ */
+export function buildSavings(movements, accounts, todayKey, fromKey, pick = { ids: new Set(), learned: false }) {
+  const savIds = pick.ids;
+  const acc = (accounts || []).find((a) => savIds.has(a.id));
+  const out = { has: savIds.size > 0, id: acc?.id || null, name: acc?.name || "", learned: !!pick.learned, today: 0, window: 0, month: 0, times: 0, balance: 0, typical: 0, last: null };
   if (!savIds.size) return out;
   out.balance = round2((accounts || []).filter((a) => savIds.has(a.id)).reduce((s, a) => s + (Number(a.balance) || 0), 0));
   const mk = mkOf(todayKey);
+  const from60 = addDays(todayKey, -60);
   const days = new Set();
+  const amounts = [];
   for (const m of movements || []) {
-    if (!m || m.archived || String(m.type || "").toLowerCase() !== "transfer") continue;
+    if (!isTransfer(m)) continue;
     const into = savIds.has(m.toAccountId) && !savIds.has(m.accountId);
     const outOf = savIds.has(m.accountId) && !savIds.has(m.toAccountId);
     if (!into && !outOf) continue;
@@ -276,11 +303,22 @@ export function buildSavings(movements, accounts, todayKey, fromKey) {
     if (k === todayKey) out.today += v;
     if (k >= fromKey && k <= todayKey) { out.window += v; if (into) days.add(k); }
     if (mkOf(k) === mk && k <= todayKey) out.month += v;
+    if (into && k >= from60 && k < todayKey) amounts.push(amountOf(m));
     if (into && (!out.last || k > out.last.date)) out.last = { date: k, amount: amountOf(m) };
   }
   out.today = round2(out.today); out.window = round2(out.window); out.month = round2(out.month);
   out.times = days.size;
+  amounts.sort((a, b) => a - b);
+  out.typical = amounts.length ? round2(amounts[Math.floor(amounts.length / 2)]) : 0;
   return out;
+}
+
+/** Cuánto le sugiere guardar hoy: lo que suele guardar (o S/ 1), sin pasarse de lo que de verdad le sobra. */
+export function suggestSave(savings, spare) {
+  if (!savings || !savings.has || savings.today > 0) return 0;
+  const room = Math.floor(Math.max(0, Number(spare) || 0));
+  if (room < 2) return 0;
+  return Math.max(1, Math.min(room - 1, Math.round(savings.typical || 1)));
 }
 
 // ─── Modelo de Carl ─────────────────────────────────────────────────────────
@@ -289,11 +327,10 @@ export function buildSavings(movements, accounts, todayKey, fromKey) {
  * Cuentas con plata que Carlos puede gastar: las mismas que suma el total de Finanzas
  * (activas, sin las excluidas del total ni la de Fergis), y sin cripto/Binance.
  */
-const SAVINGS_RE = /\bsip\b|ahorr|alcanc|chanch|guardad|reserva|colchon/;
-/** Cuenta donde Carlos guarda (Sip, ahorros…): lo que va ahí no es plata para gastar hoy. */
+/** Cuenta marcada como de ahorro por su tipo. La de guardar también se elige o se aprende (savingsIds). */
 export function isSavingsAccount(a) {
   if (!a || a.archived || a.status === "archived") return false;
-  return a.type === "savings" || SAVINGS_RE.test(norm(a.name || ""));
+  return a.type === "savings";
 }
 
 export function isSpendableAccount(a) {
@@ -325,7 +362,8 @@ export function buildCoachModel({ movements = [], accounts = [], plans = {}, ite
   const dayOfWindow = daysBetween(win.from, todayKey) + 1;
 
   // Plata de verdad en cuentas (bancos y efectivo)
-  const cashAccounts = (accounts || []).filter(isSpendableAccount);
+  const savePick = savingsIds(live, accounts, todayKey, meta.saveAccountId);
+  const cashAccounts = (accounts || []).filter((a) => isSpendableAccount(a) && !savePick.ids.has(a.id));
   const cashNow = round2(cashAccounts.reduce((s, a) => s + (Number(a.balance) || 0), 0));
 
   // Obligaciones pendientes, con la fecha en que se piensan pagar
@@ -430,6 +468,10 @@ export function buildCoachModel({ movements = [], accounts = [], plans = {}, ite
   const pocket = todayMoney.given > 0 ? todayMoney.left : cashNow;
   const day = buildDayPlan(live, meta, todayKey, pocket);
   day.pocketFrom = todayMoney.given > 0 ? (todayMoney.fromFergis >= todayMoney.given ? "fergis" : "given") : "accounts";
+  // Lo que suele guardar y cuánto podría guardar hoy (lo que sobra del día, o lo que hay menos lo que suele gastar)
+  const savings = buildSavings(live, accounts, todayKey, win.from, savePick);
+  const daySpare = day.items.length ? day.spare : Math.max(0, day.have - Math.max(0, dailyNorm - spentToday));
+  savings.suggest = suggestSave(savings, daySpare);
 
   // Últimos cuadres
   const lastCuadre = meta.cuadres.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)))[0] || null;
@@ -451,7 +493,7 @@ export function buildCoachModel({ movements = [], accounts = [], plans = {}, ite
     coping: howYouCope(live, meta.extras, todayKey),
     today: todayMoney,
     day,
-    savings: buildSavings(live, accounts, todayKey, win.from),
+    savings,
     facts: meta.facts,
     fergisPays: fergisPatterns(live, todayKey),
     incomeWindow,
@@ -673,7 +715,7 @@ export function ruleMessage(model) {
   }
   const sv = model.savings;
   if (sv && sv.today > 0) lines.push(`Guardaste ${fmt(sv.today)} en ${sv.name || "tus ahorros"} hoy: el día cubierto y algo queda. Así se hace${sv.times > 1 ? ` (${sv.times} días guardando desde el cobro, ${fmt(sv.window)})` : ""}.`);
-  else if (sv && sv.has && d && d.spare >= 3) lines.push(`Si de verdad te sobran ~${fmt(d.spare)}, puedes mover S/ 1 o 2 a ${sv.name || "tus ahorros"}.`);
+  else if (sv && sv.suggest > 0) lines.push(`Hoy puedes guardar ${fmt(sv.suggest)} en ${sv.name || "tu ahorro"}${sv.typical ? ` (sueles guardar ${fmt(sv.typical)})` : ""} y el día sigue cubierto.`);
   const p = model.payday;
   if (p && p.me) lines.push(`El ${niceDate(p.date)} cobras${p.learnedMe ? " lo de siempre" : ""} (${fmt(p.me)}): de ahí salen tus cuentas${p.fergis ? "; Fergis cubre su parte" : ""}.`);
   else lines.push(`Faltan ${w.daysLeft} día${w.daysLeft === 1 ? "" : "s"} para el cobro del ${niceDate(w.nextPay)}.`);
@@ -700,7 +742,7 @@ export function buildCoachDigest(model, flow) {
     vence_despues_del_cobro: model.afterPayTotal,
     extras: model.extras.slice(-5).map((x) => `${x.person}: ${x.amount} el ${x.date}${x.note ? ` (${x.note})` : ""}`),
     racha_dias_anotando: model.streak,
-    guardado: model.savings && model.savings.has ? { cuenta: model.savings.name, hoy: model.savings.today, desde_el_cobro: model.savings.window, veces_desde_el_cobro: model.savings.times, este_mes: model.savings.month, hay_guardado: model.savings.balance } : null,
+    guardado: model.savings && model.savings.has ? { cuenta: model.savings.name, hoy: model.savings.today, desde_el_cobro: model.savings.window, veces_desde_el_cobro: model.savings.times, este_mes: model.savings.month, hay_guardado: model.savings.balance, suele_guardar: model.savings.typical, puede_guardar_hoy: model.savings.suggest } : null,
     hoy_le_pasaron: model.today ? { total: model.today.given, de_fergis: model.today.fromFergis, le_queda_hoy: model.today.left } : null,
     lo_que_sabes_de_carlos: (model.facts || []).map((f) => f.text),
     fergis_suele_pagar: (model.fergisPays || []).map((x) => `${x.label} (${x.count} veces en 60 días)`),
@@ -714,7 +756,7 @@ const VOICE = `Eres Carl, el coach de dinero de Carlos (Lima, Perú; soles S/). 
 Su forma de llegar: cuando cobra paga sus cuentas, él cubre una parte y Fergis otra; en el día a día, lo que él no tiene lo suele poner Fergis.
 Hablas como un amigo práctico: tranquilo, cercano, frases cortas, español de Perú, montos concretos. Usa SOLO los números que te dan.
 NUNCA alarmes ni regañes: nada de "estás super negativo", "no puedes gastar nada", "peligro", "cuidado", saldos negativos ni cifras en negativo. Si algo no alcanza, di cuánto falta y una salida concreta (lo pone Fergis, se mueve un pago) en tono normal.
-Celebra lo que guarda, aunque sea S/ 1 (eso es lo que más le interesa: asegurar el día sin privarse y guardar algo). Si le sobra algo hoy, puedes sugerir mover poquito a su ahorro, sin presionar.
+Celebra lo que guarda, aunque sea S/ 1 (eso es lo que más le interesa: asegurar el día sin privarse y guardar algo). Si "guardado.puede_guardar_hoy" es más de 0, sugiérele guardar ESE monto (lo aprendiste de cuánto suele guardar y de lo que le sobra), sin presionar.
 Lo más importante es lo de HOY: lo pendiente del día ("hoy_pendiente"), cuánto suele costar y quién lo pone.
 Se llama Carlos (nunca José). Ten en cuenta "lo_que_sabes_de_carlos" y "fergis_suele_pagar": es lo que has aprendido de cómo viven.`;
 

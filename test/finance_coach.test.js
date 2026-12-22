@@ -406,15 +406,33 @@ test("chat: «hoy tengo almuerzo y pasaje; la compra la pone Fergis» se vuelve 
   assert.deepEqual(r.actions, [{ type: "today", items: [{ label: "Almuerzo en la calle", amount: null, payer: "me" }, { label: "Compra", amount: null, payer: "fergis" }] }]);
 });
 
-test("lo que guardas: S/ 1 a Sip se celebra y no cuenta como plata para gastar hoy", () => {
+test("lo que guardas: Carl aprende dónde guardas y cuánto, y sugiere lo de hoy", () => {
   const accs = [{ id: "bcp", name: "BCP", type: "bank", balance: 29 }, { id: "sip", name: "Sip", type: "bank", balance: 6 }];
   const tr = (k, amount, from, to) => ({ id: `t_${k}_${amount}_${from}`, type: "transfer", date: at(k), amount, accountId: from, toAccountId: to });
-  const movements = [tr("2026-12-16", 3, "bcp", "sip"), tr("2026-12-18", 2, "bcp", "sip"), tr("2026-12-19", 1, "sip", "bcp"), tr("2026-12-22", 1, "bcp", "sip"), tr("2026-12-10", 5, "bcp", "sip")];
-  assert.equal(C.isSavingsAccount(accs[1]), true);
-  assert.equal(C.isSpendableAccount(accs[1]), false);
-  const m = C.buildCoachModel({ movements, accounts: accs, items: [], today: TODAY });
-  assert.equal(m.cashNow, 29);
-  assert.deepEqual({ today: m.savings.today, window: m.savings.window, times: m.savings.times, balance: m.savings.balance, month: m.savings.month }, { today: 1, window: 5, times: 3, balance: 6, month: 10 });
+  const past = [tr("2026-12-16", 3, "bcp", "sip"), tr("2026-12-18", 2, "bcp", "sip"), tr("2026-12-19", 1, "sip", "bcp"), tr("2026-12-10", 5, "bcp", "sip")];
+  // Sip no es de ahorro por su nombre: lo aprende porque recibe transferencias chicas seguido
+  assert.equal(C.isSavingsAccount(accs[1]), false);
+  const m0 = C.buildCoachModel({ movements: past, accounts: accs, items: [], today: TODAY });
+  assert.equal(m0.savings.has, true);
+  assert.equal(m0.savings.learned, true);
+  assert.equal(m0.savings.name, "Sip");
+  assert.equal(m0.cashNow, 29); // lo de Sip no es para gastar hoy
+  assert.equal(m0.savings.typical, 3); // 2, 3, 5 → 3
+  assert.equal(m0.savings.suggest, 3); // le sobran 29 (sin gastos que lo frenen)
+  assert.match(C.ruleMessage(m0).join(" "), /Hoy puedes guardar S\/ 3 en Sip \(sueles guardar S\/ 3\)/);
+  // Con poco que sobre, sugiere menos o nada
+  assert.equal(C.suggestSave(m0.savings, 2.5), 1);
+  assert.equal(C.suggestSave(m0.savings, 1), 0);
+  // Hoy guardó: se celebra y no sugiere más
+  const m = C.buildCoachModel({ movements: [...past, tr("2026-12-22", 1, "bcp", "sip")], accounts: accs, items: [], today: TODAY });
+  assert.deepEqual({ today: m.savings.today, window: m.savings.window, times: m.savings.times, month: m.savings.month }, { today: 1, window: 5, times: 3, month: 10 });
+  assert.equal(m.savings.suggest, 0);
   assert.match(C.ruleMessage(m).join(" "), /Guardaste S\/ 1 en Sip hoy/);
   assert.equal(C.buildCoachDigest(m, null).guardado.hoy, 1);
+  // Elegir «No guardo» o otra cuenta manda
+  const none = C.buildCoachModel({ movements: past, accounts: accs, items: [], coach: { saveAccountId: "none" }, today: TODAY });
+  assert.equal(none.savings.has, false);
+  assert.equal(none.cashNow, 35);
+  const sinNada = C.buildCoachModel({ movements: [], accounts: accs, items: [], today: TODAY });
+  assert.equal(sinNada.savings.has, false);
 });
