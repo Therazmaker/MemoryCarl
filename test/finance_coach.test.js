@@ -85,14 +85,15 @@ test("lo vencido aparece y Carl lo dice", () => {
   const m = C.buildCoachModel({ movements: [], accounts, plans, items: late, today: TODAY });
   assert.equal(m.overdue.length, 1);
   assert.ok(m.upcoming.some((u) => u.kind === "late" && u.label === "Agua"));
-  assert.ok(C.ruleMessage(m).some((l) => /Agua ya venció/.test(l)));
+  assert.ok(C.ruleMessage(m).some((l) => /Agua quedó pendiente/.test(l)));
 });
 
-test("si lo que vence es más que lo que hay, Carl avisa cuánto falta", () => {
+test("aunque lo que vence sea más que lo que hay, Carl no alarma: pregunta por lo de hoy", () => {
   const m = C.buildCoachModel({ movements: [], accounts: [{ id: "bcp", type: "bank", balance: 100 }], plans, items, today: TODAY });
-  assert.equal(m.free, -100);
-  assert.equal(m.daily, 0);
-  assert.match(C.ruleMessage(m)[0], /Estás en S\/ -100/);
+  const text = C.ruleMessage(m).join(" ");
+  assert.match(text, /¿Qué tienes hoy\?/);
+  assert.match(text, /El 31 de diciembre cobras/);
+  assert.doesNotMatch(text, /-\s?\d|negativ|no puedes|faltar[ií]an/i);
 });
 
 test("pregunta: un gasto que se sale de lo normal en su categoría", () => {
@@ -198,7 +199,20 @@ test("la pestaña de Carl se dibuja en sus tres vistas", async () => {
   globalThis.financeMissionControlModel = (mk) => ({ items: items.filter((i) => i.monthKey === mk) });
   const ui = await import("../src/finance/coach-ui.js");
   let html = ui.renderCoachTab();
-  assert.match(html, /HOY PUEDES USAR/);
+  assert.doesNotMatch(html, /HOY PUEDES USAR/);
+  assert.match(html, /¿Qué tienes pendiente hoy\?/);
+  globalThis.document = { getElementById: (id) => (id === "cchDayInput" ? { value: "pasaje de regreso" } : null), querySelectorAll: () => [] };
+  window.coachDayAdd();
+  window.coachDayAdd("Almuerzo");
+  const dayItems = globalThis.state.financeMeta.coach.day.items;
+  assert.deepEqual(dayItems.map((i) => i.label), ["Pasaje de regreso", "Almuerzo"]);
+  window.coachDayPayer(dayItems[1].id);
+  assert.equal(globalThis.state.financeMeta.coach.day.items[1].payer, "fergis");
+  html = ui.renderCoachTab();
+  assert.match(html, /Pasaje de regreso/);
+  assert.match(html, /Pone Fergis: ~S\/ 25/); // almuerzo de 25 el 20
+  window.coachDayRemove(dayItems[0].id);
+  assert.equal(globalThis.state.financeMeta.coach.day.items.length, 1);
   assert.match(html, /LO QUE VIENE/);
   assert.match(html, /SIN REPARTIR/);
   window.coachSetView("rio");
@@ -248,9 +262,10 @@ test("aprende cuánto entra el último y qué compromisos salen de ahí", () => 
   assert.equal(p.me, 1500);
   assert.equal(p.fergis, 500);
   assert.equal(p.learnedMe, true);
-  assert.deepEqual(p.bills.map((b) => b.name), ["Alquiler"]);
-  assert.equal(p.billsTotal, 800);
-  assert.equal(p.left, 700 - p.carry);
+  // Lo que vence antes del cobro (sin pagar) también sale del cobro
+  assert.deepEqual(p.bills.map((b) => b.name), ["Internet Movistar", "Tarjeta Interbank", "Alquiler"]);
+  assert.equal(p.billsTotal, 1099);
+  assert.equal(p.left, 401);
   assert.equal(p.days, 15);
 });
 
@@ -262,8 +277,8 @@ test("para llegar al cobro: lo que sueles gastar al día y cuánto faltaría", (
   assert.equal(m.survival.need, 189);
   assert.equal(m.free, 1);
   assert.equal(m.survival.gap, 188);
-  assert.equal(m.payday.carry, 188);
-  assert.match(C.ruleMessage(m)[0], /te faltarían S\/ 188/);
+  assert.equal(m.payday.carry, 0);
+  assert.doesNotMatch(C.ruleMessage(m).join(" "), /faltar[ií]an/);
 });
 
 test("cómo te cubres: Fergis, fiados, préstamos y extras de los últimos 90 días", () => {
@@ -346,4 +361,47 @@ test("plata en cuentas: solo las visibles del total, sin Fergis, excluidas, arch
   ];
   const m = C.buildCoachModel({ movements: [], accounts, plans: {}, items: [], today: TODAY });
   assert.equal(m.cashNow, 50);
+});
+
+test("hoy: lo pendiente, cuánto suele costar, quién lo pone y si alcanza con lo que te pasó Fergis", () => {
+  const hist = [
+    exp("2026-12-10", 12, { category: "Comida", note: "Almuerzo menú" }),
+    exp("2026-12-15", 15, { category: "Comida", note: "Almuerzo" }),
+    exp("2026-12-18", 14, { category: "Comida", note: "Menú del día" }),
+    exp("2026-12-11", 4, { category: "Transporte", note: "Pasaje bus" }),
+    exp("2026-12-16", 3.5, { category: "Transporte", note: "Combi" }),
+    exp("2026-12-19", 25, { category: "Mercado", note: "Compra en la bodega", paidBy: "fergis" }),
+  ];
+  assert.deepEqual(C.typicalCost(hist, "Almuerzo en la calle", "2026-12-22"), { amount: 14, count: 3 });
+  assert.deepEqual(C.typicalCost(hist, "pasaje de regreso a casa", "2026-12-22"), { amount: 4, count: 2 });
+  const coach = { day: { date: "2026-12-22", items: [
+    { id: "a", label: "Almuerzo en la calle", payer: "me" },
+    { id: "b", label: "Pasaje de regreso", payer: "me" },
+    { id: "c", label: "Compra de la noche", payer: "fergis" },
+  ] } };
+  const given = inc("2026-12-22", 30, { paidBy: "fergis", category: "De Fergis", note: "Me pasó Fergis" });
+  const m = C.buildCoachModel({ movements: [...hist, given], accounts, items, coach, today: TODAY });
+  assert.equal(m.day.mine, 18);
+  assert.equal(m.day.fergis, 25);
+  assert.equal(m.day.have, 30);
+  assert.equal(m.day.pocketFrom, "fergis");
+  assert.equal(m.day.spare, 12);
+  const text = C.ruleMessage(m).join(" ");
+  assert.match(text, /Hoy te toca almuerzo en la calle \(~S\/ 14\) y pasaje de regreso \(~S\/ 4\)\. Con lo que te pasó Fergis te alcanza y sobran ~S\/ 12/);
+  assert.match(text, /Lo de Fergis: compra de la noche/);
+  // Al anotar el almuerzo, se marca solo con lo que costó
+  const lunch = exp("2026-12-22", 16, { category: "Comida", note: "Almuerzo" });
+  const m2 = C.buildCoachModel({ movements: [...hist, given, lunch], accounts, items, coach, today: TODAY });
+  assert.equal(m2.day.items[0].done, true);
+  assert.equal(m2.day.items[0].spent, 16);
+  assert.equal(m2.day.mine, 4);
+  // Un plan de ayer no vale hoy
+  const old = C.buildCoachModel({ movements: hist, accounts, items, coach: { day: { ...coach.day, date: "2026-12-21" } }, today: TODAY });
+  assert.equal(old.day.items.length, 0);
+  assert.ok(old.day.suggestions.some((x) => x.label === "Almuerzo" && x.amount === 14));
+});
+
+test("chat: «hoy tengo almuerzo y pasaje; la compra la pone Fergis» se vuelve el plan del día", () => {
+  const r = C.parseChatReply(JSON.stringify({ respuesta: "Va.", acciones: [{ tipo: "hoy", cosas: [{ que: "Almuerzo en la calle", monto: null, quien: "carlos" }, { que: "Compra", quien: "fergis" }] }] }));
+  assert.deepEqual(r.actions, [{ type: "today", items: [{ label: "Almuerzo en la calle", amount: null, payer: "me" }, { label: "Compra", amount: null, payer: "fergis" }] }]);
 });

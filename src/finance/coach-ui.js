@@ -10,12 +10,12 @@
 import {
   buildCoachModel, buildFlow, buildCoachDigest, ruleMessage, coachDailyMessage, coachChat,
   estimateUnrecordedSplit, matchItem, normalizeCoachMeta, niceDate, niceDay, effectiveDue, COACH_MODEL, isSpendableAccount,
-} from "./coach.js?v=5";
+} from "./coach.js?v=6";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { recordUsage } from "../services/tokenUsage.js";
 
 // v2: los saludos guardados antes decían «José»
-const DAILY_KEY = "memorycarl_coach_daily_v2";
+const DAILY_KEY = "memorycarl_coach_daily_v3";
 const CHAT_KEY = "memorycarl_coach_chat_v1";
 const ui = { view: "hoy", busyDaily: false, dailyTried: "", chatBusy: false, chatError: "", dailyError: "", showWhy: false, flowOffset: 0, cuadreMsg: "", draft: "" };
 
@@ -86,7 +86,8 @@ function currentFlow(offset = 0) {
 // ─── IA ──────────────────────────────────────────────────────────────────────
 
 function dailySig(model) {
-  return `${Math.round(model.free / 25)}|${model.overdue.length}|${model.beforePay.length}|${model.unrecordedPending.length}|${model.today?.given || 0}|${(model.facts || []).length}`;
+  const d = model.day || { items: [] };
+  return `${d.items.map((i) => `${i.id}${i.done ? "+" : ""}${i.payer[0]}`).join(",")}|${model.overdue.length}|${model.unrecordedPending.length}|${model.today?.given || 0}|${(model.facts || []).length}`;
 }
 
 function maybeDaily(model, force = false) {
@@ -137,6 +138,18 @@ function applyActions(actions, items, model) {
         note: `${fromFergis ? "Me pasó Fergis" : "Recibí"}${a.note ? ` · ${a.note}` : ""}`, date, paidBy: fromFergis ? "fergis" : "me",
       });
       applied.push({ label: `Anoté ${fmt(a.amount)} ${fromFergis ? "que te pasó Fergis" : "que recibiste"} en ${acc.name || "tu cuenta"}`, undo: entry?.id ? { type: "entry", id: entry.id } : null });
+    } else if (a.type === "today") {
+      const day = meta.day && meta.day.date === model.todayKey ? meta.day : { date: model.todayKey, items: [] };
+      const added = [];
+      for (const it of a.items) {
+        const same = day.items.find((x) => x.label.toLowerCase() === it.label.toLowerCase());
+        if (same) { same.payer = it.payer; if (it.amount) same.amount = it.amount; continue; }
+        const x = { id: newId("hd"), label: it.label, amount: it.amount || null, payer: it.payer, done: false };
+        day.items.push(x);
+        added.push(x);
+      }
+      meta.day = { date: day.date, items: day.items.slice(0, 20) };
+      applied.push({ label: `Para hoy: ${a.items.map((i) => `${i.label.toLowerCase()}${i.payer === "fergis" ? " (Fergis)" : ""}`).join(", ")}`, undo: added.length ? { type: "day", ids: added.map((x) => x.id) } : null });
     } else if (a.type === "learn") {
       const f = { id: newId("lf"), text: a.text, at: Date.now() };
       meta.facts = [...meta.facts.filter((x) => x.text.toLowerCase() !== a.text.toLowerCase()), f].slice(-40);
@@ -148,7 +161,7 @@ function applyActions(actions, items, model) {
       applied.push({ label: `Repartí los ${fmt(u.amount)} no anotados` });
     }
   }
-  saveCoach({ postponed: meta.postponed, extras: meta.extras, facts: meta.facts });
+  saveCoach({ postponed: meta.postponed, extras: meta.extras, facts: meta.facts, day: meta.day });
   return applied;
 }
 
@@ -186,6 +199,8 @@ function undo(op) {
     saveCoach({ extras: meta.extras.filter((x) => x.id !== op.id) });
   } else if (op.type === "fact") {
     saveCoach({ facts: meta.facts.filter((x) => x.id !== op.id) });
+  } else if (op.type === "day") {
+    if (meta.day) saveCoach({ day: { ...meta.day, items: meta.day.items.filter((x) => !op.ids.includes(x.id)) } });
   } else if (op.type === "entry") {
     try { g().deleteFinanceEntry?.(op.id); } catch {}
   }
@@ -203,8 +218,6 @@ function hoyHtml(model) {
   const rules = ruleMessage(model);
   const text = fresh ? `<p class="cchSay">${esc(saved.text)}</p>` : rules.map((l, i) => `<p class="${i ? "cchSaySub" : "cchSay"}">${esc(l)}</p>`).join("");
   const w = model.window;
-  const pct = model.daily > 0 ? Math.min(100, Math.round((model.spentToday / model.daily) * 100)) : 100;
-  const barColor = pct >= 100 ? "#fb7185" : pct >= 75 ? "#fbbf24" : "#34d399";
   const q = model.question;
   const chat = loadJson(CHAT_KEY, []).slice(-4).reverse();
   return `
@@ -224,14 +237,7 @@ function hoyHtml(model) {
       ${ui.showWhy ? whyHtml(model) : ""}
     </div>
 
-    <div class="cchCard">
-      <div class="cchRowBetween"><span class="cchLabel">HOY PUEDES USAR</span><span class="cchMuted">${w.daysLeft} día${w.daysLeft === 1 ? "" : "s"} para el cobro</span></div>
-      <div class="cchBig">${fmt(model.daily)}</div>
-      <div class="cchBar"><i style="width:${pct}%;background:${barColor}"></i></div>
-      <div class="cchText">${model.spentToday ? `Llevas ${fmt(model.spentToday)} hoy${model.todayLines.length ? ` · ${esc(model.todayLines.slice(0, 3).map((l) => l.label.toLowerCase()).join(", "))}` : ""}` : "Hoy todavía no anotas gastos."}</div>
-      ${model.today?.given ? `<div class="cchRowBetween cchTop"><span>Hoy te pasaron${model.today.fromFergis ? (model.today.fromFergis === model.today.given ? " (Fergis)" : ` (Fergis ${fmt(model.today.fromFergis)})`) : ""}</span><b class="cchGood">${fmt(model.today.given)}</b></div>
-      <div class="cchRowBetween"><span>Te queda de eso</span><b style="color:${model.today.left < 0 ? "#fb7185" : "#34d399"}">${fmt(model.today.left)}</b></div>` : ""}
-    </div>
+    ${dayHtml(model)}
 
     ${q ? `
     <div class="cchCard">
@@ -256,7 +262,7 @@ function hoyHtml(model) {
       <div class="cchGrid3">
         <div class="cchStat"><span>Entró</span><b>${fmt(model.incomeWindow.total)}</b></div>
         <div class="cchStat"><span>En cuentas</span><b>${fmt(model.cashNow)}</b></div>
-        <div class="cchStat"><span>Libre</span><b style="color:${model.free < 0 ? "#fb7185" : "#34d399"}">${fmt(model.free)}</b></div>
+        <div class="cchStat"><span>Gastado</span><b>${fmt(model.spentWindow)}</b></div>
       </div>
       <button type="button" class="cchLink" onclick="coachSetView('rio')">Ver de dónde sale y a dónde va →</button>
     </div>
@@ -269,7 +275,7 @@ function hoyHtml(model) {
 
     <div class="cchCard">
       <div class="cchLabel">CUÉNTALE A CARL</div>
-      <div class="cchMuted">«Fergis me pasó 30 para el día» · «La cena la suele poner Fergis» · «No pagué el internet, lo pago el 2» · «Fergis hizo 300 extra»</div>
+      <div class="cchMuted">«Hoy tengo almuerzo en la calle y pasaje; la compra la pone Fergis» · «Fergis me pasó 30 para el día» · «No pagué el internet, lo pago el 2» · «Fergis hizo 300 extra»</div>
       <div class="cchAsk">
         <label for="cchInput" class="cchSr">Escríbele a Carl</label>
         <input id="cchInput" class="cchInput" placeholder="Escríbele a Carl…" value="${esc(ui.draft)}" ${ui.chatBusy ? "disabled" : ""} onkeydown="if(event.key==='Enter')coachSend()"/>
@@ -296,29 +302,56 @@ function learnedHtml(model) {
     </div>`;
 }
 
+function dayHtml(model) {
+  const d = model.day || { items: [], suggestions: [] };
+  const w = model.window;
+  const from = d.pocketFrom === "fergis" ? "de lo que te pasó Fergis" : d.pocketFrom === "given" ? "de lo que te pasaron" : "en tus cuentas";
+  const row = (i) => `
+    <div class="cchDay${i.done ? " cchDay--done" : ""}">
+      <button type="button" class="cchCheck" aria-label="${i.done ? "Desmarcar" : "Marcar hecho"}: ${esc(i.label)}" onclick="coachDayToggle('${esc(i.id)}')">${i.done ? "✓" : ""}</button>
+      <span class="cchDayLabel">${esc(i.label)}</span>
+      <span class="cchMuted">${i.done && i.spent ? fmt(i.spent) : i.amount ? `~${fmt(i.amount)}` : "¿cuánto?"}</span>
+      <button type="button" class="cchChip cchChip--sm${i.payer === "fergis" ? " cchChip--on" : ""}" aria-label="Quién lo pone: ${i.payer === "fergis" ? "Fergis" : "tú"}" onclick="coachDayPayer('${esc(i.id)}')">${i.payer === "fergis" ? "Fergis" : "Tú"}</button>
+      <button type="button" class="cchLink cchLink--sm" aria-label="Quitar ${esc(i.label)}" onclick="coachDayRemove('${esc(i.id)}')">×</button>
+    </div>`;
+  const mineOpen = d.items.some((i) => !i.done && i.payer === "me");
+  return `
+    <div class="cchCard">
+      <div class="cchRowBetween"><span class="cchLabel">HOY</span><span class="cchMuted">${w.daysLeft} día${w.daysLeft === 1 ? "" : "s"} para el cobro (${esc(niceDate(w.nextPay))})</span></div>
+      ${d.items.length ? d.items.map(row).join("") : `<p class="cchText">¿Qué tienes pendiente hoy? Añádelo y Carl te dice cuánto suele costar.</p>`}
+      ${mineOpen ? `<div class="cchRowBetween cchTop"><span>Lo tuyo</span><b>~${fmt(d.mine)}${d.unknown ? " + ¿?" : ""}</b></div>
+      <div class="cchRowBetween"><span>Tienes ${esc(from)}</span><b>${fmt(d.have)}</b></div>
+      <div class="cchMuted">${d.short > 0 ? `Faltan ~${fmt(d.short)}: lo puede poner Fergis (toca «Tú» para pasárselo).` : `Te alcanza${d.spare >= 1 ? `, sobran ~${fmt(d.spare)}` : ""}.`}</div>` : ""}
+      ${d.fergis ? `<div class="cchMuted">Pone Fergis: ~${fmt(d.fergis)}.</div>` : ""}
+      <div class="cchAsk">
+        <label for="cchDayInput" class="cchSr">Añadir pendiente de hoy</label>
+        <input id="cchDayInput" class="cchInput" placeholder="Almuerzo, pasaje, compra…" onkeydown="if(event.key==='Enter')coachDayAdd()"/>
+        <button type="button" class="cchBtn cchBtn--ghost" onclick="coachDayAdd()">Añadir</button>
+      </div>
+      ${d.suggestions.length ? `<div class="cchRow cchRow--btns">${d.suggestions.map((x) => `<button type="button" class="cchChip" onclick="coachDayAdd('${esc(x.label)}')">+ ${esc(x.label)} ~${fmt(x.amount)}</button>`).join("")}</div>` : ""}
+      <div class="cchText">${model.spentToday ? `Llevas ${fmt(model.spentToday)} hoy${model.todayLines.length ? ` · ${esc(model.todayLines.slice(0, 3).map((l) => l.label.toLowerCase()).join(", "))}` : ""}` : "Hoy todavía no anotas gastos."}</div>
+      ${model.today?.given ? `<div class="cchRowBetween"><span>Hoy te pasaron${model.today.fromFergis ? (model.today.fromFergis === model.today.given ? " (Fergis)" : ` (Fergis ${fmt(model.today.fromFergis)})`) : ""}</span><b class="cchGood">${fmt(model.today.given)}</b></div>` : ""}
+    </div>`;
+}
+
 function whyHtml(model) {
   return `
     <div class="cchWhy">
-      <div class="cchRowBetween"><span>Hay en tus cuentas</span><b>${fmt(model.cashNow)}</b></div>
-      ${model.beforePay.filter((i) => i.payer !== "fergis").map((i) => `<div class="cchRowBetween cchMutedRow"><span>− ${esc(i.name)} · ${esc(niceDay(i.due))}${i.moved ? " (movido)" : ""}</span><span>${fmt(i.amount)}</span></div>`).join("")}
-      <div class="cchRowBetween cchTop"><span>Libre hasta el cobro (${esc(niceDate(model.window.nextPay))})</span><b>${fmt(model.free)}</b></div>
-      <div class="cchMuted">Entre ${model.window.daysLeft} día${model.window.daysLeft === 1 ? "" : "s"} = ${fmt(model.daily)} al día. Lo que paga Fergis no se descuenta de tu plata.</div>
+      <div class="cchMuted">Lo que suele costar cada cosa es la mediana de lo que anotaste en los últimos 60 días. Un pendiente se marca solo cuando anotas un gasto de hoy que lo nombra.</div>
+      <div class="cchMuted">«Tienes» es lo que te pasaron hoy (menos lo gastado) o, si nadie te pasó nada, lo que hay en tus cuentas visibles. Las cuentas del mes no se descuentan de hoy: salen del cobro.</div>
     </div>`;
 }
 
 function survivalHtml(model) {
   const sv = model.survival;
-  if (!(model.free < 0 || sv.gap > 0)) return "";
+  if (!sv || !sv.dailyNorm) return "";
   const cope = model.coping || [];
   return `
-    <div class="cchCard cchCard--warn">
-      <div class="cchLabel">PARA LLEGAR AL ${esc(niceDate(model.window.nextPay).toUpperCase())}</div>
-      <div class="cchRowBetween"><span>Sueles gastar al día</span><b>${fmt(sv.dailyNorm)}</b></div>
-      <div class="cchRowBetween"><span>Para ${sv.days} día${sv.days === 1 ? "" : "s"} necesitas</span><b>${fmt(sv.need)}</b></div>
-      <div class="cchRowBetween"><span>Libre ahora</span><b${model.free < 0 ? ' class="cchBad"' : ""}>${fmt(model.free)}</b></div>
-      <div class="cchRowBetween cchTop"><span>Te faltan</span><b class="cchWarn">${fmt(sv.gap)}</b></div>
-      ${cope.length ? `<div class="cchSub">ASÍ TE HAS CUBIERTO (90 DÍAS)</div>${cope.map((c) => `<div class="cchRowBetween cchMutedRow"><span>${esc(c.label)} · ${c.count} vez${c.count === 1 ? "" : "es"}</span><span>${fmt(c.amount)}</span></div>`).join("")}` : ""}
-      <div class="cchMuted">Si Fergis o alguien te ayuda, o mueves un pago, cuéntaselo a Carl y lo recalcula.</div>
+    <div class="cchCard">
+      <div class="cchLabel">HASTA EL ${esc(niceDate(model.window.nextPay).toUpperCase())}</div>
+      <div class="cchRowBetween"><span>En vivir (comer, moverte…) sueles gastar al día</span><b>${fmt(sv.dailyNorm)}</b></div>
+      <div class="cchRowBetween"><span>Para ${sv.days} día${sv.days === 1 ? "" : "s"}, más o menos</span><b>${fmt(sv.need)}</b></div>
+      ${cope.length ? `<div class="cchSub">ASÍ SE HAN CUBIERTO (90 DÍAS)</div>${cope.map((c) => `<div class="cchRowBetween cchMutedRow"><span>${esc(c.label)} · ${c.count} vez${c.count === 1 ? "" : "es"}</span><span>${fmt(c.amount)}</span></div>`).join("")}` : ""}
     </div>`;
 }
 
@@ -331,11 +364,13 @@ function paydayHtml(model) {
       <div class="cchLabel">EL ${esc(niceDate(p.date).toUpperCase())} ENTRA</div>
       <div class="cchRowBetween"><span>Tú${p.learnedMe ? " (lo de siempre)" : ""}</span><b class="cchGood">${p.me ? `+ ${fmt(p.me)}` : "¿?"}</b></div>
       ${p.fergis ? `<div class="cchRowBetween"><span>Fergis${p.learnedFergis ? " (lo de siempre)" : ""}</span><b class="cchGood">+ ${fmt(p.fergis)}</b></div>` : ""}
-      ${p.bills.length ? `<div class="cchSub">SALE DE TU COBRO</div>${p.bills.map((b) => `<div class="cchRowBetween cchMutedRow"><span>${esc(b.name)} · ${esc(niceDay(b.due))}${b.moved ? " (movido)" : ""}</span><span>− ${fmt(b.amount)}</span></div>`).join("")}` : ""}
-      ${p.carry ? `<div class="cchRowBetween cchMutedRow"><span>Lo que falte para llegar</span><span>− ${fmt(p.carry)}</span></div>` : ""}
-      ${p.fergisBills.length ? `<div class="cchMuted">Fergis paga ${esc(p.fergisBills.map((b) => b.name).join(", "))} (${fmt(p.fergisBillsTotal)}).</div>` : ""}
-      ${p.left !== null ? `<div class="cchRowBetween cchTop"><span>Te queda para vivir hasta el ${esc(niceDate(p.until))}</span><b style="color:${p.left < 0 ? "#fb7185" : "#34d399"}">${fmt(p.left)}</b></div>` : ""}
-      ${p.me ? `<div class="cchMuted">${p.left > 0 ? `Unos ${fmt(p.perDay)} al día por ${p.days} días.` : "No alcanza: mueve algún compromiso o dile a Carl qué ayuda viene."}${learned ? " «Lo de siempre» lo aprendí de tus cobros anteriores; escríbelo en Hoja de Ruta si cambia." : ""}</div>` : `<div class="cchMuted">No sé cuánto cobras: anota tus cobros o ponlos en Hoja de Ruta.</div>`}
+      ${p.bills.length ? `<div class="cchSub">TU PARTE DE LAS CUENTAS</div>${p.bills.map((b) => `<div class="cchRowBetween cchMutedRow"><span>${esc(b.name)} · ${esc(niceDay(b.due))}${b.moved ? " (movido)" : ""}</span><span>${fmt(b.amount)}</span></div>`).join("")}` : ""}
+      ${p.fergisBills.length ? `<div class="cchMuted">La parte de Fergis: ${esc(p.fergisBills.map((b) => b.name).join(", "))} (${fmt(p.fergisBillsTotal)}).</div>` : ""}
+      ${p.left !== null ? (p.left >= 0
+        ? `<div class="cchRowBetween cchTop"><span>Te queda para vivir hasta el ${esc(niceDate(p.until))}</span><b class="cchGood">${fmt(p.left)}</b></div><div class="cchMuted">Unos ${fmt(p.perDay)} al día por ${p.days} días.</div>`
+        : `<div class="cchRowBetween cchTop"><span>Tu cobro cubre</span><b>${fmt(p.me)} de ${fmt(p.billsTotal)}</b></div><div class="cchMuted">Los ${fmt(-p.left)} que no entran: muévelos de fecha o pásale alguno a Fergis en Hoja de Ruta.</div>`)
+        : `<div class="cchMuted">No sé cuánto cobras: anota tus cobros o ponlos en Hoja de Ruta.</div>`}
+      ${learned ? `<div class="cchMuted">«Lo de siempre» lo aprendí de tus cobros anteriores; escríbelo en Hoja de Ruta si cambia.</div>` : ""}
       <button type="button" class="cchLink" onclick="coachSetView('pagos')">Ver y cambiar compromisos y deudas →</button>
     </div>`;
 }
@@ -569,6 +604,34 @@ function coachMoveItem(id, date) {
   rerender();
 }
 
+function dayEdit(fn) {
+  const meta = coachMeta();
+  const today = localKey();
+  const day = meta.day && meta.day.date === today ? { date: today, items: meta.day.items.map((x) => ({ ...x })) } : { date: today, items: [] };
+  fn(day);
+  saveCoach({ day: { date: today, items: day.items.slice(0, 20) } });
+  rerender();
+}
+function coachDayAdd(label) {
+  const el = typeof document !== "undefined" ? document.getElementById("cchDayInput") : null;
+  const text = String(label || el?.value || "").trim().slice(0, 50);
+  if (!text) return;
+  dayEdit((day) => {
+    if (day.items.some((x) => x.label.toLowerCase() === text.toLowerCase())) return;
+    day.items.push({ id: newId("hd"), label: text[0].toUpperCase() + text.slice(1), amount: null, payer: "me", done: false });
+  });
+}
+function coachDayToggle(id) {
+  const shown = currentModel().model.day?.items.find((x) => x.id === id);
+  dayEdit((day) => { const it = day.items.find((x) => x.id === id); if (it) it.done = !(shown ? shown.done : it.done); });
+}
+function coachDayPayer(id) {
+  dayEdit((day) => { const it = day.items.find((x) => x.id === id); if (it) it.payer = it.payer === "fergis" ? "me" : "fergis"; });
+}
+function coachDayRemove(id) {
+  dayEdit((day) => { day.items = day.items.filter((x) => x.id !== id); });
+}
+
 function coachForget(id) {
   const meta = coachMeta();
   saveCoach({ facts: meta.facts.filter((f) => f.id !== id) });
@@ -604,7 +667,7 @@ function coachTellSplit(amount) {
 }
 
 try {
-  Object.assign(window, { coachForget, coachPayItem, coachEditItem, coachMoveItem, coachSetView, coachToggleWhy, coachFlowMonth, coachRefreshDaily, coachAnswer, coachSend, coachUndo, coachCuadrar, coachSplitGuess, coachTellSplit });
+  Object.assign(window, { coachForget, coachDayAdd, coachDayToggle, coachDayPayer, coachDayRemove, coachPayItem, coachEditItem, coachMoveItem, coachSetView, coachToggleWhy, coachFlowMonth, coachRefreshDaily, coachAnswer, coachSend, coachUndo, coachCuadrar, coachSplitGuess, coachTellSplit });
 } catch {}
 
 function css() {
@@ -643,6 +706,12 @@ function css() {
   .cchBtn--ghost { background: transparent; border: 1px solid #4a3f7a; color: #c4b5fd; }
   .cchBtn[disabled] { opacity: .5; }
   .cchChip { min-height: 44px; padding: 0 14px; border-radius: 14px; border: 1px solid #4a3f7a; background: #221c38; color: #ece9f7; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+  .cchChip--sm { min-height: 36px; padding: 0 10px; font-size: 12.5px; }
+  .cchChip--on { background: #3b2f63; border-color: #8b7be0; }
+  .cchDay { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,.06); }
+  .cchDay--done .cchDayLabel { text-decoration: line-through; opacity: .6; }
+  .cchDayLabel { flex: 1; font-size: 14.5px; }
+  .cchCheck { width: 32px; height: 32px; flex: 0 0 32px; border-radius: 10px; border: 1px solid #4a3f7a; background: transparent; color: #34d399; font-weight: 800; cursor: pointer; }
   .cchGrid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .cchStat { background: rgba(255,255,255,.04); border-radius: 12px; padding: 9px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .cchStat span { font-size: 11.5px; color: #a59fc0; } .cchStat b { font-size: 16px; color: #fff; white-space: nowrap; }
