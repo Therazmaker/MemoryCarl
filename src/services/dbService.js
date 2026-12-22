@@ -20,7 +20,8 @@
  */
 
 import { postJsonCompressed } from "./syncTransfer.js";
-import { hydrateUnlimitedStorage, getStorageStats } from "./unlimitedStorage.js";
+import { hydrateUnlimitedStorage, getStorageStats, isStorageHydrated } from "./unlimitedStorage.js";
+import { splitMissing, dropMassDeletes } from "./syncGuard.js";
 import { getAllNeurons } from "../neuro/neuronStore.js";
 import { getAllMemories } from "../memory/memoryStore.js";
 import { getAllDays, mergeDaysFromCloud } from "../day/dayStore.js";
@@ -64,6 +65,9 @@ const chatClearedAt = () => {
 export const SUPABASE_URL_KEY = "memorycarl_supabase_url";
 export const SUPABASE_ANON_KEY = "memorycarl_supabase_anon_key";
 export const INITIAL_BACKFILL_DONE_KEY = "memorycarl_dbservice_backfill_v4";
+
+// Una descarga completa, una sola vez, para traer de la nube lo que se haya perdido en el teléfono
+const RECOVERY_PULL_KEY = "memorycarl_recovery_pull_v1";
 
 const DEFAULT_API_ORIGIN = "https://memorycarl.vercel.app";
 // Servidor anterior (pausado en diciembre de 2026): si quedó guardado en ajustes, se cambia solo
@@ -646,6 +650,14 @@ function fastHash(item) {
   return `${item.id || ""}:${item.updatedAt || item.ts || item.date || ""}:${item.name || item.title || item.note || ""}`;
 }
 
+function confirmedDeletes(table) {
+  return new Set(table === "neurons" ? (loadTombstones()?.ids || []).map(String) : []);
+}
+
+function askForFullPull() {
+  try { localStorage.removeItem(RECOVERY_PULL_KEY); } catch (_e) {}
+}
+
 function diffTableListInMemory(table, list, getKey, conflictColumn = "id") {
   const hashes = loadHashes();
   if (!hashes[table]) hashes[table] = {};
@@ -665,13 +677,26 @@ function diffTableListInMemory(table, list, getKey, conflictColumn = "id") {
     }
   }
 
+  const missing = [];
   for (const oldKey of Object.keys(prevMap)) {
     // Los módulos de la app no se borran de la nube porque falten aquí (p. ej. biblioteca vacía)
     if (table === "app_modules") { nextMap[oldKey] = prevMap[oldKey]; continue; }
-    if (!(oldKey in nextMap)) {
-      enqueueOperation(table, oldKey, "d", null, conflictColumn, false);
-      changes++;
-    }
+    if (!(oldKey in nextMap)) missing.push(oldKey);
+  }
+  const massAllowed = typeof window !== "undefined" && window.__mcAllowMassDelete?.has?.(table);
+  const { deletes, suspicious } = splitMissing(missing, Object.keys(prevMap).length, {
+    confirmed: confirmedDeletes(table),
+    allowMass: Boolean(massAllowed),
+  });
+  for (const oldKey of deletes) {
+    enqueueOperation(table, oldKey, "d", null, conflictColumn, false);
+    changes++;
+  }
+  // Falta más de la mitad de golpe: parece pérdida. No se borra en la nube y se vuelve a bajar
+  if (suspicious.length) {
+    console.warn(`[dbService] Faltan ${suspicious.length} de ${table} en el teléfono: no se borran en la nube.`);
+    for (const oldKey of suspicious) nextMap[oldKey] = prevMap[oldKey];
+    askForFullPull();
   }
 
   hashes[table] = nextMap;
@@ -887,6 +912,8 @@ async function buildLiveLookupForTables(tablesNeeded) {
 }
 
 export async function captureLocalChangesToQueue({ forceAll = false } = {}) {
+  // Sin lo de IndexedDB las listas pesadas parecen vacías: todavía no se compara nada
+  if (!isStorageHydrated()) return 0;
   const hashes = loadHashes();
   if (forceAll) {
     for (const k of Object.keys(hashes)) delete hashes[k];
@@ -1078,6 +1105,7 @@ async function directSupabaseSelect(cfg, table, query = "select=*") {
 // =====================================================================================
 // 7. PROCESADOR DE COLA POR MICRO-TANDAS (`flushOfflineQueue` — 40 ITEMS POR TANDA)
 // =====================================================================================
+let pulledThisSession = false;
 let flushInFlight = null;
 let flushDebounceTimer = null;
 
@@ -1134,6 +1162,14 @@ export function getLastSyncStatus() {
 }
 
 export async function flushOfflineQueue({ isManual = false, forceAll = false, urgent = false } = {}) {
+  // En segundo plano no se sube nada hasta haber bajado la nube una vez: un teléfono recién
+  // vaciado subiría sus módulos vacíos encima de los buenos
+  if (!isManual && !forceAll && !isStorageHydrated()) return getSyncStatus();
+  if (!isManual && !forceAll && !pulledThisSession && !readPullMark(pacingStorage())) {
+    updateSyncBannerUI();
+    return getSyncStatus();
+  }
+
   await captureLocalChangesToQueue({ forceAll });
 
   const q = loadOfflineQueue();
@@ -1992,6 +2028,7 @@ export async function pullFromSupabase({ isManual = false, full = isManual } = {
     pullMessage: "",
   });
   // Solo después de mezclar bien: si algo falló antes, la próxima vez se repite desde la misma marca
+  pulledThisSession = true;
   if (pullMarkToSave) writePullMark(typeof localStorage !== "undefined" ? localStorage : null, pullMarkToSave);
 
   updateSyncBannerUI();
@@ -2221,7 +2258,19 @@ export function initDbService() {
     } catch (_e) {}
     updateSyncBannerUI();
     await autoDiscoverConfig();
-    const pullRes = await pullFromSupabase({ isManual: false });
+    // Borrados masivos que dejó en la cola una versión anterior: se descartan antes de subir
+    const q = loadOfflineQueue();
+    const dropped = dropMassDeletes(q.items, loadHashes(), { neurons: confirmedDeletes("neurons") });
+    if (dropped.length) {
+      console.warn("[dbService] Borrados masivos descartados:", dropped.join(", "));
+      persistOfflineQueue();
+      askForFullPull();
+    }
+    const needFull = localStorage.getItem(RECOVERY_PULL_KEY) !== "1";
+    const pullRes = await pullFromSupabase({ isManual: false, full: needFull });
+    if (pullRes.ok && needFull) {
+      try { localStorage.setItem(RECOVERY_PULL_KEY, "1"); } catch (_e) {}
+    }
     if (pullRes.ok || getOfflineQueueCount() > 0) {
       await scheduleSync({ immediate: true });
     }

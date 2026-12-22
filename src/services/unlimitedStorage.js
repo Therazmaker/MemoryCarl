@@ -33,6 +33,7 @@ let isHydrated = false;
 
 const pendingIdbWrites = new Map();
 let idbFlushTimer = null;
+let idbFailures = 0;
 
 function isQuotaError(err) {
   if (!err) return false;
@@ -103,8 +104,18 @@ async function flushPendingIdbWrites() {
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error);
     });
+    // El hueco en localStorage solo se libera cuando la copia ya está guardada de verdad
+    for (const [key, val] of batch.entries()) {
+      if (val === null || !overflowRamStore.has(key)) continue;
+      try { nativeRemoveItem(key); } catch (_e) {}
+    }
+    idbFailures = 0;
   } catch (err) {
     console.warn("[unlimitedStorage] Aviso en escritura IndexedDB:", err);
+    // Nada se descarta: lo que no se pudo guardar vuelve a la cola (sin pisar algo más nuevo)
+    for (const [key, val] of batch.entries()) if (!pendingIdbWrites.has(key)) pendingIdbWrites.set(key, val);
+    idbFailures++;
+    if (idbFailures <= 5 && !idbFlushTimer) idbFlushTimer = setTimeout(flushPendingIdbWrites, 1000 * 2 ** idbFailures);
   }
 }
 
@@ -174,9 +185,7 @@ function installStorageInterceptor() {
         }
 
         // Si sigue sin caber o es pesada, guardarla en overflowRamStore + IndexedDB
-        try {
-          nativeRemoveItem(k);
-        } catch (_e) {}
+        // (la copia vieja de localStorage se quita recién cuando IndexedDB confirma)
         overflowRamStore.set(k, v);
         queueIdbWrite(k, v);
         return;
@@ -203,7 +212,7 @@ function installStorageInterceptor() {
 
 /**
  * Busca las 2 claves más pesadas en `localStorage` nativo y las pasa a IndexedDB
- * para dejar espacio libre inmediato sin duplicar el resto de claves en RAM.
+ * para dejar espacio libre (al confirmarse la escritura) sin duplicar el resto de claves en RAM.
  */
 function offloadHeaviestKeyFromNativeStorage() {
   try {
@@ -221,11 +230,83 @@ function offloadHeaviestKeyFromNativeStorage() {
     for (const item of candidates.slice(0, 2)) {
       overflowRamStore.set(item.key, item.value);
       queueIdbWrite(item.key, item.value);
-      try {
-        nativeRemoveItem(item.key);
-      } catch (_e) {}
     }
   } catch (_e) {}
+}
+
+// =====================================================================================
+// 2b. RESCATE: listas que quedaron escondidas en IndexedDB
+// =====================================================================================
+// Si la app leyó una lista antes de recuperarla de IndexedDB, la vio vacía y guardó encima una
+// lista nueva y corta en localStorage; la grande quedó en IndexedDB sin que nadie la leyera.
+const RESCUE_PREFIX = "mc_rescue:";
+const RESCUE_MIN_ITEMS = 10;
+const RESCUE_KEYS = new Set([
+  "memorycarl_neurochat_neurons",
+  "memorycarl_memories_v1",
+  "memorycarl_days_v1",
+  "memorycarl_v2_sleep_log",
+  "memorycarl_v2_mood_daily",
+  "memorycarl_v2_products",
+  "memorycarl_v2_shopping_history",
+]);
+
+function parseJson(raw) {
+  try { return JSON.parse(raw); } catch (_e) { return null; }
+}
+
+const rescueId = (x) => String(x?.date && Array.isArray(x.rawChat) ? x.date : x?.id || x?.date || "");
+
+/**
+ * Une la lista visible con la escondida, solo si a la visible le falta al menos la mitad de la
+ * escondida (una copia apenas atrasada no cuenta: podría revivir algo que borraste).
+ * Lo visible gana; de los días se unen los mensajes. Devuelve null si no hay nada que rescatar.
+ */
+export function mergeHiddenCopy(visible, hidden, goneIds = []) {
+  if (Array.isArray(visible) && Array.isArray(hidden)) {
+    const gone = new Set(goneIds.map(String));
+    const old = hidden.filter((x) => rescueId(x) && !gone.has(rescueId(x)));
+    const hiddenById = new Map(old.map((x) => [rescueId(x), x]));
+    const seen = new Set(visible.map(rescueId));
+    const missing = old.filter((x) => !seen.has(rescueId(x)));
+    if (old.length < RESCUE_MIN_ITEMS || missing.length < old.length / 2) return null;
+    const kept = visible.map((x) => {
+      const prev = hiddenById.get(rescueId(x));
+      if (!prev || !Array.isArray(x.rawChat) || !Array.isArray(prev.rawChat)) return x;
+      const key = (m) => `${m?.role}|${m?.ts}`;
+      const have = new Set(x.rawChat.map(key));
+      const extra = prev.rawChat.filter((m) => !have.has(key(m)));
+      return { ...prev, ...x, summary: x.summary || prev.summary, rawChat: [...extra, ...x.rawChat].sort((a, b) => (a?.ts || 0) - (b?.ts || 0)) };
+    });
+    return [...missing, ...kept];
+  }
+  if (visible && hidden && typeof visible === "object" && typeof hidden === "object" && !Array.isArray(visible) && !Array.isArray(hidden)) {
+    const keys = Object.keys(hidden);
+    const missing = keys.filter((k) => !(k in visible));
+    if (keys.length < RESCUE_MIN_ITEMS || missing.length < keys.length / 2) return null;
+    return { ...hidden, ...visible };
+  }
+  return null;
+}
+
+function rescueHiddenCopies(conflicts) {
+  for (const [key, hiddenRaw] of conflicts) {
+    try {
+      const visibleRaw = nativeGetItem(key);
+      if (visibleRaw === null) continue;
+      const gone = key === "memorycarl_neurochat_neurons"
+        ? parseJson(localStorage.getItem("memorycarl_neuron_tombstones_v1") || "null")?.ids || []
+        : [];
+      const merged = mergeHiddenCopy(parseJson(visibleRaw), parseJson(hiddenRaw), gone);
+      if (!merged) continue;
+      // Copia de lo que había en cada lado, por si hay que volver atrás
+      queueIdbWrite(`${RESCUE_PREFIX}${key}:${Date.now()}`, JSON.stringify({ visible: visibleRaw, hidden: hiddenRaw }));
+      localStorage.setItem(key, JSON.stringify(merged));
+      console.info(`[unlimitedStorage] Rescatada copia escondida de ${key}`);
+    } catch (err) {
+      console.warn("[unlimitedStorage] No se pudo rescatar", key, err);
+    }
+  }
 }
 
 // =====================================================================================
@@ -253,6 +334,7 @@ export function hydrateUnlimitedStorage() {
         }
       });
 
+      const conflicts = new Map();
       // Leer mediante cursor solo las claves que NO están ya en localStorage nativo
       await new Promise((resolve) => {
         try {
@@ -265,7 +347,7 @@ export function hydrateUnlimitedStorage() {
             const row = cursor.value;
             const k = row?.key;
             const v = row?.value ?? row?.payload;
-            if (typeof k === "string" && typeof v === "string") {
+            if (typeof k === "string" && typeof v === "string" && !k.startsWith(RESCUE_PREFIX)) {
               // Si cabe de vuelta en localStorage nativo y no está ahí, restaurarlo a nativo
               // salvo que supere 250 KB, en cuyo caso se queda en overflowRamStore
               if (nativeGetItem(k) === null) {
@@ -278,6 +360,8 @@ export function hydrateUnlimitedStorage() {
                 } else {
                   overflowRamStore.set(k, v);
                 }
+              } else if (RESCUE_KEYS.has(k) && !overflowRamStore.has(k)) {
+                conflicts.set(k, v);
               }
             }
             cursor.continue();
@@ -287,6 +371,8 @@ export function hydrateUnlimitedStorage() {
           resolve();
         }
       });
+
+      rescueHiddenCopies(conflicts);
 
       isHydrated = true;
       if (typeof window !== "undefined") {
@@ -301,6 +387,11 @@ export function hydrateUnlimitedStorage() {
   })();
 
   return hydrationPromise;
+}
+
+/** ¿Ya se recuperó lo que vive en IndexedDB? Antes de eso, una lista vacía no significa nada. */
+export function isStorageHydrated() {
+  return isHydrated;
 }
 
 export function getStorageStats() {
@@ -326,4 +417,10 @@ export function getStorageStats() {
 }
 
 installStorageInterceptor();
-hydrateUnlimitedStorage();
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  // Al cerrar o cambiar de app no se espera el temporizador
+  window.addEventListener("pagehide", () => { flushPendingIdbWrites(); });
+}
+// La app espera aquí: ningún módulo lee ni guarda listas antes de recuperar lo de IndexedDB.
+// Si IndexedDB no responde en 4 s, arranca igual (la sincronización sigue esperando).
+await Promise.race([hydrateUnlimitedStorage(), new Promise((resolve) => { setTimeout(resolve, 4000)?.unref?.(); })]);
