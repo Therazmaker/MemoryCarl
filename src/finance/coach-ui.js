@@ -10,7 +10,7 @@
 import {
   buildCoachModel, buildFlow, buildCoachDigest, ruleMessage, coachDailyMessage, coachChat,
   estimateUnrecordedSplit, matchItem, normalizeCoachMeta, niceDate, niceDay, effectiveDue, COACH_MODEL, isSpendableAccount, isSavingsAccount, parseQuickSpends, quickCategory,
-} from "./coach.js?v=8";
+} from "./coach.js?v=9";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { recordUsage } from "../services/tokenUsage.js";
 
@@ -142,7 +142,7 @@ function applyActions(actions, items, model) {
       for (const it of a.items) {
         const same = day.items.find((x) => x.label.toLowerCase() === it.label.toLowerCase());
         if (same) { same.payer = it.payer; if (it.amount) same.amount = it.amount; continue; }
-        const x = { id: newId("hd"), label: it.label, amount: it.amount || null, payer: it.payer, done: false };
+        const x = { id: newId("hd"), label: it.label, amount: it.amount || null, payer: it.payer, done: false, addedAt: Date.now() };
         day.items.push(x);
         added.push(x);
       }
@@ -705,12 +705,16 @@ function dayEdit(fn) {
 }
 function coachDayAdd(label) {
   const el = typeof document !== "undefined" ? document.getElementById("cchDayInput") : null;
-  const text = String(label || el?.value || "").trim().slice(0, 50);
-  if (!text) return;
+  const raw = String(label || el?.value || "").trim().slice(0, 60);
+  if (!raw) return;
+  // «pasaje en bus 2.5» → Pasaje en bus, S/ 2.50
+  const parsed = parseQuickSpends(raw)[0];
+  const text = (parsed ? parsed.label : raw[0].toUpperCase() + raw.slice(1)).slice(0, 50);
   dayEdit((day) => {
     if (day.items.some((x) => x.label.toLowerCase() === text.toLowerCase())) return;
-    day.items.push({ id: newId("hd"), label: text[0].toUpperCase() + text.slice(1), amount: null, payer: "me", done: false });
+    day.items.push({ id: newId("hd"), label: text, amount: parsed ? parsed.amount : null, payer: parsed?.payer || "me", done: false, addedAt: Date.now() });
   });
+  if (el) el.value = "";
 }
 function coachDayToggle(id) {
   const shown = currentModel().model.day?.items.find((x) => x.id === id);

@@ -499,3 +499,15 @@ test("cerrar el día desde la pestaña: anota en una línea, marca lo pendiente 
   window.coachCloseDone("2026-12-21");
   assert.ok(globalThis.state.financeMeta.coach.closed["2026-12-21"]);
 });
+
+test("un pendiente solo se tacha con un gasto anotado después de añadirlo", () => {
+  const morning = exp("2026-12-22", 2.5, { category: "Transporte", note: "Pasaje bus", date: "2026-12-22T07:30:00" });
+  const added = new Date(2026, 11, 22, 11, 45).getTime();
+  const coach = { day: { date: "2026-12-22", items: [{ id: "p", label: "Pasaje en bus", amount: 2.5, payer: "me", addedAt: added }] } };
+  const m = C.buildCoachModel({ movements: [morning], accounts, items, coach, today: new Date(2026, 11, 22, 11, 47) });
+  assert.equal(m.day.items[0].done, false);
+  const back = exp("2026-12-22", 2.5, { category: "Transporte", note: "Pasaje bus", date: "2026-12-22T18:10:00" });
+  const m2 = C.buildCoachModel({ movements: [morning, back], accounts, items, coach, today: new Date(2026, 11, 22, 18, 20) });
+  assert.equal(m2.day.items[0].done, true);
+  assert.deepEqual(C.parseQuickSpends("pasaje en bus 2.5"), [{ label: "Pasaje en bus", amount: 2.5, payer: "me" }]);
+});
