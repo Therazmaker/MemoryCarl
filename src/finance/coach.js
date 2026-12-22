@@ -65,6 +65,7 @@ export function normalizeCoachMeta(raw) {
     facts: Array.isArray(c.facts) ? c.facts.filter((f) => f && f.id && String(f.text || "").trim()).slice(-40) : [],
     cuadres: Array.isArray(c.cuadres) ? c.cuadres.slice(-30) : [],
     saveAccountId: typeof c.saveAccountId === "string" ? c.saveAccountId : null,
+    closed: c.closed && typeof c.closed === "object" ? c.closed : {},
     day: c.day && typeof c.day === "object" && c.day.date && Array.isArray(c.day.items)
       ? { date: String(c.day.date), items: c.day.items.filter((i) => i && i.id && String(i.label || "").trim()).slice(0, 20) }
       : null,
@@ -212,13 +213,44 @@ export function typicalCost(movements, label, todayKey) {
 
 const DAILY_NEEDS = ["Almuerzo", "Pasaje", "Desayuno", "Cena", "Compra"];
 
+const WEEKDAYS = ["domingos", "lunes", "martes", "miércoles", "jueves", "viernes", "sábados"];
+
+/**
+ * Lo que sueles tener ese día de la semana: de las últimas 8 semanas, lo que apareció
+ * en la mitad o más de esos días (y al menos 2 veces), con quién lo suele poner.
+ */
+export function weekPattern(movements, todayKey) {
+  const dow = parseLocalDate(todayKey).getDay();
+  const from = addDays(todayKey, -56);
+  const pool = (movements || []).filter((m) => isDailySpend(m) && keyOf(m.date) >= from && keyOf(m.date) < todayKey);
+  if (!pool.length) return [];
+  const firstKey = pool.map((m) => keyOf(m.date)).sort()[0];
+  let sameDays = 0;
+  for (let k = addDays(todayKey, -7); k >= firstKey && k >= from; k = addDays(k, -7)) sameDays++;
+  if (sameDays < 2) return [];
+  const out = [];
+  for (const label of DAILY_NEEDS) {
+    const terms = termsOf(label)[0];
+    const hits = pool.filter((m) => parseLocalDate(keyOf(m.date)).getDay() === dow && mentions(m, terms));
+    const days = new Set(hits.map((m) => keyOf(m.date)));
+    if (days.size < 2 || days.size / sameDays < 0.5) continue;
+    const byFergis = hits.filter(isFergis).length;
+    const amts = hits.map(amountOf).sort((a, b) => a - b);
+    out.push({ label, days: days.size, of: sameDays, payer: byFergis > hits.length / 2 ? "fergis" : "me", amount: round2(amts[Math.floor(amts.length / 2)]) });
+  }
+  return out.sort((a, b) => b.days - a.days);
+}
+
 /**
  * El plan de hoy: lo que Carlos dijo que tiene pendiente, cuánto suele costar y quién lo pone.
  * Un pendiente se da por hecho cuando aparece un gasto de hoy que lo nombra.
  */
 export function buildDayPlan(movements, meta, todayKey, pocket) {
   const live = movements || [];
-  const day = meta?.day && meta.day.date === todayKey ? meta.day : { date: todayKey, items: [] };
+  // Si Carlos no armó el día, Carl lo arma con lo que suele pasar ese día de la semana
+  const own = meta?.day && meta.day.date === todayKey;
+  const pattern = own ? [] : weekPattern(live, todayKey);
+  const day = own ? meta.day : { date: todayKey, items: pattern.map((p) => ({ id: `auto_${norm(p.label)}`, label: p.label, payer: p.payer, auto: true })) };
   const todayMoves = live.filter((m) => keyOf(m.date) === todayKey && isExpense(m));
   const used = new Set();
   const items = day.items.map((it) => {
@@ -230,7 +262,7 @@ export function buildDayPlan(movements, meta, todayKey, pocket) {
       const hit = todayMoves.find((m) => !used.has(m.id) && terms.some((t) => mentions(m, t)));
       if (hit) { used.add(hit.id); done = true; spent = amountOf(hit); }
     }
-    return { id: it.id, label: String(it.label), payer: it.payer === "fergis" ? "fergis" : "me", amount: est ? est.amount : null, learned: !!(est && !est.given), done, spent };
+    return { id: it.id, label: String(it.label), payer: it.payer === "fergis" ? "fergis" : "me", amount: est ? est.amount : null, learned: !!(est && !est.given), done, spent, auto: !!it.auto };
   });
   const open = items.filter((i) => !i.done);
   const sum = (list) => round2(list.reduce((s, i) => s + (i.amount || 0), 0));
@@ -246,6 +278,8 @@ export function buildDayPlan(movements, meta, todayKey, pocket) {
     .slice(0, 4);
   return {
     items, mine, fergis, have,
+    auto: !own && items.length > 0,
+    weekday: WEEKDAYS[parseLocalDate(todayKey).getDay()],
     unknown: open.filter((i) => i.amount === null).length,
     short: round2(Math.max(0, mine - have)),
     spare: round2(Math.max(0, have - mine)),
@@ -319,6 +353,58 @@ export function suggestSave(savings, spare) {
   const room = Math.floor(Math.max(0, Number(spare) || 0));
   if (room < 2) return 0;
   return Math.max(1, Math.min(room - 1, Math.round(savings.typical || 1)));
+}
+
+// ─── Cerrar el día ──────────────────────────────────────────────────────────
+
+/**
+ * El cierre del día: lo anotado ese día, lo que quedó del plan sin anotar y si ya se cerró.
+ * Se ofrece desde las 6 pm para hoy, y para ayer si quedó abierto.
+ */
+export function dayClose(movements, meta, key, plan = null) {
+  const lines = (movements || []).filter((m) => keyOf(m.date) === key && isExpense(m) && !isUnrecorded(m));
+  const pending = plan ? plan.items.filter((i) => !i.done) : [];
+  return {
+    date: key,
+    closed: !!meta?.closed?.[key],
+    lines: lines.map((m) => ({ id: m.id, label: (m.note || m.category || "Gasto").split(" · ")[0].slice(0, 40), amount: amountOf(m), fergis: isFergis(m) })),
+    total: round2(lines.filter((m) => !isFergis(m)).reduce((s, m) => s + amountOf(m), 0)),
+    fergisTotal: round2(lines.filter(isFergis).reduce((s, m) => s + amountOf(m), 0)),
+    pending: pending.map((i) => ({ id: i.id, label: i.label, amount: i.amount, payer: i.payer })),
+  };
+}
+
+/** Días seguidos cerrados hasta ayer (u hoy si ya se cerró). */
+export function closedStreak(meta, todayKey) {
+  const closed = meta?.closed || {};
+  let n = 0;
+  for (let k = closed[todayKey] ? todayKey : addDays(todayKey, -1); closed[k]; k = addDays(k, -1)) n++;
+  return n;
+}
+
+/**
+ * «gaseosa 3, pan 2.50 y taxi 8 (Fergis)» → [{label, amount, payer}]. Lo que no trae monto se ignora.
+ */
+export function parseQuickSpends(text = "") {
+  const out = [];
+  for (const raw of String(text).split(/,|;|\n|\s+y\s+|\s+\+\s+/i)) {
+    const seg = raw.trim();
+    if (!seg) continue;
+    const num = seg.match(/(?:s\/\.?\s*)?(\d+(?:[.,]\d{1,2})?)/i);
+    if (!num) continue;
+    const amount = round2(Number(num[1].replace(",", ".")));
+    if (!(amount > 0)) continue;
+    const payer = /fergis/i.test(seg) ? "fergis" : "me";
+    const label = seg.replace(num[0], "").replace(/\(?\s*(lo puso|pag[oó]|puso)?\s*fergis\s*\)?/i, "").replace(/\b(soles?|s\/)\b/gi, "").replace(/\s+/g, " ").replace(/^[\s:·-]+|[\s:·-]+$/g, "").trim();
+    out.push({ label: label ? label[0].toUpperCase() + label.slice(1, 50) : "Gasto", amount, payer });
+  }
+  return out;
+}
+
+/** Categoría de Finanzas para algo anotado rápido. */
+export function quickCategory(label) {
+  const g = groupOf({ category: "", note: label });
+  return g === "comida" ? "Comida" : g === "transporte" ? "Transporte" : g === "gustos" ? "Gustos" : "Otros";
 }
 
 // ─── Modelo de Carl ─────────────────────────────────────────────────────────
@@ -472,6 +558,12 @@ export function buildCoachModel({ movements = [], accounts = [], plans = {}, ite
   const savings = buildSavings(live, accounts, todayKey, win.from, savePick);
   const daySpare = day.items.length ? day.spare : Math.max(0, day.have - Math.max(0, dailyNorm - spentToday));
   savings.suggest = suggestSave(savings, daySpare);
+  // Cierre: hoy desde las 6 pm; ayer si quedó abierto y tuvo movimiento
+  const hour = today instanceof Date ? today.getHours() : 12;
+  const yClose = dayClose(live, meta, yesterdayKey, meta.day && meta.day.date === yesterdayKey ? buildDayPlan(live, meta, yesterdayKey, 0) : null);
+  const close = !yClose.closed && (yClose.lines.length || yClose.pending.length)
+    ? { ...yClose, which: "ayer" }
+    : hour >= 18 ? { ...dayClose(live, meta, todayKey, day), which: "hoy" } : null;
 
   // Últimos cuadres
   const lastCuadre = meta.cuadres.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)))[0] || null;
@@ -494,6 +586,8 @@ export function buildCoachModel({ movements = [], accounts = [], plans = {}, ite
     today: todayMoney,
     day,
     savings,
+    close,
+    closedStreak: closedStreak(meta, todayKey),
     facts: meta.facts,
     fergisPays: fergisPatterns(live, todayKey),
     incomeWindow,
@@ -707,7 +801,7 @@ export function ruleMessage(model) {
     if (!open.length) lines.push("Hoy ya está todo lo que tenías pendiente. Bien ahí.");
     else if (mine.length) {
       const list = mine.map((i) => `${i.label.toLowerCase()}${i.amount ? ` (${tilde(i.amount)})` : ""}`).join(" y ");
-      lines.push(`Hoy te toca ${list}. ${d.short > 0 ? `Te faltan ${tilde(d.short)} ${from}; eso lo puede poner Fergis.` : `${from[0].toUpperCase()}${from.slice(1)} te alcanza${d.spare >= 1 ? ` y sobran ${tilde(d.spare)}` : ""}.`}`);
+      lines.push(`${d.auto ? `Como casi todos los ${d.weekday}, hoy` : "Hoy"} te toca ${list}. ${d.short > 0 ? `Te faltan ${tilde(d.short)} ${from}; eso lo puede poner Fergis.` : `${from[0].toUpperCase()}${from.slice(1)} te alcanza${d.spare >= 1 ? ` y sobran ${tilde(d.spare)}` : ""}.`}`);
     }
     if (fer.length) lines.push(`Lo de Fergis: ${fer.map((i) => i.label.toLowerCase()).join(", ")}${d.fergis ? ` (${tilde(d.fergis)})` : ""}.`);
   } else {
@@ -742,6 +836,8 @@ export function buildCoachDigest(model, flow) {
     vence_despues_del_cobro: model.afterPayTotal,
     extras: model.extras.slice(-5).map((x) => `${x.person}: ${x.amount} el ${x.date}${x.note ? ` (${x.note})` : ""}`),
     racha_dias_anotando: model.streak,
+    dias_cerrados_seguidos: model.closedStreak,
+    plan_de_hoy_armado_por_carl: model.day?.auto ? `según lo que sueles hacer los ${model.day.weekday}` : null,
     guardado: model.savings && model.savings.has ? { cuenta: model.savings.name, hoy: model.savings.today, desde_el_cobro: model.savings.window, veces_desde_el_cobro: model.savings.times, este_mes: model.savings.month, hay_guardado: model.savings.balance, suele_guardar: model.savings.typical, puede_guardar_hoy: model.savings.suggest } : null,
     hoy_le_pasaron: model.today ? { total: model.today.given, de_fergis: model.today.fromFergis, le_queda_hoy: model.today.left } : null,
     lo_que_sabes_de_carlos: (model.facts || []).map((f) => f.text),

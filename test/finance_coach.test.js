@@ -436,3 +436,66 @@ test("lo que guardas: Carl aprende dónde guardas y cuánto, y sugiere lo de hoy
   const sinNada = C.buildCoachModel({ movements: [], accounts: accs, items: [], today: TODAY });
   assert.equal(sinNada.savings.has, false);
 });
+
+test("arma el día solo: lo que sueles hacer ese día de la semana y quién lo pone", () => {
+  // TODAY = martes 22-dic. Martes anteriores: almuerzo casi siempre; la compra la pone Fergis
+  const tues = ["2026-12-15", "2026-12-08", "2026-12-01", "2026-11-24"];
+  const hist = [
+    ...tues.slice(0, 3).map((k, i) => exp(k, 12 + i, { category: "Comida", note: "Almuerzo" })),
+    ...tues.slice(1).map((k) => exp(k, 30, { category: "Mercado", note: "Compra bodega", paidBy: "fergis" })),
+    exp("2026-12-16", 4, { category: "Transporte", note: "Pasaje" }), // miércoles: no cuenta
+    exp("2026-12-09", 4, { category: "Transporte", note: "Pasaje" }),
+  ];
+  const pat = C.weekPattern(hist, "2026-12-22");
+  assert.deepEqual(pat.map((p) => [p.label, p.days, p.of, p.payer]), [["Almuerzo", 3, 4, "me"], ["Compra", 3, 4, "fergis"]]);
+  const m = C.buildCoachModel({ movements: hist, accounts, items, today: TODAY });
+  assert.equal(m.day.auto, true);
+  assert.equal(m.day.weekday, "martes");
+  assert.deepEqual(m.day.items.map((i) => [i.label, i.payer, i.amount]), [["Almuerzo", "me", 13], ["Compra", "fergis", 30]]);
+  assert.match(C.ruleMessage(m).join(" "), /Como casi todos los martes, hoy te toca almuerzo \(~S\/ 13\)/);
+  // Si Carlos ya armó su día, manda lo suyo
+  const own = C.buildCoachModel({ movements: hist, accounts, items, coach: { day: { date: "2026-12-22", items: [{ id: "x", label: "Pasaje", payer: "me" }] } }, today: TODAY });
+  assert.equal(own.day.auto, false);
+  assert.deepEqual(own.day.items.map((i) => i.label), ["Pasaje"]);
+});
+
+test("cerrar el día: lo anotado, lo que quedó del plan, y anotar lo que faltó en una línea", () => {
+  assert.deepEqual(C.parseQuickSpends("gaseosa 3, pan 2.50 y taxi S/ 8 (Fergis)"), [
+    { label: "Gaseosa", amount: 3, payer: "me" },
+    { label: "Pan", amount: 2.5, payer: "me" },
+    { label: "Taxi", amount: 8, payer: "fergis" },
+  ]);
+  assert.deepEqual(C.parseQuickSpends("nada"), []);
+  assert.equal(C.quickCategory("Taxi"), "Transporte");
+  assert.equal(C.quickCategory("Almuerzo"), "Comida");
+  // De noche se ofrece cerrar hoy
+  const night = new Date(2026, 11, 22, 20);
+  const coach = { day: { date: "2026-12-22", items: [{ id: "a", label: "Almuerzo", payer: "me", amount: 15 }, { id: "b", label: "Pasaje", payer: "me", amount: 4 }] } };
+  const m = C.buildCoachModel({ movements: [exp("2026-12-22", 15, { note: "Almuerzo" })], accounts, items, coach, today: night });
+  assert.equal(m.close.which, "hoy");
+  assert.equal(m.close.total, 15);
+  assert.deepEqual(m.close.pending.map((p) => p.label), ["Pasaje"]);
+  // En la mañana, ayer abierto con gastos se ofrece primero
+  const morning = C.buildCoachModel({ movements: [exp("2026-12-21", 10)], accounts, items, today: TODAY });
+  assert.equal(morning.close.which, "ayer");
+  const closed = C.buildCoachModel({ movements: [exp("2026-12-21", 10)], accounts, items, coach: { closed: { "2026-12-21": 1, "2026-12-20": 1 } }, today: TODAY });
+  assert.equal(closed.close, null);
+  assert.equal(closed.closedStreak, 2);
+});
+
+test("cerrar el día desde la pestaña: anota en una línea, marca lo pendiente y cierra", async () => {
+  globalThis.window = globalThis;
+  const added = [];
+  let input = { value: "gaseosa 3, pan 2 (Fergis)" };
+  globalThis.document = { getElementById: (id) => (id === "cchCloseInput" ? input : null), querySelectorAll: () => [] };
+  globalThis.state = { financeLedger: [exp("2026-12-21", 10, { note: "Almuerzo" })], financeAccounts: [{ id: "bcp", name: "BCP", type: "bank", balance: 50 }, { id: "cash", name: "Efectivo", type: "cash", balance: 20 }], financeMeta: {} };
+  globalThis.financeMissionControlModel = () => ({ items: [] });
+  globalThis.addFinanceEntry = (e) => { added.push(e); return { id: `n${added.length}`, ...e }; };
+  const ui = await import("../src/finance/coach-ui.js");
+  let html = ui.renderCoachTab();
+  assert.match(html, /AYER \(LUN 21\) QUEDÓ ABIERTO/);
+  window.coachCloseAdd("2026-12-21");
+  assert.deepEqual(added.map((e) => [e.note, e.amount, e.paidBy, e.accountId, e.date]), [["Gaseosa", 3, "me", "cash", "2026-12-21T20:00:00"], ["Pan", 2, "fergis", "cash", "2026-12-21T20:00:00"]]);
+  window.coachCloseDone("2026-12-21");
+  assert.ok(globalThis.state.financeMeta.coach.closed["2026-12-21"]);
+});
