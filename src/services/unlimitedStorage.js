@@ -289,6 +289,28 @@ export function mergeHiddenCopy(visible, hidden, goneIds = []) {
   return null;
 }
 
+// La copia de IndexedDB que ya volvió a localStorage queda vieja con cada guardado: se marca para
+// que el rescate no la confunda después con datos perdidos (reviviría lo que borraste)
+async function markReturned(db, keys) {
+  await new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      const store = tx.objectStore(IDB_STORE);
+      for (const key of keys) {
+        const req = store.get(key);
+        req.onsuccess = () => {
+          if (req.result && !overflowRamStore.has(key)) store.put({ ...req.result, returned: true });
+        };
+      }
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+      tx.onabort = resolve;
+    } catch (_e) {
+      resolve();
+    }
+  });
+}
+
 function rescueHiddenCopies(conflicts) {
   for (const [key, hiddenRaw] of conflicts) {
     try {
@@ -335,6 +357,7 @@ export function hydrateUnlimitedStorage() {
       });
 
       const conflicts = new Map();
+      const returned = new Set();
       // Leer mediante cursor solo las claves que NO están ya en localStorage nativo
       await new Promise((resolve) => {
         try {
@@ -354,13 +377,14 @@ export function hydrateUnlimitedStorage() {
                 if (v.length < 100000) {
                   try {
                     nativeSetItem(k, v);
+                    returned.add(k);
                   } catch (_e) {
                     overflowRamStore.set(k, v);
                   }
                 } else {
                   overflowRamStore.set(k, v);
                 }
-              } else if (RESCUE_KEYS.has(k) && !overflowRamStore.has(k)) {
+              } else if (RESCUE_KEYS.has(k) && !overflowRamStore.has(k) && !row.returned) {
                 conflicts.set(k, v);
               }
             }
@@ -373,6 +397,7 @@ export function hydrateUnlimitedStorage() {
       });
 
       rescueHiddenCopies(conflicts);
+      await markReturned(db, [...returned, ...conflicts.keys()]);
 
       isHydrated = true;
       if (typeof window !== "undefined") {

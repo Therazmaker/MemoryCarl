@@ -127,6 +127,8 @@ async function safeUpsert(table, rows, onConflict = "id") {
   return { error: second.error, withData: false };
 }
 
+const MASS_DELETE_MIN = 10;
+
 async function deleteIds(table, column, ids, results, label) {
   if (!Array.isArray(ids) || !ids.length) return;
   const { error } = await supabase.from(table).delete().in(column, ids.map(String));
@@ -143,6 +145,7 @@ app.post("/api/sync", requireAuth, async (req, res) => {
   const {
     tableUpserts = null,
     tableDeletes = null,
+    deletesChecked = false,
     neurons = [],
     memories = [],
     chatHistory = [],
@@ -180,6 +183,11 @@ app.post("/api/sync", requireAuth, async (req, res) => {
       if (tableDeletes && typeof tableDeletes === "object") {
         for (const [table, ids] of Object.entries(tableDeletes)) {
           if (!Array.isArray(ids) || ids.length === 0) continue;
+          // Una versión vieja de la app (sin la protección de borrados) no puede borrar en masa
+          if (deletesChecked !== true && ids.length >= MASS_DELETE_MIN) {
+            results.errors.push(`Borrado masivo rechazado en ${table} (${ids.length}): actualiza MemoryCarl.`);
+            continue;
+          }
           const col = table === "days" ? "date" : "id";
           await deleteIds(table, col, ids, results, table);
         }

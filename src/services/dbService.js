@@ -23,6 +23,7 @@ import { postJsonCompressed } from "./syncTransfer.js";
 import { hydrateUnlimitedStorage, getStorageStats, isStorageHydrated } from "./unlimitedStorage.js";
 import { splitMissing, dropMassDeletes } from "./syncGuard.js";
 import { showLossNotice } from "./lossNotice.js";
+import { isMassDeleteAllowed, consumeMassDelete } from "./massDelete.js";
 import { getAllNeurons } from "../neuro/neuronStore.js";
 import { getAllMemories } from "../memory/memoryStore.js";
 import { getAllDays, mergeDaysFromCloud } from "../day/dayStore.js";
@@ -670,11 +671,7 @@ function notifyLoss(table, count) {
         window.toast(r?.ok ? "Listo: traje de la nube lo que había" : `No pude traerlas: ${r?.message || "sin conexión"}`);
       }
     },
-    onConfirmDelete: async () => {
-      // Permiso para esta tabla y solo para esta subida
-      window.__mcAllowMassDelete = new Set([table]);
-      try { await flushOfflineQueue({ isManual: true }); } finally { window.__mcAllowMassDelete = null; }
-    },
+    onConfirmDelete: () => flushOfflineQueue({ isManual: true }),
   });
 }
 
@@ -700,19 +697,21 @@ function diffTableListInMemory(table, list, getKey, conflictColumn = "id") {
   const missing = [];
   for (const oldKey of Object.keys(prevMap)) {
     // Los módulos de la app no se borran de la nube porque falten aquí (p. ej. biblioteca vacía)
-    if (table === "app_modules") { nextMap[oldKey] = prevMap[oldKey]; continue; }
+    // y el chat queda archivado allá aunque se limpie la conversación (CHAT_CLEARED_KEY)
+    if (table === "app_modules" || table === "chat_history") { nextMap[oldKey] = prevMap[oldKey]; continue; }
     if (!(oldKey in nextMap)) missing.push(oldKey);
   }
-  const massAllowed = typeof window !== "undefined" && window.__mcAllowMassDelete?.has?.(table);
-  const { deletes, suspicious } = splitMissing(missing, Object.keys(prevMap).length, {
+  const { deletes, suspicious } = splitMissing(missing, {
     confirmed: confirmedDeletes(table),
-    allowMass: Boolean(massAllowed),
+    allowMass: isMassDeleteAllowed(table),
   });
   for (const oldKey of deletes) {
     enqueueOperation(table, oldKey, "d", null, conflictColumn, false);
+    loadOfflineQueue().items[`${table}:${oldKey}`].ok = 1;
     changes++;
   }
-  // Falta más de la mitad de golpe: parece pérdida. No se borra en la nube y se vuelve a bajar
+  if (deletes.length) consumeMassDelete(table);
+  // Faltan 10 o más de golpe sin haberlo pedido: parece pérdida. No se borra en la nube y se vuelve a bajar
   if (suspicious.length) {
     console.warn(`[dbService] Faltan ${suspicious.length} de ${table} en el teléfono: no se borran en la nube.`);
     for (const oldKey of suspicious) nextMap[oldKey] = prevMap[oldKey];
@@ -1326,7 +1325,7 @@ export async function flushOfflineQueue({ isManual = false, forceAll = false, ur
             (url, opts) => fetchWithTimeout(url, opts),
             `${cfg.apiUrl}/api/sync`,
             headers,
-            JSON.stringify({ tableUpserts: byTableUpserts, tableDeletes: byTableDeletes }),
+            JSON.stringify({ tableUpserts: byTableUpserts, tableDeletes: byTableDeletes, deletesChecked: true }),
             { what },
           );
           if (!res.ok) {
@@ -2282,7 +2281,7 @@ export function initDbService() {
     await autoDiscoverConfig();
     // Borrados masivos que dejó en la cola una versión anterior: se descartan antes de subir
     const q = loadOfflineQueue();
-    const dropped = dropMassDeletes(q.items, loadHashes(), { neurons: confirmedDeletes("neurons") });
+    const dropped = dropMassDeletes(q.items, { neurons: confirmedDeletes("neurons") });
     if (dropped.length) {
       console.warn("[dbService] Borrados masivos descartados:", dropped.join(", "));
       persistOfflineQueue();

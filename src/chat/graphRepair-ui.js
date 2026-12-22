@@ -5,6 +5,7 @@
  */
 
 import { getAllNeurons } from "../neuro/neuronStore.js";
+import { MASS_DELETE_MIN, askMassDelete } from "../services/massDelete.js";
 import { proposeGraphRepair, applyGraphRepair, undoLastGraphRepair, getRepairBackupInfo } from "../neuro/graphRepairEngine.js";
 
 const DOMAIN_ES = {
@@ -183,6 +184,8 @@ export async function openGraphRepair({ onApplied = () => {} } = {}) {
     const chosen = selectedPlan(sheet, plan);
     const total = chosen.merges.length + chosen.deletions.length + chosen.updates.length + chosen.connections.length;
     if (!total) { close(); return; }
+    const gone = chosen.deletions.length + chosen.merges.reduce((n, m) => n + m.removeIds.length, 0);
+    if (gone >= MASS_DELETE_MIN && !askMassDelete(`Esta reparación quita unas ${gone} neuronas del grafo (borradas o fusionadas).`)) return;
     const r = applyGraphRepair(chosen);
     if (!r.ok) {
       sheet.querySelector(".grBody").insertAdjacentHTML("afterbegin", `<div class="grErr">❌ ${esc(r.error)}</div>`);

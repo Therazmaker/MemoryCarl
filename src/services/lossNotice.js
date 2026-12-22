@@ -4,6 +4,8 @@
  * syncGuard.js ya evita que esa pérdida borre la nube; esto hace que se vea el mismo día, y
  * deja elegir: traerlas de la nube, o confirmar que se borraron a propósito.
  */
+import { askMassDelete } from "./massDelete.js";
+
 const BANNER_ID = "mc-loss-notice";
 const SNOOZE_KEY = "memorycarl_loss_notice_snooze_v1";
 const SNOOZE_MS = 24 * 60 * 60 * 1000;
@@ -47,7 +49,7 @@ export function showLossNotice({ table, count, label, onRecover, onConfirmDelete
   };
   button("Traerlas de la nube", true, onRecover);
   button("Las borré yo", false, () => {
-    if (window.confirm(`¿Borrar también de la nube ${count} ${label}?`)) onConfirmDelete();
+    if (askMassDelete(`¿Borrar también de la nube ${count} ${label}?`, { tables: [table] })) onConfirmDelete();
     else snooze(table);
   });
   button("Ahora no", false, () => snooze(table));

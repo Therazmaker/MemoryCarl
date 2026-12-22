@@ -18,29 +18,57 @@ const { mergeHiddenCopy } = await import("../src/services/unlimitedStorage.js");
 
 const ids = (n, p = "n") => Array.from({ length: n }, (_, i) => `${p}${i}`);
 
-test("borrar unas pocas neuronas sí se sube", () => {
-  assert.equal(splitMissing(ids(3), 200).deletes.length, 3);
-  assert.equal(splitMissing(ids(1), 1).deletes.length, 1);
+test("borrar unas pocas neuronas se sube sin pedir nada", () => {
+  assert.equal(splitMissing(ids(9)).deletes.length, 9);
 });
 
-test("si falta más de la mitad de golpe, no se borra en la nube", () => {
-  const r = splitMissing(ids(198), 200);
+test("si faltan 10 o más de golpe, no se borra en la nube", () => {
+  const r = splitMissing(ids(10));
   assert.equal(r.deletes.length, 0);
-  assert.equal(r.suspicious.length, 198);
+  assert.equal(r.suspicious.length, 10);
 });
 
-test("un borrado grande pedido (registro de borradas o «Borrar todo») sí se sube", () => {
-  assert.equal(splitMissing(ids(198), 200, { confirmed: new Set(ids(198)) }).deletes.length, 198);
-  assert.equal(splitMissing(ids(50), 50, { allowMass: true }).deletes.length, 50);
+test("un borrado masivo pedido sí se sube", () => {
+  assert.equal(splitMissing(ids(198), { confirmed: new Set(ids(198)) }).deletes.length, 198);
+  assert.equal(splitMissing(ids(50), { allowMass: true }).deletes.length, 50);
 });
 
-test("los borrados masivos que ya estaban en la cola se descartan; los demás siguen", () => {
+test("de la cola salen solo los borrados masivos sin revisar", () => {
   const items = {};
   for (const id of ids(150)) items[`neurons:${id}`] = { t: "neurons", id, op: "d" };
+  for (const id of ids(15)) items[`memories:${id}`] = { t: "memories", id, op: "d", ok: 1 };
   items["neurons:x"] = { t: "neurons", id: "x", op: "u" };
   items["finance_ledger:m1"] = { t: "finance_ledger", id: "m1", op: "d" };
-  assert.deepEqual(dropMassDeletes(items, { neurons: { x: "h", y: "h" }, finance_ledger: {} }), ["neurons"]);
-  assert.deepEqual(Object.keys(items).sort(), ["finance_ledger:m1", "neurons:x"]);
+  assert.deepEqual(dropMassDeletes(items), ["neurons"]);
+  assert.equal(Object.keys(items).length, 17);
+});
+
+test("borrado masivo: hay que escribir BORRAR; el permiso es de esa tabla y de una sola vez", async () => {
+  const m = await import("../src/services/massDelete.js");
+  let answer = "si";
+  let prompts = 0;
+  let confirms = 0;
+  globalThis.window = { prompt: () => { prompts++; return answer; }, confirm: () => { confirms++; return true; }, alert() {} };
+  try {
+    assert.equal(m.askMassDelete("¿Borrar?", { tables: ["neurons"] }), false);
+    answer = null;
+    assert.equal(m.askMassDelete("¿Borrar?", { tables: ["neurons"] }), false);
+    assert.equal(m.isMassDeleteAllowed("neurons"), false);
+    answer = " borrar ";
+    assert.equal(m.askMassDelete("¿Borrar?", { tables: ["neurons"] }), true);
+    assert.equal(m.isMassDeleteAllowed("neurons"), true);
+    assert.equal(m.isMassDeleteAllowed("memories"), false);
+    m.consumeMassDelete("neurons");
+    assert.equal(m.isMassDeleteAllowed("neurons"), false);
+    prompts = 0;
+    assert.equal(m.confirmDelete(9, "¿Borrar?"), true);
+    assert.deepEqual([prompts, confirms], [0, 1], "pocos: pregunta normal");
+    m.confirmDelete(10, "¿Borrar?");
+    assert.deepEqual([prompts, confirms], [1, 1], "10 o más: la palabra");
+    assert.equal(m.countRemoved([{ id: 1 }, { id: 2 }], [{ id: 2 }]), 1);
+  } finally {
+    delete globalThis.window;
+  }
 });
 
 test("la lista escondida vuelve y lo nuevo no se pierde", () => {

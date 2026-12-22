@@ -319,7 +319,7 @@ try {
       document.body.appendChild(d);
       document.getElementById('mcRescueConsole').onclick = ()=> openRescueConsoleModal();
       document.getElementById('mcRescueSoft').onclick = ()=> mcSoftResetCache();
-      document.getElementById('mcRescueHard').onclick = ()=> mcHardResetAll();
+      document.getElementById('mcRescueHard').onclick = ()=> { if(askMassDelete("⚠️ Reset total: borra lo guardado en este teléfono.")) mcHardResetAll(); };
     }catch(_e){}
   }
 
@@ -386,6 +386,7 @@ try {
 window.__MC_VERSION__ = "invcal-v1-2026-02-24a";
 
 import { hydrateUnlimitedStorage, getStorageStats } from "./services/unlimitedStorage.js";
+import { askMassDelete, confirmDelete, countRemoved } from "./services/massDelete.js";
 import { computeMoonNow } from "./cosmic_lite.js";
 import { getTransitLiteSignals } from "./transit_lite.js";
 import { getTransitSwissSignals, swissTransitsAvailable, getSwissDailyCached, swissDailyAvailable } from "./transit_swiss.js";
@@ -12451,7 +12452,7 @@ function deleteHouseZone(zoneId){
   if(!z) return;
   const tasks = (state.house.tasks||[]).filter(t=>t.zoneId===zoneId);
   if(tasks.length){
-    const ok = confirm(`Esta zona tiene ${tasks.length} tareas. ¿Borrar todo?`);
+    const ok = confirmDelete(tasks.length, `Esta zona tiene ${tasks.length} tareas. ¿Borrar todo?`);
     if(!ok) return;
     state.house.tasks = (state.house.tasks||[]).filter(t=>t.zoneId!==zoneId);
   }
@@ -18257,7 +18258,7 @@ document.addEventListener("click", function(e){
       if(act==="setPct"){   openInvPctModal(actBtn.dataset.iid); return; }
       if(act==="addFromLib"){ openInvAddFromLibModal(); return; }
       if(act==="clearCocina"){
-        if(!confirm("¿Limpiar toda la cocina? Esto borra todos los productos y lotes. No se puede deshacer.")) return;
+        if(!confirmDelete((state.inventory||[]).length + (state.inventoryLots||[]).length, "¿Limpiar toda la cocina? Esto borra todos los productos y lotes. No se puede deshacer.")) return;
         state.inventory = [];
         state.inventoryLots = [];
         persist();
@@ -18758,9 +18759,8 @@ try{
 // Quick finance wipe via URL: ?finreset=1 (useful when you want to start clean)
 try{
   const qs = new URLSearchParams(location.search||"");
-  if(qs.get("finreset")==="1"){
+  if(qs.get("finreset")==="1" && askMassDelete("⚠️ Este enlace borra TODAS tus cuentas y movimientos de Finanzas.", { tables: ["finance_ledger", "finance_accounts"] })){
     // wipe only finance keys; keep rest of app
-    window.__mcAllowMassDelete = new Set(["finance_ledger", "finance_accounts"]);
     state.financeLedger = [];
     state.financeAccounts = [];
     state.financeResetAt = isoDate(new Date());
@@ -19525,7 +19525,6 @@ function financeSetCurrentAsBaselineConfirm(){
 
 function financeHardResetAll(){
   // FULL WIPE: accounts + ledger. Use when starting fresh.
-  window.__mcAllowMassDelete = new Set(["finance_ledger", "finance_accounts"]); // pedido a propósito
   state.financeLedger = [];
   state.financeAccounts = [];
   state.financeResetAt = isoDate(new Date());
@@ -19538,11 +19537,10 @@ function financeHardResetAll(){
 }
 
 function financeHardResetAllConfirm(){
-  const ok = confirm(
-    "⚠️ Borrar TODO en Finanzas y empezar de cero?\n\n" +
-    "• Borra cuentas y movimientos.\n" +
-    "• No se puede deshacer.\n\n" +
-    "¿Continuar?"
+  const ok = askMassDelete(
+    "⚠️ ¿Borrar TODO en Finanzas y empezar de cero?\n\n" +
+    "• Borra cuentas y movimientos, aquí y en la nube.",
+    { tables: ["finance_ledger", "finance_accounts"] }
   );
   if(ok) financeHardResetAll();
 }
@@ -27669,6 +27667,14 @@ window.financeExportDiagnosticJson = function() {
   }
 };
 
+// Reemplazar el ledger entero quita los movimientos que no estén en la copia: si son 10 o más,
+// se pide escribir BORRAR
+function confirmReplaceLedger(ledger, message){
+  const removed = countRemoved(state.financeLedger, ledger);
+  const text = removed ? `${message}\n\n⚠️ Se van ${removed} movimientos que tienes ahora y no están en esa copia.` : message;
+  return confirmDelete(removed, text, { tables: ["finance_ledger"] });
+}
+
 window.financeApplyHardcodedData = async function() {
   try {
     const { recoveryData } = await import('./recovery_data.js');
@@ -27677,7 +27683,7 @@ window.financeApplyHardcodedData = async function() {
       return;
     }
     
-    if (confirm(`✨ ¿Aplicar la limpieza de datos?\n\n• Se restaurarán los saldos exactos (BCP: 3017.13, Fergis: 163.88)\n• Se recuperarán ${recoveryData.financeLedger.length} movimientos ordenados y sin duplicados.\n• El ledger actual se reemplazará.\n\n¿Continuar?`)) {
+    if (confirmReplaceLedger(recoveryData.financeLedger, `✨ ¿Aplicar la limpieza de datos?\n\n• Se restaurarán los saldos exactos (BCP: 3017.13, Fergis: 163.88)\n• Se recuperarán ${recoveryData.financeLedger.length} movimientos ordenados y sin duplicados.\n• El ledger actual se reemplazará.\n\n¿Continuar?`)) {
       state.financeLedger = recoveryData.financeLedger;
       state.financeAccounts = recoveryData.financeAccounts;
       financeRecomputeBalances();
@@ -27754,7 +27760,7 @@ window.financeRestoreFromIDB = function(hourKey) {
       const accounts = backup.financeAccounts || [];
       const active = ledger.filter(function(e){ return !e.archived; }).length;
       const dt = new Date(backup.timestamp).toLocaleString('es-PE');
-      if (!confirm(`¿Restaurar backup del ${dt}?\n\n• ${active} movimientos activos\n• ${accounts.length} cuentas\n\nEsto reemplazará el ledger actual.`)) return;
+      if (!confirmReplaceLedger(ledger, `¿Restaurar backup del ${dt}?\n\n• ${active} movimientos activos\n• ${accounts.length} cuentas\n\nEsto reemplazará el ledger actual.`)) return;
       state.financeLedger = ledger;
       state.financeAccounts = accounts;
       financeRecomputeBalances();
