@@ -92,7 +92,7 @@ test("si lo que vence es más que lo que hay, Carl avisa cuánto falta", () => {
   const m = C.buildCoachModel({ movements: [], accounts: [{ id: "bcp", type: "bank", balance: 100 }], plans, items, today: TODAY });
   assert.equal(m.free, -100);
   assert.equal(m.daily, 0);
-  assert.match(C.ruleMessage(m)[0], /Faltan S\/ 100/);
+  assert.match(C.ruleMessage(m)[0], /Estás en S\/ -100/);
 });
 
 test("pregunta: un gasto que se sale de lo normal en su categoría", () => {
@@ -163,7 +163,7 @@ test("chat: entiende pagos movidos, extras y repartos", () => {
   assert.deepEqual(r.actions.map((a) => a.type), ["postpone", "extra", "split"]);
   assert.equal(r.actions[1].person, "fergis");
   assert.equal(r.actions[1].amount, 300);
-  assert.deepEqual(C.parseChatReply("Hola José").actions, []);
+  assert.deepEqual(C.parseChatReply("Hola Carlos").actions, []);
   assert.equal(C.matchItem(items, "el internet").id, "c_int");
   assert.equal(C.matchItem(items, "la tarjeta").id, "d_tar");
   assert.equal(C.matchItem(items, "luz"), null); // ya pagada
@@ -175,14 +175,14 @@ test("coachChat y el saludo llaman a Haiku desde el navegador", async () => {
     const body = JSON.parse(opts.body);
     seen.push(body);
     assert.equal(opts.headers["anthropic-dangerous-direct-browser-access"], "true");
-    const isChat = /José:/.test(body.messages[0].content);
-    const text = isChat ? '{"respuesta":"Anotado.","acciones":[{"tipo":"extra","persona":"fergis","monto":150}]}' : "Vas bien, José.";
+    const isChat = /Carlos:/.test(body.messages[0].content);
+    const text = isChat ? '{"respuesta":"Anotado.","acciones":[{"tipo":"extra","persona":"fergis","monto":150}]}' : "Vas bien, Carlos.";
     return { ok: true, json: async () => ({ content: [{ type: "text", text }], usage: { input_tokens: 1, output_tokens: 1 } }) };
   };
   const res = await C.coachChat({ digest: {}, message: "Fergis hizo 150", history: [{ q: "a", a: "b" }], apiKey: "k", fetchImpl });
   assert.equal(res.actions[0].amount, 150);
   assert.equal(seen[0].model, "claude-haiku-5-5");
-  assert.equal(await C.coachDailyMessage({ digest: {}, apiKey: "k", fetchImpl }), "Vas bien, José.");
+  assert.equal(await C.coachDailyMessage({ digest: {}, apiKey: "k", fetchImpl }), "Vas bien, Carlos.");
   await assert.rejects(() => C.coachChat({ digest: {}, message: "  ", apiKey: "k", fetchImpl }));
   await assert.rejects(() => C.coachDailyMessage({ digest: {}, apiKey: "", fetchImpl }));
 });
@@ -204,8 +204,75 @@ test("la pestaña de Carl se dibuja en sus tres vistas", async () => {
   window.coachSetView("rio");
   html = ui.renderCoachTab();
   assert.match(html, /ENTRÓ/);
+  window.coachSetView("hoy");
+  html = ui.renderCoachTab();
+  assert.match(html, /EL 31 DE DICIEMBRE ENTRA/);
+  window.coachSetView("pagos");
+  html = ui.renderCoachTab();
+  assert.match(html, /Compromisos y deudas/);
+  assert.match(html, /Tarjeta Interbank/);
+  window.coachMoveItem("d_tar", "2027-01-03");
+  assert.equal(globalThis.state.financeMeta.coach.postponed.d_tar, "2027-01-03");
+  assert.match(ui.renderCoachTab(), /\(movido\)/);
+  window.coachMoveItem("d_tar", "");
+  assert.equal(globalThis.state.financeMeta.coach.postponed.d_tar, undefined);
   window.coachSetView("cuadre");
   html = ui.renderCoachTab();
   assert.match(html, /CUÁNTO HAY HOY EN BCP/);
   assert.match(html, /Sí, repártelo así/);
+});
+
+test("ingreso anotado a nombre de Fergis: cuenta como de Fergis sin sumarse doble con la Hoja de Ruta", () => {
+  const fergisInc = inc("2026-12-15", 500, { note: "Quincena de Fergis", id: "if" });
+  assert.equal(C.isFergis(fergisInc), true);
+  assert.equal(C.isFergis(exp("2026-12-15", 20, { note: "Regalo para Fergis" })), false);
+  const m = C.buildCoachModel({ movements: [fergisInc, inc("2026-12-15", 1500)], accounts, plans, items, today: TODAY });
+  assert.equal(m.incomeWindow.fergis, 500); // plan 500 y anotado 500: no 1000
+  assert.equal(m.incomeWindow.me, 1500);
+  const noPlan = C.buildCoachModel({ movements: [fergisInc, inc("2026-12-15", 1200)], accounts, items, today: TODAY });
+  assert.equal(noPlan.incomeWindow.fergis, 500);
+  assert.equal(noPlan.incomeWindow.me, 1200);
+});
+
+test("aprende cuánto entra el último y qué compromisos salen de ahí", () => {
+  const hist = [
+    inc("2026-09-30", 1400), inc("2026-10-31", 1500), inc("2026-11-30", 1600),
+    inc("2026-10-31", 450, { paidBy: "fergis" }), inc("2026-11-30", 550, { paidBy: "fergis" }),
+    inc("2026-11-15", 900), // del 15: no cuenta para el último
+  ];
+  assert.deepEqual(C.learnIncome(hist, "2026-12-22", "q30"), { me: 1500, fergis: 500 });
+  const m = C.buildCoachModel({ movements: hist, accounts, items, today: TODAY }); // sin Hoja de Ruta
+  const p = m.payday;
+  assert.equal(p.date, "2026-12-31");
+  assert.equal(p.until, "2027-01-15");
+  assert.equal(p.me, 1500);
+  assert.equal(p.fergis, 500);
+  assert.equal(p.learnedMe, true);
+  assert.deepEqual(p.bills.map((b) => b.name), ["Alquiler"]);
+  assert.equal(p.billsTotal, 800);
+  assert.equal(p.left, 700 - p.carry);
+  assert.equal(p.days, 15);
+});
+
+test("para llegar al cobro: lo que sueles gastar al día y cuánto faltaría", () => {
+  const days = Array.from({ length: 20 }, (_, i) => exp(`2026-12-${String(i + 1).padStart(2, "0")}`, 30));
+  const m = C.buildCoachModel({ movements: [exp("2026-11-22", 30), ...days], accounts: [{ id: "bcp", type: "bank", balance: 300 }], items, today: TODAY });
+  // 21 gastos de 30 en 30 días → 21 al día; 9 días → 189; libre 300 − 299 (internet + tarjeta, sin Hoja de Ruta) = 1 → faltan 188
+  assert.equal(m.survival.dailyNorm, 21);
+  assert.equal(m.survival.need, 189);
+  assert.equal(m.free, 1);
+  assert.equal(m.survival.gap, 188);
+  assert.equal(m.payday.carry, 188);
+  assert.match(C.ruleMessage(m)[0], /te faltarían S\/ 188/);
+});
+
+test("cómo te cubres: Fergis, fiados, préstamos y extras de los últimos 90 días", () => {
+  const list = C.howYouCope([
+    exp("2026-12-10", 120, { paidBy: "fergis" }),
+    exp("2026-12-11", 40, { isFiado: true, fiadoStatus: "pending" }),
+    inc("2026-12-08", 200, { note: "Me prestó mi hermano" }),
+    inc("2026-12-20", 80, { note: "Venta de ropa" }),
+    inc("2026-12-15", 1500),
+  ], [{ id: "x", person: "fergis", amount: 100, date: "2026-12-05" }], "2026-12-22");
+  assert.deepEqual(list.map((c) => [c.id, c.amount]), [["prestamo", 200], ["extra", 180], ["fergis", 120], ["fiado", 40]]);
 });

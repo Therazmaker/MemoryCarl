@@ -9,8 +9,8 @@
 
 import {
   buildCoachModel, buildFlow, buildCoachDigest, ruleMessage, coachDailyMessage, coachChat,
-  estimateUnrecordedSplit, matchItem, normalizeCoachMeta, niceDate, niceDay, COACH_MODEL,
-} from "./coach.js?v=1";
+  estimateUnrecordedSplit, matchItem, normalizeCoachMeta, niceDate, niceDay, effectiveDue, COACH_MODEL,
+} from "./coach.js?v=2";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { recordUsage } from "../services/tokenUsage.js";
 
@@ -237,6 +237,8 @@ function hoyHtml(model) {
       <button type="button" class="cchLink" onclick="coachSetView('rio')">Ver de dónde sale y a dónde va →</button>
     </div>
 
+    ${survivalHtml(model)}
+    ${paydayHtml(model)}
     ${upcomingHtml(model)}
 
     <div class="cchCard">
@@ -265,6 +267,84 @@ function whyHtml(model) {
       <div class="cchRowBetween cchTop"><span>Libre hasta el cobro (${esc(niceDate(model.window.nextPay))})</span><b>${fmt(model.free)}</b></div>
       <div class="cchMuted">Entre ${model.window.daysLeft} día${model.window.daysLeft === 1 ? "" : "s"} = ${fmt(model.daily)} al día. Lo que paga Fergis no se descuenta de tu plata.</div>
     </div>`;
+}
+
+function survivalHtml(model) {
+  const sv = model.survival;
+  if (!(model.free < 0 || sv.gap > 0)) return "";
+  const cope = model.coping || [];
+  return `
+    <div class="cchCard cchCard--warn">
+      <div class="cchLabel">PARA LLEGAR AL ${esc(niceDate(model.window.nextPay).toUpperCase())}</div>
+      <div class="cchRowBetween"><span>Sueles gastar al día</span><b>${fmt(sv.dailyNorm)}</b></div>
+      <div class="cchRowBetween"><span>Para ${sv.days} día${sv.days === 1 ? "" : "s"} necesitas</span><b>${fmt(sv.need)}</b></div>
+      <div class="cchRowBetween"><span>Libre ahora</span><b${model.free < 0 ? ' class="cchBad"' : ""}>${fmt(model.free)}</b></div>
+      <div class="cchRowBetween cchTop"><span>Te faltan</span><b class="cchWarn">${fmt(sv.gap)}</b></div>
+      ${cope.length ? `<div class="cchSub">ASÍ TE HAS CUBIERTO (90 DÍAS)</div>${cope.map((c) => `<div class="cchRowBetween cchMutedRow"><span>${esc(c.label)} · ${c.count} vez${c.count === 1 ? "" : "es"}</span><span>${fmt(c.amount)}</span></div>`).join("")}` : ""}
+      <div class="cchMuted">Si Fergis o alguien te ayuda, o mueves un pago, cuéntaselo a Carl y lo recalcula.</div>
+    </div>`;
+}
+
+function paydayHtml(model) {
+  const p = model.payday;
+  if (!p) return "";
+  const learned = p.learnedMe || p.learnedFergis;
+  return `
+    <div class="cchCard">
+      <div class="cchLabel">EL ${esc(niceDate(p.date).toUpperCase())} ENTRA</div>
+      <div class="cchRowBetween"><span>Tú${p.learnedMe ? " (lo de siempre)" : ""}</span><b class="cchGood">${p.me ? `+ ${fmt(p.me)}` : "¿?"}</b></div>
+      ${p.fergis ? `<div class="cchRowBetween"><span>Fergis${p.learnedFergis ? " (lo de siempre)" : ""}</span><b class="cchGood">+ ${fmt(p.fergis)}</b></div>` : ""}
+      ${p.bills.length ? `<div class="cchSub">SALE DE TU COBRO</div>${p.bills.map((b) => `<div class="cchRowBetween cchMutedRow"><span>${esc(b.name)} · ${esc(niceDay(b.due))}${b.moved ? " (movido)" : ""}</span><span>− ${fmt(b.amount)}</span></div>`).join("")}` : ""}
+      ${p.carry ? `<div class="cchRowBetween cchMutedRow"><span>Lo que falte para llegar</span><span>− ${fmt(p.carry)}</span></div>` : ""}
+      ${p.fergisBills.length ? `<div class="cchMuted">Fergis paga ${esc(p.fergisBills.map((b) => b.name).join(", "))} (${fmt(p.fergisBillsTotal)}).</div>` : ""}
+      <div class="cchRowBetween cchTop"><span>Te queda para vivir hasta el ${esc(niceDate(p.until))}</span><b style="color:${p.left < 0 ? "#fb7185" : "#34d399"}">${fmt(p.left)}</b></div>
+      ${p.me ? `<div class="cchMuted">${p.left > 0 ? `Unos ${fmt(p.perDay)} al día por ${p.days} días.` : "No alcanza: mueve algún compromiso o dile a Carl qué ayuda viene."}${learned ? " «Lo de siempre» lo aprendí de tus cobros anteriores; escríbelo en Hoja de Ruta si cambia." : ""}</div>` : `<div class="cchMuted">No sé cuánto cobras: anota tus cobros o ponlos en Hoja de Ruta.</div>`}
+      <button type="button" class="cchLink" onclick="coachSetView('pagos')">Ver y cambiar compromisos y deudas →</button>
+    </div>`;
+}
+
+function pagosHtml(items) {
+  const meta = coachMeta();
+  const list = items.filter((i) => i && (i.type === "commitment" || i.type === "debt"));
+  const seen = new Set();
+  const uniq = list.filter((i) => !seen.has(i.id) && seen.add(i.id));
+  const byMonth = new Map();
+  for (const i of uniq) {
+    const mk = i.monthKey || "";
+    if (!byMonth.has(mk)) byMonth.set(mk, []);
+    byMonth.get(mk).push({ ...i, due: effectiveDue(i, meta.postponed) });
+  }
+  const months = [...byMonth.keys()].sort();
+  const monthName = (mk) => { const [y, m] = mk.split("-").map(Number); return new Date(y, m - 1, 1).toLocaleDateString("es-PE", { month: "long", year: "numeric" }); };
+  const row = (i) => {
+    const paid = i.status === "paid";
+    const amt = i.type === "debt" ? (i.quotaExpected || i.amount) : i.amount;
+    const pend = Number(i.pendingAmount ?? amt) || 0;
+    const sid = esc(i.id);
+    return `
+      <div class="cchPay${paid ? " cchPay--paid" : ""}">
+        <div class="cchRowBetween"><span><b>${esc(i.name)}</b>${i.type === "debt" ? ` <span class="cchTag">deuda</span>` : ""}</span><b>${fmt(amt)}</b></div>
+        <div class="cchRowBetween cchMutedRow"><span>${paid ? "✓ Pagado" : `${esc(niceDay(i.due))}${meta.postponed[i.id] ? " (movido)" : ""}${pend && pend < amt ? ` · faltan ${fmt(pend)}` : ""}`}</span>${i.type === "debt" && i.totalDebtBalance ? `<span>debes ${fmt(i.totalDebtBalance)}</span>` : ""}</div>
+        <div class="cchRow cchRow--btns">
+          ${paid ? "" : `<button type="button" class="cchChip" onclick="coachPayItem('${sid}')">Pagar</button>`}
+          <button type="button" class="cchChip" onclick="coachEditItem('${sid}')">Editar</button>
+          ${paid ? "" : `<label class="cchSr" for="mv_${sid}">Nueva fecha para ${esc(i.name)}</label><input id="mv_${sid}" class="cchInput cchInput--date" type="date" value="${esc(i.due)}" onchange="coachMoveItem('${sid}', this.value)"/>`}
+          ${meta.postponed[i.id] ? `<button type="button" class="cchLink cchLink--sm" onclick="coachMoveItem('${sid}', '')">Volver a su fecha</button>` : ""}
+        </div>
+      </div>`;
+  };
+  return `
+    <div class="cchTitle">Compromisos y deudas</div>
+    <p class="cchText cchMutedText">Pagar, editar o mover la fecha. Carl usa la fecha nueva para calcular cuánto puedes usar.</p>
+    <div class="cchRow cchRow--btns">
+      <button type="button" class="cchBtn cchBtn--ghost" onclick="openFinanceCommitmentModal&&openFinanceCommitmentModal()">+ Compromiso</button>
+      <button type="button" class="cchBtn cchBtn--ghost" onclick="openFinanceDebtModal&&openFinanceDebtModal()">+ Deuda</button>
+    </div>
+    ${months.length ? months.map((mk) => `
+      <div class="cchCard">
+        <div class="cchLabel">${esc(monthName(mk).toUpperCase())}</div>
+        ${byMonth.get(mk).sort((a, b) => (a.status === "paid") - (b.status === "paid") || (a.due < b.due ? -1 : 1)).map(row).join("")}
+      </div>`).join("") : `<div class="cchCard"><div class="cchText">No tienes compromisos ni deudas activas.</div></div>`}`;
 }
 
 function upcomingHtml(model) {
@@ -299,7 +379,7 @@ function rioHtml() {
       <div class="cchTitle">${esc(monthName)}</div>
       <button type="button" class="cchBtn cchBtn--ghost" onclick="coachFlowMonth(1)" aria-label="Mes siguiente" ${ui.flowOffset >= 0 ? "disabled" : ""}>▶</button>
     </div>
-    <div class="cchLegend"><span><i style="background:#7c5cff"></i>José</span><span><i style="background:#f0abfc"></i>Fergis</span><span><i style="background:#f59e0b"></i>No anotado</span></div>
+    <div class="cchLegend"><span><i style="background:#7c5cff"></i>Carlos</span><span><i style="background:#f0abfc"></i>Fergis</span><span><i style="background:#f59e0b"></i>No anotado</span></div>
     <div class="cchCard">
       <div class="cchRowBetween"><span class="cchLabel">ENTRÓ</span><b>${fmt(f.totalIn)}</b></div>
       ${f.sources.length ? `<div class="cchStack">${f.sources.map((s) => seg(s.amount, srcColor[s.who])).join("")}</div>` : `<div class="cchMuted">No hay cobros anotados este mes. Ponlos en Hoja de Ruta o dile a Carl.</div>`}
@@ -357,14 +437,14 @@ function cuadreHtml(model) {
 }
 
 export function renderCoachTab() {
-  const { model } = currentModel();
+  const { model, items } = currentModel();
   if (ui.view === "hoy") setTimeout(() => maybeDaily(model), 0);
   const tab = (id, label) => `<button type="button" class="${ui.view === id ? "on" : ""}" onclick="coachSetView('${id}')">${label}</button>`;
-  const body = ui.view === "rio" ? rioHtml() : ui.view === "cuadre" ? cuadreHtml(model) : hoyHtml(model);
+  const body = ui.view === "rio" ? rioHtml() : ui.view === "cuadre" ? cuadreHtml(model) : ui.view === "pagos" ? pagosHtml(items) : hoyHtml(model);
   return `
     <section class="card homeCard homeWide cchWrap">
       ${css()}
-      <div class="cchTabs">${tab("hoy", "Hoy")}${tab("rio", "Entra y sale")}${tab("cuadre", `Cuadrar${model.unrecordedPending.length ? " •" : ""}`)}</div>
+      <div class="cchTabs">${tab("hoy", "Hoy")}${tab("rio", "Entra y sale")}${tab("pagos", "Pagos")}${tab("cuadre", `Cuadrar${model.unrecordedPending.length ? " •" : ""}`)}</div>
       ${body}
     </section>`;
 }
@@ -424,6 +504,34 @@ function coachUndo(chatId, idx) {
   rerender();
 }
 
+function findItem(id) {
+  return missionItems().find((i) => i && i.id === id) || null;
+}
+
+function coachPayItem(id) {
+  const i = findItem(id);
+  if (!i) return;
+  if (i.type === "debt") g().openFinanceDebtPayModal?.(i.refId);
+  else g().openFinanceCommitmentPayModal?.(i.refId || i.templateId);
+}
+
+function coachEditItem(id) {
+  const i = findItem(id);
+  if (!i) return;
+  if (i.type === "debt") g().openFinanceDebtModalById?.(i.refId);
+  else if (i.templateId && g().openFinanceCommitmentForMonth) g().openFinanceCommitmentForMonth(i.templateId, i.monthKey);
+  else g().openFinanceCommitmentModalById?.(i.templateId);
+}
+
+function coachMoveItem(id, date) {
+  const meta = coachMeta();
+  const next = { ...meta.postponed };
+  if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) next[id] = date; else delete next[id];
+  saveCoach({ postponed: next });
+  ui.dailyTried = "";
+  rerender();
+}
+
 function coachCuadrar(accountId) {
   const v = document.getElementById(`cq_${accountId}`)?.value;
   if (v === undefined || v === null || String(v).trim() === "") return;
@@ -452,14 +560,14 @@ function coachTellSplit(amount) {
 }
 
 try {
-  Object.assign(window, { coachSetView, coachToggleWhy, coachFlowMonth, coachRefreshDaily, coachAnswer, coachSend, coachUndo, coachCuadrar, coachSplitGuess, coachTellSplit });
+  Object.assign(window, { coachPayItem, coachEditItem, coachMoveItem, coachSetView, coachToggleWhy, coachFlowMonth, coachRefreshDaily, coachAnswer, coachSend, coachUndo, coachCuadrar, coachSplitGuess, coachTellSplit });
 } catch {}
 
 function css() {
   return `<style id="cchStyles">
   .cchWrap { display: flex; flex-direction: column; gap: 12px; }
   .cchTabs { display: flex; gap: 6px; }
-  .cchTabs button { flex: 1; min-height: 40px; border-radius: 12px; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.05); color: #d1d5db; font-size: 13px; font-weight: 700; cursor: pointer; }
+  .cchTabs button { flex: 1; min-width: 0; padding: 0 4px; min-height: 40px; border-radius: 12px; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.05); color: #d1d5db; font-size: 13px; font-weight: 700; cursor: pointer; }
   .cchTabs button.on { background: #7c5cff; border-color: #7c5cff; color: #fff; }
   .cchHead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .cchKicker { font-size: 12px; font-weight: 700; color: #a59fc0; letter-spacing: .4px; }
@@ -514,6 +622,12 @@ function css() {
   .cchStack--thin { height: 11px; border-radius: 6px; }
   .cchStack i { display: block; min-width: 2px; }
   .cchGroup { display: flex; flex-direction: column; gap: 5px; }
+  .cchSub { font-size: 11px; font-weight: 800; color: #a59fc0; letter-spacing: .4px; margin-top: 4px; }
+  .cchPay { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid rgba(255,255,255,.07); }
+  .cchPay:first-of-type { border-top: none; }
+  .cchPay--paid { opacity: .6; }
+  .cchTag { font-size: 10.5px; padding: 1px 6px; border-radius: 6px; background: rgba(251,113,133,.15); color: #fda4af; font-weight: 700; }
+  .cchInput--date { flex: none; width: 150px; font-size: 14px; padding: 8px 10px; min-height: 44px; box-sizing: border-box; color-scheme: dark; }
   .cchPart { display: flex; justify-content: space-between; background: #221c38; border-radius: 12px; padding: 10px 12px; font-size: 14px; color: #fff; }
   </style>`;
 }

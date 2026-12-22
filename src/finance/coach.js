@@ -103,7 +103,12 @@ function planIncome(plans, monthKey, period) {
 
 export function isFergis(m) {
   const p = String(m?.paidBy || "").toLowerCase();
-  return p === "fergis" || p === "wife" || m?.accountId === "ext_fergis";
+  if (p === "fergis" || p === "wife" || m?.accountId === "ext_fergis") return true;
+  // Un ingreso anotado «a nombre de Fergis» (nota, pozo, origen) es de Fergis
+  if (String(m?.type || "").toLowerCase() === "income") {
+    return /fergis/.test(norm(`${m.note || ""} ${m.category || ""} ${m.sourcePoolName || ""} ${m.sourceLabel || ""} ${m.counterparty || ""}`));
+  }
+  return false;
 }
 
 export function isUnrecorded(m) {
@@ -221,12 +226,20 @@ export function buildCoachModel({ movements = [], accounts = [], plans = {}, ite
 
   // Cobros
   const curPlan = planIncome(plans, win.monthKey, win.period);
-  const nextPlan = planIncome(plans, win.nextPeriod.monthKey, win.nextPeriod.period);
+  const nextPlanRaw = planIncome(plans, win.nextPeriod.monthKey, win.nextPeriod.period);
+  const learnedNext = learnIncome(live, todayKey, win.nextPeriod.period);
+  const nextPlan = {
+    me: nextPlanRaw.me || learnedNext.me,
+    fergis: nextPlanRaw.fergis || learnedNext.fergis,
+    learnedMe: !nextPlanRaw.me && learnedNext.me > 0,
+    learnedFergis: !nextPlanRaw.fergis && learnedNext.fergis > 0,
+  };
   const extrasIn = (from, to) => meta.extras.filter((x) => x.date >= from && x.date <= to);
-  const ledgerIncWindow = inWindow.filter(isIncome);
+  const ledgerIncWindow = inWindow.filter((m) => isIncome(m) && !isUnrecorded(m));
+  // Lo anotado como ingreso y lo escrito en la Hoja de Ruta no se suman: vale el mayor
   const incomeWindow = {
-    me: round2(curPlan.me || ledgerIncWindow.filter((m) => !isFergis(m)).reduce((s, m) => s + amountOf(m), 0)),
-    fergis: round2(curPlan.fergis || ledgerIncWindow.filter(isFergis).reduce((s, m) => s + amountOf(m), 0)),
+    me: round2(Math.max(curPlan.me, ledgerIncWindow.filter((m) => !isFergis(m)).reduce((s, m) => s + amountOf(m), 0))),
+    fergis: round2(Math.max(curPlan.fergis, ledgerIncWindow.filter(isFergis).reduce((s, m) => s + amountOf(m), 0))),
     extras: round2(extrasIn(win.from, todayKey).reduce((s, x) => s + Number(x.amount), 0)),
   };
   incomeWindow.total = round2(incomeWindow.me + incomeWindow.fergis + incomeWindow.extras);
@@ -245,6 +258,31 @@ export function buildCoachModel({ movements = [], accounts = [], plans = {}, ite
   const afterPay = pending.filter((i) => i.due >= win.nextPay && i.due < nextWin.nextPay && i.payer !== "fergis");
   const afterPayTotal = round2(afterPay.reduce((s, i) => s + i.amount, 0));
 
+  // Cómo llegar al cobro: lo que sueles gastar al día en vivir (comer, moverte…)
+  const normFrom = addDays(todayKey, -30);
+  const firstKey = live.map((m) => keyOf(m.date)).sort()[0] || todayKey;
+  const normDays = Math.max(1, Math.min(30, daysBetween(firstKey > normFrom ? firstKey : normFrom, todayKey)));
+  const normSpend = live.filter((m) => isDailySpend(m) && !isFergis(m) && keyOf(m.date) >= normFrom && keyOf(m.date) < todayKey).reduce((s, m) => s + amountOf(m), 0);
+  const dailyNorm = round2(normSpend / normDays);
+  const survivalNeed = round2(dailyNorm * daysLeft);
+  const survivalGap = round2(Math.max(0, survivalNeed - free));
+
+  // El cobro que viene: cuánto entra y qué compromisos salen de ahí
+  const nextDays = Math.max(1, daysBetween(win.nextPay, nextWin.nextPay));
+  const myBills = afterPay;
+  const fergisBills = pending.filter((i) => i.due >= win.nextPay && i.due < nextWin.nextPay && i.payer === "fergis");
+  const carry = survivalGap;
+  const payLeft = round2(nextPlan.me - afterPayTotal - carry);
+  const payday = {
+    date: win.nextPay, until: nextWin.nextPay, days: nextDays,
+    me: round2(nextPlan.me), fergis: round2(nextPlan.fergis), learnedMe: nextPlan.learnedMe, learnedFergis: nextPlan.learnedFergis,
+    bills: myBills.map((i) => ({ name: i.name, amount: i.amount, due: i.due, moved: i.moved })).sort((a, b) => (a.due < b.due ? -1 : 1)),
+    billsTotal: afterPayTotal,
+    fergisBills: fergisBills.map((i) => ({ name: i.name, amount: i.amount, due: i.due })),
+    fergisBillsTotal: round2(fergisBills.reduce((s, i) => s + i.amount, 0)),
+    carry, left: payLeft, perDay: round2(Math.max(0, payLeft) / nextDays),
+  };
+
   // Últimos cuadres
   const lastCuadre = meta.cuadres.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)))[0] || null;
   const unrecordedPending = live.filter((m) => isExpense(m) && isUnrecorded(m) && String(m.category || "") === UNRECORDED_CATEGORY);
@@ -260,13 +298,65 @@ export function buildCoachModel({ movements = [], accounts = [], plans = {}, ite
     cashNow, reserved, free, daily, spentToday, spentYesterday, spentWindow,
     todayLines: todayLines.map((m) => ({ id: m.id, label: (m.note || m.category || "Gasto").split(" · ")[0].slice(0, 40), amount: amountOf(m) })),
     beforePay: beforePay.sort((a, b) => (a.due < b.due ? -1 : 1)),
-    overdue, upcoming, afterPayTotal, nextPlan,
+    overdue, upcoming, afterPayTotal, nextPlan, payday,
+    survival: { dailyNorm, need: survivalNeed, gap: survivalGap, days: daysLeft },
+    coping: howYouCope(live, meta.extras, todayKey),
     incomeWindow,
     extras: meta.extras,
     lastCuadre, unrecordedPending: unrecordedPending.map((m) => ({ id: m.id, amount: amountOf(m), type: m.type, date: keyOf(m.date), note: m.note || "" })),
     streak,
     question: findQuestion(live, meta.answers, todayKey),
   };
+}
+
+// ─── Aprender de cómo sobrevives ─────────────────────────────────────────────
+
+/**
+ * Lo que suele entrar en un cobro (15 o último) de cada uno: mediana de las últimas
+ * 3 ventanas de ese tipo con ingresos anotados. Para cuando no está en la Hoja de Ruta.
+ */
+export function learnIncome(movements, todayKey, period) {
+  const incomes = (movements || []).filter((m) => isIncome(m) && !isUnrecorded(m) && !m.isFiado);
+  const sums = { me: [], fergis: [] };
+  let w = payWindow(todayKey);
+  for (let i = 0; i < 12 && (sums.me.length < 3 || sums.fergis.length < 3); i++) {
+    w = payWindow(addDays(w.from, -1));
+    if (w.period !== period) continue;
+    const inW = incomes.filter((m) => { const k = keyOf(m.date); return k >= w.from && k < w.nextPay; });
+    const me = inW.filter((m) => !isFergis(m)).reduce((s, m) => s + amountOf(m), 0);
+    const fe = inW.filter(isFergis).reduce((s, m) => s + amountOf(m), 0);
+    if (me > 0 && sums.me.length < 3) sums.me.push(me);
+    if (fe > 0 && sums.fergis.length < 3) sums.fergis.push(fe);
+  }
+  return { me: round2(median(sums.me)), fergis: round2(median(sums.fergis)) };
+}
+
+function isPaydayKey(k) {
+  const d = parseLocalDate(k);
+  const day = d.getDate();
+  const last = lastDayOf(d.getFullYear(), d.getMonth());
+  return Math.abs(day - 15) <= 2 || day >= last - 2 || day <= 2;
+}
+
+/** Cómo te has cubierto los últimos 90 días cuando no alcanza. */
+export function howYouCope(movements, extras = [], todayKey) {
+  const from = addDays(todayKey, -90);
+  const recent = (movements || []).filter((m) => m && !m.archived && keyOf(m.date) >= from && keyOf(m.date) <= todayKey);
+  const loanRe = /prest|adelanto|credito|me presto|me prestaron/;
+  const out = [];
+  const push = (id, label, list) => {
+    const amount = round2(list.reduce((s, m) => s + (Number(m.amount) || 0), 0));
+    if (amount > 0) out.push({ id, label, amount, count: list.length });
+  };
+  push("fergis", "Fergis pagó cosas tuyas", recent.filter((m) => isExpense(m) && isFergis(m)));
+  push("fiado", "Fiados", recent.filter((m) => String(m.type) === "expense" && m.isFiado));
+  const offPay = recent.filter((m) => isIncome(m) && !isUnrecorded(m) && !isPaydayKey(keyOf(m.date)));
+  push("prestamo", "Préstamos y adelantos", offPay.filter((m) => loanRe.test(norm(`${m.note} ${m.category}`))));
+  push("extra", "Ingresos extra", [
+    ...offPay.filter((m) => !loanRe.test(norm(`${m.note} ${m.category}`))),
+    ...(extras || []).filter((x) => x.date >= from && x.date <= todayKey),
+  ]);
+  return out.sort((a, b) => b.amount - a.amount);
 }
 
 // ─── Pregunta del día ───────────────────────────────────────────────────────
@@ -397,11 +487,13 @@ export function ruleMessage(model) {
   const lines = [];
   const w = model.window;
   if (!model.hasAccounts) return ["Crea tus cuentas (banco, efectivo) para que sepa cuánta plata tienes de verdad."];
-  if (model.free < 0) lines.push(`Ojo: lo que vence antes del ${niceDate(w.nextPay)} (${fmt(model.reserved)}) es más de lo que tienes (${fmt(model.cashNow)}). Faltan ${fmt(-model.free)}: mueve algún pago o pide apoyo.`);
+  const sv = model.survival || { gap: 0, need: 0, dailyNorm: 0 };
+  if (model.free < 0) lines.push(`Estás en ${fmt(model.free)} hasta el ${niceDate(w.nextPay)}: lo que vence antes (${fmt(model.reserved)}) es más de lo que tienes (${fmt(model.cashNow)}).${sv.need ? ` Para vivir esos ${w.daysLeft} días sueles necesitar ${fmt(sv.need)}.` : ""} Mueve algún pago o veamos de dónde sale.`);
+  else if (sv.gap > 0) lines.push(`Tienes ${fmt(model.free)} libres hasta el ${niceDate(w.nextPay)}, pero sueles gastar ${fmt(sv.dailyNorm)} al día: te faltarían ${fmt(sv.gap)}. Hoy intenta quedarte en ${fmt(model.daily)}.`);
   else lines.push(`Te quedan ${fmt(model.free)} libres hasta el ${niceDate(w.nextPay)}: puedes usar ${fmt(model.daily)} al día.${model.spentYesterday ? ` Ayer usaste ${fmt(model.spentYesterday)}.` : ""}`);
   if (model.overdue.length) lines.push(`${model.overdue[0].name} ya venció (${fmt(model.overdue[0].amount)}). Dime cuándo piensas pagarlo y lo acomodo.`);
-  else if (model.afterPayTotal > 0 && model.nextPlan.me + model.nextPlan.fergis > 0 && model.afterPayTotal > model.nextPlan.me) {
-    lines.push(`Después del cobro vencen ${fmt(model.afterPayTotal)} y tu cobro es ${fmt(model.nextPlan.me)}: guarda algo desde ahora.`);
+  else if (model.payday && model.payday.me > 0 && model.payday.left < 0) {
+    lines.push(`El ${niceDate(model.payday.date)} entran ${fmt(model.payday.me)}, pero salen ${fmt(model.payday.billsTotal)} en compromisos${model.payday.carry ? ` y ${fmt(model.payday.carry)} de lo que falte ahora` : ""}: faltarán ${fmt(-model.payday.left)}.`);
   }
   if (model.unrecordedPending.length) lines.push("Tienes un cuadre sin repartir: dime en qué se fue y tus números quedan completos.");
   return lines;
@@ -412,34 +504,36 @@ export function buildCoachDigest(model, flow) {
   return {
     hoy: model.todayKey,
     plata_en_cuentas: model.cashNow,
-    proximo_cobro: model.window.nextPay,
+    fecha_proximo_cobro: model.window.nextPay,
     dias_hasta_cobro: model.window.daysLeft,
     vence_antes_del_cobro: model.beforePay.map((i) => `${i.name}: ${i.amount} el ${i.due}${i.payer === "fergis" ? " (paga Fergis)" : ""}${i.moved ? " (movido)" : ""}`),
     libre: model.free, por_dia: model.daily, hoy_gastado: model.spentToday, ayer_gastado: model.spentYesterday,
     entro_esta_quincena: model.incomeWindow,
-    proximo_cobro_plan: model.nextPlan,
+    proximo_cobro: model.payday ? { fecha: model.payday.date, carlos: model.payday.me, fergis: model.payday.fergis, aprendido: model.payday.learnedMe || model.payday.learnedFergis, compromisos_de_carlos: model.payday.bills.map((b) => `${b.name}: ${b.amount} (${b.due})`), compromisos_de_fergis: model.payday.fergisBillsTotal, arrastra: model.payday.carry, queda_para_vivir: model.payday.left, por_dia: model.payday.perDay } : null,
+    para_llegar_al_cobro: model.survival,
+    como_se_cubre_90_dias: (model.coping || []).map((c) => `${c.label}: ${c.amount} (${c.count} veces)`),
     vence_despues_del_cobro: model.afterPayTotal,
     extras: model.extras.slice(-5).map((x) => `${x.person}: ${x.amount} el ${x.date}${x.note ? ` (${x.note})` : ""}`),
     racha_dias_anotando: model.streak,
     sin_repartir: model.unrecordedPending.map((u) => u.amount),
-    mes: flow ? { entro: flow.totalIn, jose: flow.inMe, fergis: flow.inFergis, salio: flow.totalOut, no_anotado: flow.unrecorded, grupos: flow.groups.map((g) => `${g.label}: ${g.total} (José ${g.me}, Fergis ${g.fergis})`) } : null,
+    mes: flow ? { entro: flow.totalIn, carlos: flow.inMe, fergis: flow.inFergis, salio: flow.totalOut, no_anotado: flow.unrecorded, grupos: flow.groups.map((g) => `${g.label}: ${g.total} (Carlos ${g.me}, Fergis ${g.fergis})`) } : null,
     pagos_pendientes: model.upcoming.filter((u) => u.kind === "pay" || u.kind === "late").map((u) => `${u.label} (${u.amount}) el ${u.date}`),
   };
 }
 
-const VOICE = `Eres Carl, el coach de dinero de José (Lima, Perú; soles S/). Vive con Fergis; los dos cobran el 15 y el último día del mes. Viven al día, a veces al extremo: no los juzgues, acompaña.
+const VOICE = `Eres Carl, el coach de dinero de Carlos (Lima, Perú; soles S/). Vive con Fergis; los dos cobran el 15 y el último día del mes. Viven al día, a veces al extremo: no los juzgues, acompaña.
 Hablas como un amigo que sabe de plata: cercano, directo, frases cortas, español de Perú, con montos concretos. Nada de sermones ni tecnicismos. Usa SOLO los números que te dan.`;
 
 const DAILY_SYSTEM = `${VOICE}
 Escribe el mensaje de hoy para la pantalla de inicio: 2 o 3 frases. Primero cómo va (lo libre y cuánto puede usar al día), luego lo más importante que viene, y si hace falta una acción concreta. Responde solo el texto.`;
 
 const CHAT_SYSTEM = `${VOICE}
-José te escribe. Responde corto (máximo 4 frases). Si te cuenta algo que cambia la planificación, conviértelo en acciones.
+Carlos te escribe. Responde corto (máximo 4 frases). Si te cuenta algo que cambia la planificación, conviértelo en acciones.
 Responde SOLO un JSON:
 {"respuesta":"lo que le dices","acciones":[...]}
 Acciones posibles:
 - {"tipo":"mover_pago","pago":"nombre del pago tal como aparece","fecha":"YYYY-MM-DD"}  (no pagó algo y dice cuándo lo paga)
-- {"tipo":"extra","persona":"fergis"|"jose","monto":300,"fecha":"YYYY-MM-DD","nota":"de qué"}  (dinero extra que entra o entró)
+- {"tipo":"extra","persona":"fergis"|"carlos","monto":300,"fecha":"YYYY-MM-DD","nota":"de qué"}  (dinero extra que entra o entró)
 - {"tipo":"repartir_no_anotado","partes":[{"categoria":"Comida","monto":180}]}  (dice en qué se fue lo no anotado)
 Si no hay nada que cambiar, "acciones": []. Las fechas sin año son del próximo día que corresponda desde hoy.`;
 
@@ -501,8 +595,8 @@ export function parseChatReply(text = "") {
 export async function coachChat({ digest, message, history = [], apiKey, fetchImpl = fetch, onUsage = null }) {
   const q = String(message || "").trim().slice(0, 600);
   if (!q) throw new Error("Escríbele algo a Carl");
-  const prev = (history || []).slice(-4).map((h) => `José: ${h.q}\nCarl: ${h.a}`).join("\n\n");
-  const user = `Números de hoy:\n${JSON.stringify(digest)}\n\n${prev ? `Lo último que hablamos:\n${prev}\n\n` : ""}José: ${q}`;
+  const prev = (history || []).slice(-4).map((h) => `Carlos: ${h.q}\nCarl: ${h.a}`).join("\n\n");
+  const user = `Números de hoy:\n${JSON.stringify(digest)}\n\n${prev ? `Lo último que hablamos:\n${prev}\n\n` : ""}Carlos: ${q}`;
   const parsed = parseChatReply(await callClaude({ apiKey, system: CHAT_SYSTEM, user, maxTokens: 900, fetchImpl, onUsage }));
   if (!parsed.reply && !parsed.actions.length) throw new Error("Carl no respondió");
   return parsed;
