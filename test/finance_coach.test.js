@@ -276,3 +276,12 @@ test("cómo te cubres: Fergis, fiados, préstamos y extras de los últimos 90 d�
   ], [{ id: "x", person: "fergis", amount: 100, date: "2026-12-05" }], "2026-12-22");
   assert.deepEqual(list.map((c) => [c.id, c.amount]), [["prestamo", 200], ["extra", 180], ["fergis", 120], ["fiado", 40]]);
 });
+
+test("sin saber cuánto entra no inventa lo que queda; el mes usa el mayor entre plan y anotado", () => {
+  const m = C.buildCoachModel({ movements: [], accounts, items, today: TODAY });
+  assert.equal(m.payday.me, 0);
+  assert.equal(m.payday.left, null);
+  assert.equal(m.payday.perDay, null);
+  const f = C.buildFlow({ movements: [inc("2026-11-15", 1800), inc("2026-11-30", 1500)], plans: { "2026-11": plans["2026-12"] }, monthKey: "2026-11" });
+  assert.equal(f.sources.find((x) => x.id === "me").amount, 3300);
+});

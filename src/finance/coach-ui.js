@@ -10,7 +10,7 @@
 import {
   buildCoachModel, buildFlow, buildCoachDigest, ruleMessage, coachDailyMessage, coachChat,
   estimateUnrecordedSplit, matchItem, normalizeCoachMeta, niceDate, niceDay, effectiveDue, COACH_MODEL,
-} from "./coach.js?v=2";
+} from "./coach.js?v=3";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { recordUsage } from "../services/tokenUsage.js";
 
@@ -297,7 +297,7 @@ function paydayHtml(model) {
       ${p.bills.length ? `<div class="cchSub">SALE DE TU COBRO</div>${p.bills.map((b) => `<div class="cchRowBetween cchMutedRow"><span>${esc(b.name)} · ${esc(niceDay(b.due))}${b.moved ? " (movido)" : ""}</span><span>− ${fmt(b.amount)}</span></div>`).join("")}` : ""}
       ${p.carry ? `<div class="cchRowBetween cchMutedRow"><span>Lo que falte para llegar</span><span>− ${fmt(p.carry)}</span></div>` : ""}
       ${p.fergisBills.length ? `<div class="cchMuted">Fergis paga ${esc(p.fergisBills.map((b) => b.name).join(", "))} (${fmt(p.fergisBillsTotal)}).</div>` : ""}
-      <div class="cchRowBetween cchTop"><span>Te queda para vivir hasta el ${esc(niceDate(p.until))}</span><b style="color:${p.left < 0 ? "#fb7185" : "#34d399"}">${fmt(p.left)}</b></div>
+      ${p.left !== null ? `<div class="cchRowBetween cchTop"><span>Te queda para vivir hasta el ${esc(niceDate(p.until))}</span><b style="color:${p.left < 0 ? "#fb7185" : "#34d399"}">${fmt(p.left)}</b></div>` : ""}
       ${p.me ? `<div class="cchMuted">${p.left > 0 ? `Unos ${fmt(p.perDay)} al día por ${p.days} días.` : "No alcanza: mueve algún compromiso o dile a Carl qué ayuda viene."}${learned ? " «Lo de siempre» lo aprendí de tus cobros anteriores; escríbelo en Hoja de Ruta si cambia." : ""}</div>` : `<div class="cchMuted">No sé cuánto cobras: anota tus cobros o ponlos en Hoja de Ruta.</div>`}
       <button type="button" class="cchLink" onclick="coachSetView('pagos')">Ver y cambiar compromisos y deudas →</button>
     </div>`;

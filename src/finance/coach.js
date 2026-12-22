@@ -272,7 +272,8 @@ export function buildCoachModel({ movements = [], accounts = [], plans = {}, ite
   const myBills = afterPay;
   const fergisBills = pending.filter((i) => i.due >= win.nextPay && i.due < nextWin.nextPay && i.payer === "fergis");
   const carry = survivalGap;
-  const payLeft = round2(nextPlan.me - afterPayTotal - carry);
+  // Sin saber cuánto entra no se puede decir cuánto queda
+  const payLeft = nextPlan.me > 0 ? round2(nextPlan.me - afterPayTotal - carry) : null;
   const payday = {
     date: win.nextPay, until: nextWin.nextPay, days: nextDays,
     me: round2(nextPlan.me), fergis: round2(nextPlan.fergis), learnedMe: nextPlan.learnedMe, learnedFergis: nextPlan.learnedFergis,
@@ -280,7 +281,7 @@ export function buildCoachModel({ movements = [], accounts = [], plans = {}, ite
     billsTotal: afterPayTotal,
     fergisBills: fergisBills.map((i) => ({ name: i.name, amount: i.amount, due: i.due })),
     fergisBillsTotal: round2(fergisBills.reduce((s, i) => s + i.amount, 0)),
-    carry, left: payLeft, perDay: round2(Math.max(0, payLeft) / nextDays),
+    carry, left: payLeft, perDay: payLeft === null ? null : round2(Math.max(0, payLeft) / nextDays),
   };
 
   // Últimos cuadres
@@ -415,8 +416,8 @@ export function buildFlow({ movements = [], plans = {}, coach = {}, monthKey }) 
   const extraFergis = round2(extras.filter((x) => x.person === "fergis").reduce((s, x) => s + Number(x.amount), 0));
   const unrecIn = round2(incomes.filter(isUnrecorded).reduce((s, m) => s + amountOf(m), 0));
   const sources = [
-    { id: "me", label: planMe ? "Tus quincenas" : "Lo que entró a tus cuentas", amount: planMe || ledgerMe, who: "me" },
-    { id: "fergis", label: "Quincenas de Fergis", amount: planFergis || ledgerFergis, who: "fergis" },
+    { id: "me", label: planMe >= ledgerMe ? "Tus quincenas" : "Lo que entró a tus cuentas", amount: Math.max(planMe, ledgerMe), who: "me" },
+    { id: "fergis", label: "Quincenas de Fergis", amount: Math.max(planFergis, ledgerFergis), who: "fergis" },
     { id: "extra_me", label: "Tus extras", amount: extraMe, who: "me" },
     { id: "extra_fergis", label: "Extras de Fergis", amount: extraFergis, who: "fergis" },
     { id: "unrec_in", label: "Entró sin anotar (al cuadrar)", amount: unrecIn, who: "unrec" },
@@ -492,7 +493,7 @@ export function ruleMessage(model) {
   else if (sv.gap > 0) lines.push(`Tienes ${fmt(model.free)} libres hasta el ${niceDate(w.nextPay)}, pero sueles gastar ${fmt(sv.dailyNorm)} al día: te faltarían ${fmt(sv.gap)}. Hoy intenta quedarte en ${fmt(model.daily)}.`);
   else lines.push(`Te quedan ${fmt(model.free)} libres hasta el ${niceDate(w.nextPay)}: puedes usar ${fmt(model.daily)} al día.${model.spentYesterday ? ` Ayer usaste ${fmt(model.spentYesterday)}.` : ""}`);
   if (model.overdue.length) lines.push(`${model.overdue[0].name} ya venció (${fmt(model.overdue[0].amount)}). Dime cuándo piensas pagarlo y lo acomodo.`);
-  else if (model.payday && model.payday.me > 0 && model.payday.left < 0) {
+  else if (model.payday && model.payday.left !== null && model.payday.left < 0) {
     lines.push(`El ${niceDate(model.payday.date)} entran ${fmt(model.payday.me)}, pero salen ${fmt(model.payday.billsTotal)} en compromisos${model.payday.carry ? ` y ${fmt(model.payday.carry)} de lo que falte ahora` : ""}: faltarán ${fmt(-model.payday.left)}.`);
   }
   if (model.unrecordedPending.length) lines.push("Tienes un cuadre sin repartir: dime en qué se fue y tus números quedan completos.");
