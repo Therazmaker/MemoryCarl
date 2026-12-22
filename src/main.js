@@ -18760,6 +18760,7 @@ try{
   const qs = new URLSearchParams(location.search||"");
   if(qs.get("finreset")==="1"){
     // wipe only finance keys; keep rest of app
+    window.__mcAllowMassDelete = new Set(["finance_ledger", "finance_accounts"]);
     state.financeLedger = [];
     state.financeAccounts = [];
     state.financeResetAt = isoDate(new Date());
@@ -19524,6 +19525,7 @@ function financeSetCurrentAsBaselineConfirm(){
 
 function financeHardResetAll(){
   // FULL WIPE: accounts + ledger. Use when starting fresh.
+  window.__mcAllowMassDelete = new Set(["finance_ledger", "finance_accounts"]); // pedido a propósito
   state.financeLedger = [];
   state.financeAccounts = [];
   state.financeResetAt = isoDate(new Date());
