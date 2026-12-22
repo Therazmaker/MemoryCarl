@@ -11,7 +11,7 @@ import {
   currentWeekKey, prevWeekKey, nextWeekKey,
   weekRangeLabel, mondayOfWeek, sundayOfWeek, isoWeekKey, fmtPen,
   localDateKey, parseLocalDate,
-} from "./weeklyHouseEngine.js?v=2117";
+} from "./weeklyHouseEngine.js?v=2128";
 import { buildWeekBreakdown } from "./weekBreakdown.js?v=2117";
 import {
   prepareWeeks, thermometer, blockStats, fallbackPhrase, vitalSplit, idealWeek, LABELS, LEARN_MODEL,

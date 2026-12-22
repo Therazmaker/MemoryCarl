@@ -1,0 +1,519 @@
+/**
+ * coach-ui.js — Pestaña 🧭 Carl (coach de dinero) en Finanzas
+ * MemoryCarl · Finanzas
+ *
+ * Tres vistas: Hoy (Carl te habla), De dónde sale y a dónde va, y Cuadrar.
+ * Lo que decide Carl se guarda en state.financeMeta.coach (se sincroniza con Finanzas);
+ * el saludo del día y el chat, en localStorage.
+ */
+
+import {
+  buildCoachModel, buildFlow, buildCoachDigest, ruleMessage, coachDailyMessage, coachChat,
+  estimateUnrecordedSplit, matchItem, normalizeCoachMeta, niceDate, niceDay, COACH_MODEL,
+} from "./coach.js?v=1";
+import { getClaudeSettings } from "../services/claudeClient.js";
+import { recordUsage } from "../services/tokenUsage.js";
+
+const DAILY_KEY = "memorycarl_coach_daily_v1";
+const CHAT_KEY = "memorycarl_coach_chat_v1";
+const ui = { view: "hoy", busyDaily: false, dailyTried: "", chatBusy: false, chatError: "", dailyError: "", showWhy: false, flowOffset: 0, cuadreMsg: "", draft: "" };
+
+const g = () => (typeof globalThis !== "undefined" ? globalThis : {});
+const esc = (s) => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;");
+const fmt = (n) => `S/ ${Math.round(Number(n) || 0).toLocaleString("es-PE")}`;
+const loadJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || "null") ?? d; } catch { return d; } };
+const saveJson = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const rerender = () => { try { g().view?.(); } catch {} };
+const newId = (p) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+function localKey(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function monthKeyShift(offset) {
+  const d = new Date();
+  const x = new Date(d.getFullYear(), d.getMonth() + offset, 1);
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`;
+}
+
+// ─── Datos ───────────────────────────────────────────────────────────────────
+
+function coachMeta() {
+  return normalizeCoachMeta(g().state?.financeMeta?.coach);
+}
+function saveCoach(next) {
+  const st = g().state;
+  if (!st) return;
+  st.financeMeta = { ...(st.financeMeta || {}), coach: { ...(st.financeMeta?.coach || {}), ...next } };
+  try { g().persist?.(); } catch {}
+}
+
+function movements() {
+  const st = g().state || {};
+  const list = g().FINANCE?.state?.movements || st.financeLedger || [];
+  const fergisAcc = new Set((st.financeAccounts || []).filter((a) => /fergis/i.test(String(a.name || ""))).map((a) => a.id));
+  return fergisAcc.size ? list.map((m) => (m && fergisAcc.has(m.accountId) && !m.paidBy ? { ...m, paidBy: "fergis" } : m)) : list;
+}
+
+function missionItems() {
+  const fn = g().financeMissionControlModel;
+  if (typeof fn !== "function") return [];
+  const out = [];
+  for (const off of [0, 1]) {
+    try { out.push(...(fn(monthKeyShift(off)).items || [])); } catch {}
+  }
+  // Mission Control también muestra lo atrasado del mes anterior
+  try { out.push(...(fn(monthKeyShift(-1)).items || []).filter((i) => i.status !== "paid")); } catch {}
+  return out;
+}
+
+function currentModel() {
+  const st = g().state || {};
+  try { g().financeRecomputeBalances?.(); } catch {}
+  const items = missionItems();
+  const model = buildCoachModel({
+    movements: movements(), accounts: st.financeAccounts || [], plans: st.financeMeta?.quincenaPlans || {},
+    items, coach: st.financeMeta?.coach, today: new Date(),
+  });
+  return { model, items };
+}
+
+function currentFlow(offset = 0) {
+  const st = g().state || {};
+  return buildFlow({ movements: movements(), plans: st.financeMeta?.quincenaPlans || {}, coach: st.financeMeta?.coach, monthKey: monthKeyShift(offset) });
+}
+
+// ─── IA ──────────────────────────────────────────────────────────────────────
+
+function dailySig(model) {
+  return `${Math.round(model.free / 25)}|${model.overdue.length}|${model.beforePay.length}|${model.unrecordedPending.length}`;
+}
+
+function maybeDaily(model, force = false) {
+  if (ui.busyDaily) return;
+  const key = getClaudeSettings().apiKey;
+  if (!key) return;
+  const saved = loadJson(DAILY_KEY, null);
+  const sig = dailySig(model);
+  if (!force && saved && saved.date === model.todayKey && saved.sig === sig) return;
+  if (!force && ui.dailyTried === `${model.todayKey}|${sig}`) return;
+  ui.dailyTried = `${model.todayKey}|${sig}`;
+  ui.busyDaily = true;
+  ui.dailyError = "";
+  coachDailyMessage({
+    digest: buildCoachDigest(model, currentFlow(0)), apiKey: key,
+    onUsage: (usage) => recordUsage({ kind: "coach", model: COACH_MODEL, usage }),
+  }).then((text) => saveJson(DAILY_KEY, { date: model.todayKey, sig, text, at: Date.now() }))
+    .catch((e) => { ui.dailyError = e?.message || "Carl no pudo hablar ahora"; })
+    .finally(() => { ui.busyDaily = false; rerender(); });
+}
+
+// ─── Acciones ────────────────────────────────────────────────────────────────
+
+function applyActions(actions, items, model) {
+  const applied = [];
+  const meta = coachMeta();
+  for (const a of actions) {
+    if (a.type === "postpone") {
+      const item = matchItem(items, a.item);
+      if (!item) { applied.push({ label: `No encontré «${a.item}» entre tus pagos pendientes` }); continue; }
+      const prev = meta.postponed[item.id] || null;
+      meta.postponed = { ...meta.postponed, [item.id]: a.date };
+      applied.push({ label: `${item.name}: lo pagas el ${niceDate(a.date)}`, undo: { type: "postpone", id: item.id, prev } });
+    } else if (a.type === "extra") {
+      const x = { id: newId("ex"), person: a.person, amount: a.amount, date: a.date || model.todayKey, note: a.note || "" };
+      meta.extras = [...meta.extras, x].slice(-60);
+      applied.push({ label: `Extra de ${a.person === "fergis" ? "Fergis" : "ti"}: ${fmt(a.amount)} el ${niceDate(x.date)}`, undo: { type: "extra", id: x.id } });
+    } else if (a.type === "split") {
+      const u = model.unrecordedPending.find((p) => p.type === "expense");
+      if (!u) { applied.push({ label: "No hay nada sin repartir" }); continue; }
+      splitUnrecorded(u.id, fitParts(a.parts, u.amount));
+      applied.push({ label: `Repartí los ${fmt(u.amount)} no anotados` });
+    }
+  }
+  saveCoach({ postponed: meta.postponed, extras: meta.extras });
+  return applied;
+}
+
+/** Ajusta las partes al monto: lo que falta va a «No sé»; si se pasan, se recortan. */
+function fitParts(parts, total) {
+  let left = Math.round(total * 100) / 100;
+  const out = [];
+  for (const p of parts) {
+    const v = Math.min(left, Number(p.amount) || 0);
+    if (v > 0) { out.push({ category: p.category, amount: Math.round(v * 100) / 100 }); left -= v; }
+  }
+  if (left >= 0.5) out.push({ category: "No sé", amount: Math.round(left * 100) / 100 });
+  return out;
+}
+
+function splitUnrecorded(movementId, parts) {
+  const m = (movements() || []).find((x) => x && x.id === movementId);
+  if (!m || !parts.length) return;
+  for (const p of parts) {
+    g().addFinanceEntry?.({
+      type: "expense", amount: p.amount, accountId: m.accountId, category: p.category,
+      note: `No anotado · ${p.category === "No sé" ? "sin saber en qué" : "estimado"}`, date: m.date, kind: "unrecorded",
+    });
+  }
+  g().deleteFinanceEntry?.(movementId);
+}
+
+function undo(op) {
+  const meta = coachMeta();
+  if (op.type === "postpone") {
+    const next = { ...meta.postponed };
+    if (op.prev) next[op.id] = op.prev; else delete next[op.id];
+    saveCoach({ postponed: next });
+  } else if (op.type === "extra") {
+    saveCoach({ extras: meta.extras.filter((x) => x.id !== op.id) });
+  }
+}
+
+// ─── Vistas ──────────────────────────────────────────────────────────────────
+
+function carlBadge(label = "Carl, tu coach") {
+  return `<div class="cchWho"><span class="cchAvatar">C</span><span>${esc(label)}</span></div>`;
+}
+
+function hoyHtml(model) {
+  const saved = loadJson(DAILY_KEY, null);
+  const fresh = saved && saved.date === model.todayKey;
+  const rules = ruleMessage(model);
+  const text = fresh ? `<p class="cchSay">${esc(saved.text)}</p>` : rules.map((l, i) => `<p class="${i ? "cchSaySub" : "cchSay"}">${esc(l)}</p>`).join("");
+  const w = model.window;
+  const pct = model.daily > 0 ? Math.min(100, Math.round((model.spentToday / model.daily) * 100)) : 100;
+  const barColor = pct >= 100 ? "#fb7185" : pct >= 75 ? "#fbbf24" : "#34d399";
+  const q = model.question;
+  const chat = loadJson(CHAT_KEY, []).slice(-4).reverse();
+  return `
+    <div class="cchHead">
+      <div class="cchKicker">${esc(niceDay(model.todayKey).toUpperCase())} · DÍA ${w.dayOfWindow} DESDE EL COBRO</div>
+      ${model.streak >= 2 ? `<div class="cchStreak">${model.streak} días anotando</div>` : ""}
+    </div>
+    <div class="cchCard cchCard--carl">
+      ${carlBadge()}
+      ${text}
+      ${ui.busyDaily && !fresh ? `<div class="cchMuted">Carl está mirando tus números…</div>` : ""}
+      ${ui.dailyError ? `<div class="cchMuted">${esc(ui.dailyError)}</div>` : ""}
+      <div class="cchRow cchRow--btns">
+        <button type="button" class="cchBtn cchBtn--ghost" onclick="coachToggleWhy()">${ui.showWhy ? "Ocultar" : "¿De dónde sale?"}</button>
+        ${getClaudeSettings().apiKey ? `<button type="button" class="cchBtn cchBtn--ghost" ${ui.busyDaily ? "disabled" : ""} onclick="coachRefreshDaily()">Otra mirada</button>` : ""}
+      </div>
+      ${ui.showWhy ? whyHtml(model) : ""}
+    </div>
+
+    <div class="cchCard">
+      <div class="cchRowBetween"><span class="cchLabel">HOY PUEDES USAR</span><span class="cchMuted">${w.daysLeft} día${w.daysLeft === 1 ? "" : "s"} para el cobro</span></div>
+      <div class="cchBig">${fmt(model.daily)}</div>
+      <div class="cchBar"><i style="width:${pct}%;background:${barColor}"></i></div>
+      <div class="cchText">${model.spentToday ? `Llevas ${fmt(model.spentToday)} hoy${model.todayLines.length ? ` · ${esc(model.todayLines.slice(0, 3).map((l) => l.label.toLowerCase()).join(", "))}` : ""}` : "Hoy todavía no anotas gastos."}</div>
+    </div>
+
+    ${q ? `
+    <div class="cchCard">
+      <div class="cchLabel">CARL TE PREGUNTA</div>
+      <p class="cchText cchText--big">${esc(q.text)}</p>
+      <div class="cchRow cchRow--btns">
+        <button type="button" class="cchChip" onclick="coachAnswer('${esc(q.id)}','puntual')">Sí, puntual</button>
+        <button type="button" class="cchChip" onclick="coachAnswer('${esc(q.id)}','seguido')">Ahora es seguido</button>
+        <button type="button" class="cchChip" onclick="coachAnswer('${esc(q.id)}','fergis')">Era de Fergis</button>
+      </div>
+    </div>` : ""}
+
+    ${model.unrecordedPending.length ? `
+    <div class="cchCard cchCard--warn">
+      <div class="cchLabel">SIN REPARTIR</div>
+      <p class="cchText">Tienes ${fmt(model.unrecordedPending.reduce((s, u) => s + u.amount, 0))} de un cuadre sin repartir.</p>
+      <button type="button" class="cchBtn" onclick="coachSetView('cuadre')">Repartir ahora</button>
+    </div>` : ""}
+
+    <div class="cchCard">
+      <div class="cchLabel">ESTA QUINCENA</div>
+      <div class="cchGrid3">
+        <div class="cchStat"><span>Entró</span><b>${fmt(model.incomeWindow.total)}</b></div>
+        <div class="cchStat"><span>En cuentas</span><b>${fmt(model.cashNow)}</b></div>
+        <div class="cchStat"><span>Libre</span><b style="color:${model.free < 0 ? "#fb7185" : "#34d399"}">${fmt(model.free)}</b></div>
+      </div>
+      <button type="button" class="cchLink" onclick="coachSetView('rio')">Ver de dónde sale y a dónde va →</button>
+    </div>
+
+    ${upcomingHtml(model)}
+
+    <div class="cchCard">
+      <div class="cchLabel">CUÉNTALE A CARL</div>
+      <div class="cchMuted">«No pagué el internet, lo pago el 2» · «Fergis hizo 300 extra» · «¿Me alcanza para…?»</div>
+      <div class="cchAsk">
+        <label for="cchInput" class="cchSr">Escríbele a Carl</label>
+        <input id="cchInput" class="cchInput" placeholder="Escríbele a Carl…" value="${esc(ui.draft)}" ${ui.chatBusy ? "disabled" : ""} onkeydown="if(event.key==='Enter')coachSend()"/>
+        <button type="button" class="cchBtn" ${ui.chatBusy ? "disabled" : ""} onclick="coachSend()">${ui.chatBusy ? "…" : "Enviar"}</button>
+      </div>
+      ${ui.chatError ? `<div class="cchFlow cchFlow--bad">${esc(ui.chatError)}</div>` : ""}
+      ${chat.map((h) => `
+        <div class="cchQA">
+          <div class="cchQ">${esc(h.q)}</div>
+          <div class="cchA">${esc(h.a)}</div>
+          ${(h.applied || []).map((a, i) => `<div class="cchApplied">✓ ${esc(a.label)}${a.undo && !a.undone ? ` <button type="button" class="cchLink cchLink--sm" onclick="coachUndo('${esc(h.id)}',${i})">Deshacer</button>` : a.undone ? " · deshecho" : ""}</div>`).join("")}
+        </div>`).join("")}
+    </div>`;
+}
+
+function whyHtml(model) {
+  return `
+    <div class="cchWhy">
+      <div class="cchRowBetween"><span>Hay en tus cuentas</span><b>${fmt(model.cashNow)}</b></div>
+      ${model.beforePay.filter((i) => i.payer !== "fergis").map((i) => `<div class="cchRowBetween cchMutedRow"><span>− ${esc(i.name)} · ${esc(niceDay(i.due))}${i.moved ? " (movido)" : ""}</span><span>${fmt(i.amount)}</span></div>`).join("")}
+      <div class="cchRowBetween cchTop"><span>Libre hasta el cobro (${esc(niceDate(model.window.nextPay))})</span><b>${fmt(model.free)}</b></div>
+      <div class="cchMuted">Entre ${model.window.daysLeft} día${model.window.daysLeft === 1 ? "" : "s"} = ${fmt(model.daily)} al día. Lo que paga Fergis no se descuenta de tu plata.</div>
+    </div>`;
+}
+
+function upcomingHtml(model) {
+  if (!model.upcoming.length) return "";
+  const row = (u) => {
+    if (u.kind === "payday") {
+      return `<div class="cchRowBetween"><span>${esc(niceDay(u.date))} · Cobran</span><b class="cchGood">${u.amount ? `+ ${fmt(u.amount)}` : "cobro"}</b></div>${u.fergis ? `<div class="cchMuted cchIndent">tú ${fmt(u.me)} + Fergis ${fmt(u.fergis)}</div>` : ""}`;
+    }
+    if (u.kind === "extra") return `<div class="cchRowBetween"><span>${esc(niceDay(u.date))} · ${esc(u.label)}</span><b class="cchGood">+ ${fmt(u.amount)}</b></div>`;
+    const late = u.kind === "late";
+    return `<div class="cchRowBetween"><span>${late ? "⚠ Venció " : ""}${esc(niceDay(u.date))} · ${esc(u.label)}${u.payer === "fergis" ? " (paga Fergis)" : ""}${u.moved ? " (movido)" : ""}</span><b${late ? ' class="cchBad"' : ""}>${fmt(u.amount)}</b></div>`;
+  };
+  return `<div class="cchCard"><div class="cchLabel">LO QUE VIENE</div>${model.upcoming.map(row).join("")}</div>`;
+}
+
+function rioHtml() {
+  const f = currentFlow(ui.flowOffset);
+  const [y, m] = f.monthKey.split("-").map(Number);
+  const monthName = new Date(y, m - 1, 1).toLocaleDateString("es-PE", { month: "long", year: "numeric" });
+  const max = Math.max(1, ...f.groups.map((x) => x.total));
+  const seg = (v, color) => (v > 0 ? `<i style="flex:${v};background:${color}"></i>` : "");
+  const srcColor = { me: "#7c5cff", fergis: "#f0abfc", unrec: "#f59e0b" };
+  const talk = [];
+  if (f.totalIn) talk.push(`Tú pones el ${f.shareMe}% de lo que entra${f.inFergis ? ` y Fergis el ${100 - f.shareMe}%` : ""}.`);
+  const topFergis = f.groups.filter((x) => x.fergis > 0).sort((a, b) => b.fergis - a.fergis)[0];
+  if (topFergis) talk.push(`Fergis cubre ${Math.round((topFergis.fergis / topFergis.total) * 100)}% de ${topFergis.label.toLowerCase()}.`);
+  if (f.unrecorded > 0) talk.push(`Hay ${fmt(f.unrecorded)} que se fueron sin anotar: si los repartes, sabrás dónde está el agujero.`);
+  if (f.totalIn && f.left < 0) talk.push(`Salió ${fmt(-f.left)} más de lo que entró.`);
+  return `
+    <div class="cchRowBetween">
+      <button type="button" class="cchBtn cchBtn--ghost" onclick="coachFlowMonth(-1)" aria-label="Mes anterior">◀</button>
+      <div class="cchTitle">${esc(monthName)}</div>
+      <button type="button" class="cchBtn cchBtn--ghost" onclick="coachFlowMonth(1)" aria-label="Mes siguiente" ${ui.flowOffset >= 0 ? "disabled" : ""}>▶</button>
+    </div>
+    <div class="cchLegend"><span><i style="background:#7c5cff"></i>José</span><span><i style="background:#f0abfc"></i>Fergis</span><span><i style="background:#f59e0b"></i>No anotado</span></div>
+    <div class="cchCard">
+      <div class="cchRowBetween"><span class="cchLabel">ENTRÓ</span><b>${fmt(f.totalIn)}</b></div>
+      ${f.sources.length ? `<div class="cchStack">${f.sources.map((s) => seg(s.amount, srcColor[s.who])).join("")}</div>` : `<div class="cchMuted">No hay cobros anotados este mes. Ponlos en Hoja de Ruta o dile a Carl.</div>`}
+      ${f.sources.map((s) => `<div class="cchRowBetween"><span>${esc(s.label)}</span><b>${fmt(s.amount)}</b></div>`).join("")}
+    </div>
+    <div class="cchCard">
+      <div class="cchRowBetween"><span class="cchLabel">SE FUE EN</span><b>${fmt(f.totalOut)}</b></div>
+      ${f.groups.map((x) => `
+        <div class="cchGroup">
+          <div class="cchRowBetween"><span>${esc(x.label)}</span><b${x.id === "no_anotado" ? ' class="cchWarn"' : ""}>${fmt(x.total)}</b></div>
+          <div class="cchStack cchStack--thin">${seg(x.me, "#7c5cff")}${seg(x.fergis, "#f0abfc")}${seg(x.unrec, "#f59e0b")}${seg(max - x.total, "rgba(255,255,255,.07)")}</div>
+        </div>`).join("")}
+      <div class="cchRowBetween cchTop"><span>Quedó</span><b style="color:${f.left < 0 ? "#fb7185" : "#34d399"}">${fmt(f.left)}</b></div>
+    </div>
+    ${talk.length ? `<div class="cchCard cchCard--carl">${carlBadge("Lo que ve Carl")}${talk.map((t) => `<p class="cchText">${esc(t)}</p>`).join("")}</div>` : ""}`;
+}
+
+function cuadreHtml(model) {
+  const st = g().state || {};
+  const accs = (st.financeAccounts || []).filter((a) => a && !a.archived && a.status !== "archived" && (a.type === "bank" || a.type === "cash" || !a.type));
+  const pending = model.unrecordedPending.filter((u) => u.type === "expense");
+  const meta = coachMeta();
+  const hist = meta.cuadres.slice(-5).reverse();
+  return `
+    <div class="cchTitle">Cuadrar sin empezar de cero</div>
+    <p class="cchText cchMutedText">Volviste después de días sin anotar. Escribe cuánto hay de verdad y Carl hace el resto. Nada se borra.</p>
+    ${pending.map((u) => {
+      const parts = estimateUnrecordedSplit(movements(), u.amount, model.todayKey);
+      return `
+      <div class="cchCard cchCard--carl">
+        ${carlBadge("Carl")}
+        <p class="cchSay">Se fueron ${fmt(u.amount)} sin anotar. No lo borro: queda guardado. Mirando tus días normales, creo que fue así:</p>
+        ${parts.map((p) => `<div class="cchPart"><span>${esc(p.category)}</span><b>${fmt(p.amount)}</b></div>`).join("")}
+        <div class="cchRow cchRow--btns">
+          <button type="button" class="cchBtn" onclick="coachSplitGuess('${esc(u.id)}')">Sí, repártelo así</button>
+          <button type="button" class="cchBtn cchBtn--ghost" onclick="coachTellSplit(${Math.round(u.amount)})">Te cuento yo</button>
+        </div>
+      </div>`;
+    }).join("")}
+    ${accs.length ? accs.map((a) => `
+      <div class="cchCard">
+        <label class="cchLabel" for="cq_${esc(a.id)}">¿CUÁNTO HAY HOY EN ${esc(String(a.name || "la cuenta").toUpperCase())}?</label>
+        <div class="cchRowBetween cchMutedRow"><span>Según lo anotado</span><span>${fmt(a.balance)}</span></div>
+        <div class="cchAsk">
+          <input id="cq_${esc(a.id)}" class="cchInput cchInput--big" type="number" inputmode="decimal" step="0.01" placeholder="${esc(String(Math.round(Number(a.balance) || 0)))}"/>
+          <button type="button" class="cchBtn" onclick="coachCuadrar('${esc(a.id)}')">Cuadrar</button>
+        </div>
+      </div>`).join("") : `<div class="cchCard"><div class="cchText">Primero crea tus cuentas en Finanzas.</div></div>`}
+    ${ui.cuadreMsg ? `<div class="cchFlow">${esc(ui.cuadreMsg)}</div>` : ""}
+    ${hist.length ? `
+    <div class="cchCard">
+      <div class="cchLabel">TU HISTORIA SIGUE ENTERA</div>
+      ${hist.map((c) => `<div class="cchRowBetween cchMutedRow"><span>${esc(niceDate(String(c.at).slice(0, 10)))} · ${esc(c.accountName || "Cuenta")}${c.fromKey ? ` (desde el ${esc(niceDate(c.fromKey))})` : ""}</span><span>${Math.abs(c.diff) < 0.5 ? "cuadraba" : `${c.diff > 0 ? "se fue" : "entró"} ${fmt(Math.abs(c.diff))}`}</span></div>`).join("")}
+    </div>` : ""}`;
+}
+
+export function renderCoachTab() {
+  const { model } = currentModel();
+  if (ui.view === "hoy") setTimeout(() => maybeDaily(model), 0);
+  const tab = (id, label) => `<button type="button" class="${ui.view === id ? "on" : ""}" onclick="coachSetView('${id}')">${label}</button>`;
+  const body = ui.view === "rio" ? rioHtml() : ui.view === "cuadre" ? cuadreHtml(model) : hoyHtml(model);
+  return `
+    <section class="card homeCard homeWide cchWrap">
+      ${css()}
+      <div class="cchTabs">${tab("hoy", "Hoy")}${tab("rio", "Entra y sale")}${tab("cuadre", `Cuadrar${model.unrecordedPending.length ? " •" : ""}`)}</div>
+      ${body}
+    </section>`;
+}
+
+// ─── Handlers ────────────────────────────────────────────────────────────────
+
+function coachSetView(v) { ui.view = v; ui.cuadreMsg = ""; rerender(); }
+function coachToggleWhy() { ui.showWhy = !ui.showWhy; rerender(); }
+function coachFlowMonth(d) { ui.flowOffset = Math.min(0, ui.flowOffset + d); rerender(); }
+function coachRefreshDaily() { maybeDaily(currentModel().model, true); rerender(); }
+
+function coachAnswer(id, kind) {
+  const meta = coachMeta();
+  saveCoach({ answers: { ...meta.answers, [id]: kind } });
+  if (kind === "fergis") {
+    try { g().updateFinanceEntry?.(id, { paidBy: "fergis" }); } catch {}
+  }
+  rerender();
+}
+
+function coachSend() {
+  if (ui.chatBusy) return;
+  const input = document.getElementById("cchInput");
+  const text = String(input?.value || "").trim();
+  if (!text) return;
+  const key = getClaudeSettings().apiKey;
+  if (!key) { ui.chatError = "Falta la clave de Claude en Ajustes"; rerender(); return; }
+  ui.chatBusy = true;
+  ui.chatError = "";
+  ui.draft = text;
+  const { model, items } = currentModel();
+  const history = loadJson(CHAT_KEY, []);
+  coachChat({
+    digest: buildCoachDigest(model, currentFlow(0)), message: text, history, apiKey: key,
+    onUsage: (usage) => recordUsage({ kind: "coach", model: COACH_MODEL, usage }),
+  }).then((res) => {
+    const applied = applyActions(res.actions, items, model);
+    const h = loadJson(CHAT_KEY, []);
+    h.push({ id: newId("ch"), at: Date.now(), q: text, a: res.reply || "Listo.", applied });
+    saveJson(CHAT_KEY, h.slice(-30));
+    ui.draft = "";
+    // Lo que cambió puede cambiar el saludo de hoy
+    ui.dailyTried = "";
+  }).catch((e) => { ui.chatError = e?.message || "Carl no pudo responder"; })
+    .finally(() => { ui.chatBusy = false; rerender(); });
+  rerender();
+}
+
+function coachUndo(chatId, idx) {
+  const h = loadJson(CHAT_KEY, []);
+  const item = h.find((x) => x.id === chatId);
+  const a = item?.applied?.[idx];
+  if (!a?.undo || a.undone) return;
+  undo(a.undo);
+  a.undone = true;
+  saveJson(CHAT_KEY, h);
+  rerender();
+}
+
+function coachCuadrar(accountId) {
+  const v = document.getElementById(`cq_${accountId}`)?.value;
+  if (v === undefined || v === null || String(v).trim() === "") return;
+  const cq = g().financeCuadrarCuenta?.(accountId, Number(v));
+  if (!cq) { ui.cuadreMsg = "No se pudo cuadrar esa cuenta"; rerender(); return; }
+  ui.cuadreMsg = Math.abs(cq.diff) < 0.5
+    ? "¡Cuadraba perfecto! Tus números están al día."
+    : cq.diff > 0 ? `Listo: ${fmt(cq.diff)} quedaron como «No anotado». Dime en qué se fueron.` : `Listo: entraron ${fmt(-cq.diff)} sin anotar. Quedan guardados como ingreso no anotado.`;
+  rerender();
+}
+
+function coachSplitGuess(movementId) {
+  const { model } = currentModel();
+  const u = model.unrecordedPending.find((x) => x.id === movementId);
+  if (!u) return;
+  splitUnrecorded(movementId, estimateUnrecordedSplit(movements(), u.amount, model.todayKey));
+  ui.cuadreMsg = "Repartido. Si algo no cuadra, lo cambias en Movimientos.";
+  rerender();
+}
+
+function coachTellSplit(amount) {
+  ui.view = "hoy";
+  ui.draft = `Los S/ ${amount} no anotados fueron en `;
+  rerender();
+  setTimeout(() => { const el = document.getElementById("cchInput"); if (el) { el.focus(); el.setSelectionRange?.(el.value.length, el.value.length); } }, 30);
+}
+
+try {
+  Object.assign(window, { coachSetView, coachToggleWhy, coachFlowMonth, coachRefreshDaily, coachAnswer, coachSend, coachUndo, coachCuadrar, coachSplitGuess, coachTellSplit });
+} catch {}
+
+function css() {
+  return `<style id="cchStyles">
+  .cchWrap { display: flex; flex-direction: column; gap: 12px; }
+  .cchTabs { display: flex; gap: 6px; }
+  .cchTabs button { flex: 1; min-height: 40px; border-radius: 12px; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.05); color: #d1d5db; font-size: 13px; font-weight: 700; cursor: pointer; }
+  .cchTabs button.on { background: #7c5cff; border-color: #7c5cff; color: #fff; }
+  .cchHead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .cchKicker { font-size: 12px; font-weight: 700; color: #a59fc0; letter-spacing: .4px; }
+  .cchStreak { font-size: 11.5px; font-weight: 700; color: #34d399; background: rgba(52,211,153,.12); padding: 3px 8px; border-radius: 8px; }
+  .cchTitle { font-size: 20px; font-weight: 800; color: #fff; text-transform: capitalize; }
+  .cchCard { background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08); border-radius: 18px; padding: 14px; display: flex; flex-direction: column; gap: 9px; }
+  .cchCard--carl { background: #1c1730; border-color: #3b3166; }
+  .cchCard--warn { border-color: rgba(245,158,11,.4); background: rgba(245,158,11,.08); }
+  .cchWho { display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 700; color: #c4b5fd; }
+  .cchAvatar { width: 32px; height: 32px; border-radius: 10px; background: #7c5cff; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; }
+  .cchSay { margin: 0; font-size: 15.5px; line-height: 1.5; color: #fff; }
+  .cchSaySub, .cchText { margin: 0; font-size: 14px; line-height: 1.5; color: #e5e1f5; }
+  .cchText--big { font-size: 15px; color: #fff; }
+  .cchMutedText { color: #a59fc0; }
+  .cchLabel { font-size: 12px; font-weight: 800; color: #a59fc0; letter-spacing: .4px; }
+  .cchMuted { font-size: 12.5px; color: #a59fc0; line-height: 1.4; }
+  .cchIndent { margin: -4px 0 0 0; }
+  .cchBig { font-size: 38px; font-weight: 800; color: #fff; line-height: 1; }
+  .cchBar { height: 10px; border-radius: 6px; background: rgba(255,255,255,.08); overflow: hidden; }
+  .cchBar i { display: block; height: 100%; border-radius: 6px; }
+  .cchRow { display: flex; gap: 8px; }
+  .cchRow--btns { flex-wrap: wrap; }
+  .cchRowBetween { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13.5px; color: #ece9f7; }
+  .cchRowBetween b { white-space: nowrap; }
+  .cchMutedRow { color: #b9b3d1; font-size: 13px; }
+  .cchTop { border-top: 1px solid rgba(255,255,255,.08); padding-top: 8px; }
+  .cchGood { color: #34d399; } .cchBad { color: #fb7185; } .cchWarn { color: #fbbf24; }
+  .cchBtn { min-height: 44px; padding: 0 16px; border-radius: 14px; border: none; background: #7c5cff; color: #fff; font-size: 14px; font-weight: 700; cursor: pointer; }
+  .cchBtn--ghost { background: transparent; border: 1px solid #4a3f7a; color: #c4b5fd; }
+  .cchBtn[disabled] { opacity: .5; }
+  .cchChip { min-height: 44px; padding: 0 14px; border-radius: 14px; border: 1px solid #4a3f7a; background: #221c38; color: #ece9f7; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+  .cchGrid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .cchStat { background: rgba(255,255,255,.04); border-radius: 12px; padding: 9px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .cchStat span { font-size: 11.5px; color: #a59fc0; } .cchStat b { font-size: 16px; color: #fff; white-space: nowrap; }
+  .cchLink { align-self: flex-start; background: none; border: none; color: #c4b5fd; font-size: 14px; font-weight: 700; cursor: pointer; padding: 8px 0; }
+  .cchLink--sm { font-size: 12.5px; padding: 0 4px; }
+  .cchWhy { display: flex; flex-direction: column; gap: 6px; background: rgba(0,0,0,.2); border-radius: 12px; padding: 10px; }
+  .cchAsk { display: flex; gap: 8px; }
+  .cchInput { flex: 1; min-width: 0; background: rgba(0,0,0,.3); border: 1px solid #4a3f7a; color: #fff; border-radius: 12px; padding: 10px 12px; font-size: 15px; }
+  .cchInput--big { font-size: 20px; font-weight: 800; }
+  .cchSr { position: absolute; left: -9999px; }
+  .cchQA { border-top: 1px solid rgba(255,255,255,.07); padding-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+  .cchQ { font-size: 13px; font-weight: 700; color: #c4b5fd; }
+  .cchA { font-size: 14px; color: #ece9f7; line-height: 1.45; white-space: pre-wrap; }
+  .cchApplied { font-size: 12.5px; color: #34d399; }
+  .cchFlow { font-size: 13px; padding: 9px 11px; border-radius: 12px; background: rgba(255,255,255,.05); color: #e5e1f5; }
+  .cchFlow--bad { background: rgba(244,63,94,.12); color: #fda4af; }
+  .cchLegend { display: flex; gap: 14px; font-size: 12.5px; color: #d9d4ee; }
+  .cchLegend span { display: inline-flex; align-items: center; gap: 6px; }
+  .cchLegend i { width: 12px; height: 12px; border-radius: 4px; display: inline-block; }
+  .cchStack { display: flex; gap: 2px; height: 22px; border-radius: 8px; overflow: hidden; }
+  .cchStack--thin { height: 11px; border-radius: 6px; }
+  .cchStack i { display: block; min-width: 2px; }
+  .cchGroup { display: flex; flex-direction: column; gap: 5px; }
+  .cchPart { display: flex; justify-content: space-between; background: #221c38; border-radius: 12px; padding: 10px 12px; font-size: 14px; color: #fff; }
+  </style>`;
+}

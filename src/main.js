@@ -392,8 +392,8 @@ import { getTransitSwissSignals, swissTransitsAvailable, getSwissDailyCached, sw
 import "./finance/neuron_financiera.js";
 import { checkMovementAnomaly } from "./finance/finance_habits.js";
 import { renderQuincenaPlanSection, quincenaPlanCardFor, renderRoadmapTab } from "./finance/finance_quincena_ui.js";
-import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js?v=2117";
-import { renderAdvisorTab } from "./finance/advisor-ui.js?v=1";
+import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js?v=2128";
+import { renderCoachTab } from "./finance/coach-ui.js?v=1";
 import { computeQuincenaPlan } from "./finance/finance_quincena_plan.js";
 import { commitmentCardSpark, ensureCommitmentSparkStyles } from "./finance/finance_commitment_profile_ui.js";
 import "./sleep_radial_chart.js";
@@ -19435,6 +19435,42 @@ function financeRecomputeBalances(){
   }
 }
 
+/**
+ * Cuadre: pones el saldo real de una cuenta y la diferencia con lo anotado queda como
+ * movimiento «No anotado» (kind "unrecorded"), en vez de reescribir el saldo inicial.
+ * Se guarda también en state.financeMeta.coach.cuadres para que Carl lo muestre.
+ */
+function financeCuadrarCuenta(accountId, realBalance){
+  const acc = (state.financeAccounts||[]).find(a=>a.id===accountId);
+  const real = Number(realBalance);
+  if(!acc || !Number.isFinite(real)) return null;
+  try{ financeRecomputeBalances(); }catch(_e){}
+  const expected = Number(acc.balance||0);
+  const diff = Math.round((expected - real) * 100) / 100;
+  const primaryId = state.financePrimaryAccountId || (state.financeAccounts||[])[0]?.id;
+  const lastKey = (financeActiveLedger()||[])
+    .filter(e => (e.accountId || primaryId) === acc.id && e.kind !== "unrecorded")
+    .map(e => String(e.date||"").slice(0,10)).sort().pop() || null;
+  const cuadre = { id: uid("cq"), at: localDateTimeStr_(new Date()), accountId: acc.id, accountName: acc.name || "", expected, real, diff, fromKey: lastKey, movementId: null };
+  if(Math.abs(diff) >= 0.5){
+    const entry = addFinanceEntry({
+      type: diff > 0 ? "expense" : "income",
+      amount: Math.abs(diff),
+      accountId: acc.id,
+      category: "No anotado",
+      note: `Cuadre de ${acc.name || "la cuenta"} · ${diff > 0 ? "se fue" : "entró"} sin anotar${lastKey ? ` desde el ${lastKey}` : ""}`,
+      date: localDateTimeStr_(new Date()),
+      kind: "unrecorded",
+    });
+    cuadre.movementId = entry?.id || null;
+  }
+  const meta = state.financeMeta || {};
+  const coach = meta.coach || {};
+  state.financeMeta = { ...meta, coach: { ...coach, cuadres: [ ...(coach.cuadres||[]), cuadre ].slice(-30) } };
+  persist();
+  return cuadre;
+}
+
 function financeResetToZero(){
   // archive all existing entries so history stays but balances start fresh
   (state.financeLedger||[]).forEach(e=>{ e.archived = true; });
@@ -19752,9 +19788,9 @@ function openFinanceAccountModal(prefill=null){
 
         ${draft.id ? `
         <label class="finAccField" style="margin-top: 12px; padding: 10px; background: rgba(99,102,241,0.1); border: 1px solid rgba(99,102,241,0.25); border-radius: 8px;">
-          <div class="finAccLabel" style="color: #818cf8; font-weight: bold;">Saldo real actual (Autocalcular saldo inicial)</div>
+          <div class="finAccLabel" style="color: #818cf8; font-weight: bold;">Saldo real de hoy (cuadrar)</div>
           <input id="finAccRealBalance" type="number" inputmode="decimal" placeholder="Ej: 3017.13" />
-          <div class="muted" style="margin-top:4px; font-size:11px;">Escribe el dinero real que tienes hoy en esta cuenta. Esto calculará el saldo inicial automáticamente según tus movimientos registrados.</div>
+          <div class="muted" style="margin-top:4px; font-size:11px;">Escribe cuánto hay de verdad hoy. La diferencia con lo anotado queda como «No anotado» (no se pierde) y Carl te pregunta en qué se fue.</div>
         </label>
         ` : ''}
 
@@ -19796,42 +19832,24 @@ function openFinanceAccountModal(prefill=null){
       acc.type = type;
       acc.color = color || null;
 
+      let cuadreReal = null;
       if(realBalVal !== "") {
-        // Calculate: initialBalance = realBalance - sum(ledger)
-        const realBal = Number(realBalVal);
-        let sumLedger = 0;
-        const primaryId = state.financePrimaryAccountId || (state.financeAccounts||[])[0]?.id;
-        (financeActiveLedger()||[]).forEach(e => {
-          const accId = e.accountId || primaryId;
-          const amt = Number(e.amount||0);
-          if(e.type === "expense") {
-            if (e.isFiado && e.fiadoStatus !== "paid") {
-              // ignore
-            } else if (accId === acc.id) {
-              sumLedger -= amt;
-            }
-          } else if(e.type === "income") {
-            if (accId === acc.id) {
-              sumLedger += amt;
-            }
-          } else if(e.type === "transfer") {
-            if (accId === acc.id) {
-              sumLedger -= amt;
-            }
-            if (e.toAccountId === acc.id) {
-              sumLedger += amt;
-            }
-          }
-        });
-        acc.initialBalance = realBal - sumLedger;
+        // Cuadre: la diferencia con lo anotado ya no se borra cambiando el saldo inicial;
+        // queda como movimiento «No anotado» para que Carl (coach) la cuente y pregunte en qué se fue.
+        cuadreReal = Number(realBalVal);
       } else {
         acc.initialBalance = bal;
       }
       
       financeRecomputeBalances();
       persist();
+      if(cuadreReal !== null && Number.isFinite(cuadreReal)){
+        const cq = financeCuadrarCuenta(acc.id, cuadreReal);
+        toast(cq && Math.abs(cq.diff) >= 0.5 ? `Cuadrado ✅ · ${cq.diff > 0 ? "se fue" : "entró"} S/ ${Math.abs(cq.diff)} sin anotar` : "Cuenta actualizada ✅");
+      } else {
+        toast("Cuenta actualizada ✅");
+      }
       view();
-      toast("Cuenta actualizada ✅");
     }else{
       addFinanceAccount({name, type, balance: bal, color});
       toast("Cuenta creada ✅");
@@ -21876,6 +21894,7 @@ function setFinanceMissionFilter(filter){
   setTimeout(() => { if (typeof mcRenderChart === "function") mcRenderChart(); }, 40);
 }
 try { window.setFinanceMissionFilter = setFinanceMissionFilter; window.financeMissionControlModel = financeMissionControlModel; } catch(e){}
+try { window.financeCuadrarCuenta = financeCuadrarCuenta; window.addFinanceEntry = addFinanceEntry; window.updateFinanceEntry = updateFinanceEntry; window.financeRecomputeBalances = financeRecomputeBalances; window.deleteFinanceEntry = deleteFinanceEntry; } catch(e){}
 
 function financeParseFiadoName(e) {
   const rawNote = String(e?.note || "");
@@ -24806,7 +24825,7 @@ function viewFinance(){
   const topTabs = `
     <div class="finTopTabs">
       <button class="finTopTab ${state.financeSubTab==="main"?"active":""}" onclick="setFinanceSubTab('main')">Principal</button>
-      <button class="finTopTab ${state.financeSubTab==="advisor"?"active":""}" onclick="setFinanceSubTab('advisor')">🧭 Asesor</button>
+      <button class="finTopTab ${state.financeSubTab==="advisor"?"active":""}" onclick="setFinanceSubTab('advisor')">🧭 Carl</button>
       <button class="finTopTab ${state.financeSubTab==="movements"?"active":""}" onclick="setFinanceSubTab('movements')">Movimientos</button>
       <button class="finTopTab ${state.financeSubTab==="stats"?"active":""}" onclick="setFinanceSubTab('stats')">📊 Estadísticas</button>
       <button class="finTopTab ${state.financeSubTab==="crypto"?"active":""}" onclick="setFinanceSubTab('crypto')">🪙 Crypto / BTC</button>
@@ -25102,7 +25121,7 @@ function viewFinance(){
   const cryptoHtml = renderFinanceCryptoTab();
 
   const body = (state.financeSubTab==="advisor")
-    ? renderAdvisorTab()
+    ? renderCoachTab()
     : (state.financeSubTab==="movements")
     ? movList
     : (state.financeSubTab==="reminders" ? remindersHtml
