@@ -405,3 +405,16 @@ test("chat: «hoy tengo almuerzo y pasaje; la compra la pone Fergis» se vuelve 
   const r = C.parseChatReply(JSON.stringify({ respuesta: "Va.", acciones: [{ tipo: "hoy", cosas: [{ que: "Almuerzo en la calle", monto: null, quien: "carlos" }, { que: "Compra", quien: "fergis" }] }] }));
   assert.deepEqual(r.actions, [{ type: "today", items: [{ label: "Almuerzo en la calle", amount: null, payer: "me" }, { label: "Compra", amount: null, payer: "fergis" }] }]);
 });
+
+test("lo que guardas: S/ 1 a Sip se celebra y no cuenta como plata para gastar hoy", () => {
+  const accs = [{ id: "bcp", name: "BCP", type: "bank", balance: 29 }, { id: "sip", name: "Sip", type: "bank", balance: 6 }];
+  const tr = (k, amount, from, to) => ({ id: `t_${k}_${amount}_${from}`, type: "transfer", date: at(k), amount, accountId: from, toAccountId: to });
+  const movements = [tr("2026-12-16", 3, "bcp", "sip"), tr("2026-12-18", 2, "bcp", "sip"), tr("2026-12-19", 1, "sip", "bcp"), tr("2026-12-22", 1, "bcp", "sip"), tr("2026-12-10", 5, "bcp", "sip")];
+  assert.equal(C.isSavingsAccount(accs[1]), true);
+  assert.equal(C.isSpendableAccount(accs[1]), false);
+  const m = C.buildCoachModel({ movements, accounts: accs, items: [], today: TODAY });
+  assert.equal(m.cashNow, 29);
+  assert.deepEqual({ today: m.savings.today, window: m.savings.window, times: m.savings.times, balance: m.savings.balance, month: m.savings.month }, { today: 1, window: 5, times: 3, balance: 6, month: 10 });
+  assert.match(C.ruleMessage(m).join(" "), /Guardaste S\/ 1 en Sip hoy/);
+  assert.equal(C.buildCoachDigest(m, null).guardado.hoy, 1);
+});

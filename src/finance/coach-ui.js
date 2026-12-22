@@ -9,8 +9,8 @@
 
 import {
   buildCoachModel, buildFlow, buildCoachDigest, ruleMessage, coachDailyMessage, coachChat,
-  estimateUnrecordedSplit, matchItem, normalizeCoachMeta, niceDate, niceDay, effectiveDue, COACH_MODEL, isSpendableAccount,
-} from "./coach.js?v=6";
+  estimateUnrecordedSplit, matchItem, normalizeCoachMeta, niceDate, niceDay, effectiveDue, COACH_MODEL, isSpendableAccount, isSavingsAccount,
+} from "./coach.js?v=7";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { recordUsage } from "../services/tokenUsage.js";
 
@@ -87,7 +87,7 @@ function currentFlow(offset = 0) {
 
 function dailySig(model) {
   const d = model.day || { items: [] };
-  return `${d.items.map((i) => `${i.id}${i.done ? "+" : ""}${i.payer[0]}`).join(",")}|${model.overdue.length}|${model.unrecordedPending.length}|${model.today?.given || 0}|${(model.facts || []).length}`;
+  return `${d.items.map((i) => `${i.id}${i.done ? "+" : ""}${i.payer[0]}`).join(",")}|${model.savings?.today || 0}|${model.overdue.length}|${model.unrecordedPending.length}|${model.today?.given || 0}|${(model.facts || []).length}`;
 }
 
 function maybeDaily(model, force = false) {
@@ -239,6 +239,8 @@ function hoyHtml(model) {
 
     ${dayHtml(model)}
 
+    ${savingsHtml(model)}
+
     ${q ? `
     <div class="cchCard">
       <div class="cchLabel">CARL TE PREGUNTA</div>
@@ -331,6 +333,22 @@ function dayHtml(model) {
       ${d.suggestions.length ? `<div class="cchRow cchRow--btns">${d.suggestions.map((x) => `<button type="button" class="cchChip" onclick="coachDayAdd('${esc(x.label)}')">+ ${esc(x.label)} ~${fmt(x.amount)}</button>`).join("")}</div>` : ""}
       <div class="cchText">${model.spentToday ? `Llevas ${fmt(model.spentToday)} hoy${model.todayLines.length ? ` · ${esc(model.todayLines.slice(0, 3).map((l) => l.label.toLowerCase()).join(", "))}` : ""}` : "Hoy todavía no anotas gastos."}</div>
       ${model.today?.given ? `<div class="cchRowBetween"><span>Hoy te pasaron${model.today.fromFergis ? (model.today.fromFergis === model.today.given ? " (Fergis)" : ` (Fergis ${fmt(model.today.fromFergis)})`) : ""}</span><b class="cchGood">${fmt(model.today.given)}</b></div>` : ""}
+    </div>`;
+}
+
+function savingsHtml(model) {
+  const sv = model.savings;
+  if (!sv || !sv.has) return "";
+  const where = esc(sv.name || "tus ahorros");
+  return `
+    <div class="cchCard">
+      <div class="cchLabel">LO QUE GUARDAS · ${where.toUpperCase()}</div>
+      ${sv.today > 0 ? `<p class="cchText cchText--big">Hoy guardaste <b class="cchGood">${fmt(sv.today)}</b>. Día asegurado y algo guardado.</p>` : `<p class="cchText">Hoy todavía nada. Aunque sea S/ 1 cuenta: haz una transferencia a ${where}.</p>`}
+      <div class="cchGrid3">
+        <div class="cchStat"><span>Desde el cobro</span><b class="cchGood">${fmt(Math.max(0, sv.window))}</b></div>
+        <div class="cchStat"><span>Días guardando</span><b>${sv.times}</b></div>
+        <div class="cchStat"><span>Hay en ${where}</span><b>${fmt(sv.balance)}</b></div>
+      </div>
     </div>`;
 }
 
@@ -471,7 +489,7 @@ function rioHtml() {
 
 function cuadreHtml(model) {
   const st = g().state || {};
-  const accs = (st.financeAccounts || []).filter(isSpendableAccount);
+  const accs = (st.financeAccounts || []).filter((a) => isSpendableAccount(a) || isSavingsAccount(a));
   const pending = model.unrecordedPending.filter((u) => u.type === "expense");
   const meta = coachMeta();
   const hist = meta.cuadres.slice(-5).reverse();
