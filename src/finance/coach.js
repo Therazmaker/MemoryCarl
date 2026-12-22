@@ -177,6 +177,20 @@ function payerMap(plans, monthKey) {
 // ─── Modelo de Carl ─────────────────────────────────────────────────────────
 
 /**
+ * Cuentas con plata que Carlos puede gastar: las mismas que suma el total de Finanzas
+ * (activas, sin las excluidas del total ni la de Fergis), y sin cripto/Binance.
+ */
+export function isSpendableAccount(a) {
+  if (!a || a.archived || a.status === "archived") return false;
+  if (a.excludeFromTotal) return false;
+  if (a.type && a.type !== "bank" && a.type !== "cash") return false;
+  const name = norm(a.name || "");
+  if (a.id === "ext_fergis" || name.includes("fergis")) return false;
+  if (/binance|usdt|btc|bitcoin|crypto|cripto/.test(name)) return false;
+  return true;
+}
+
+/**
  * @param {object} input
  * @param {Array} input.movements - ledger
  * @param {Array} [input.accounts] - cuentas (balance ya recalculado)
@@ -194,7 +208,7 @@ export function buildCoachModel({ movements = [], accounts = [], plans = {}, ite
   const dayOfWindow = daysBetween(win.from, todayKey) + 1;
 
   // Plata de verdad en cuentas (bancos y efectivo)
-  const cashAccounts = (accounts || []).filter((a) => a && !a.archived && a.status !== "archived" && (a.type === "bank" || a.type === "cash" || !a.type));
+  const cashAccounts = (accounts || []).filter(isSpendableAccount);
   const cashNow = round2(cashAccounts.reduce((s, a) => s + (Number(a.balance) || 0), 0));
 
   // Obligaciones pendientes, con la fecha en que se piensan pagar

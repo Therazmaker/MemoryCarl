@@ -333,3 +333,17 @@ test("chat con Carl: anota lo que te pasó Fergis, aprende y se puede deshacer",
   window.coachForget(globalThis.state.financeMeta.coach.facts[0].id);
   assert.equal(globalThis.state.financeMeta.coach.facts.length, 0);
 });
+
+test("plata en cuentas: solo las visibles del total, sin Fergis, excluidas, archivadas ni Binance", () => {
+  const accounts = [
+    { id: "b1", name: "BCP", type: "bank", balance: 40 },
+    { id: "c1", name: "Efectivo", type: "cash", balance: 10 },
+    { id: "ext_fergis", name: "Fergis", type: "bank", balance: 500 },
+    { id: "h1", name: "Ahorro oculto", type: "bank", balance: 300, excludeFromTotal: true },
+    { id: "a1", name: "Vieja", type: "bank", balance: 99, archived: true },
+    { id: "bn", name: "Binance USDT", type: "bank", balance: 120 },
+    { id: "cr", name: "BTC", type: "crypto", balance: 0.01 },
+  ];
+  const m = C.buildCoachModel({ movements: [], accounts, plans: {}, items: [], today: TODAY });
+  assert.equal(m.cashNow, 50);
+});

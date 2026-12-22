@@ -9,8 +9,8 @@
 
 import {
   buildCoachModel, buildFlow, buildCoachDigest, ruleMessage, coachDailyMessage, coachChat,
-  estimateUnrecordedSplit, matchItem, normalizeCoachMeta, niceDate, niceDay, effectiveDue, COACH_MODEL,
-} from "./coach.js?v=4";
+  estimateUnrecordedSplit, matchItem, normalizeCoachMeta, niceDate, niceDay, effectiveDue, COACH_MODEL, isSpendableAccount,
+} from "./coach.js?v=5";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { recordUsage } from "../services/tokenUsage.js";
 
@@ -126,7 +126,7 @@ function applyActions(actions, items, model) {
       applied.push({ label: `Extra de ${a.person === "fergis" ? "Fergis" : "ti"}: ${fmt(a.amount)} el ${niceDate(x.date)}`, undo: { type: "extra", id: x.id } });
     } else if (a.type === "received") {
       const st = g().state || {};
-      const accs = (st.financeAccounts || []).filter((x) => x && !x.archived && x.status !== "archived");
+      const accs = (st.financeAccounts || []).filter(isSpendableAccount);
       const acc = accs.find((x) => x.type === "cash") || accs.find((x) => x.id === st.financePrimaryAccountId) || accs.find((x) => x.type === "bank") || accs[0];
       if (!acc) { applied.push({ label: "No tienes cuentas para anotar lo que te pasaron" }); continue; }
       const fromFergis = a.person === "fergis";
@@ -436,7 +436,7 @@ function rioHtml() {
 
 function cuadreHtml(model) {
   const st = g().state || {};
-  const accs = (st.financeAccounts || []).filter((a) => a && !a.archived && a.status !== "archived" && (a.type === "bank" || a.type === "cash" || !a.type));
+  const accs = (st.financeAccounts || []).filter(isSpendableAccount);
   const pending = model.unrecordedPending.filter((u) => u.type === "expense");
   const meta = coachMeta();
   const hist = meta.cuadres.slice(-5).reverse();
