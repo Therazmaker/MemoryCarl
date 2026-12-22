@@ -15,6 +15,7 @@ import {
   deletePlaylist
 } from "./musicStore.js";
 import { parseAudioMetadata } from "./id3Parser.js";
+import { askMassDelete } from "../services/massDelete.js";
 import { fetchOnlineCoverArt, generateFallbackCoverSvg } from "./coverArtService.js";
 import {
   searchSpotiFlacTracks,
@@ -510,7 +511,7 @@ async function updateMusicHubDynamicContent() {
     });
 
     container.querySelector("#btnClearLibrary")?.addEventListener("click", async () => {
-      if (confirm("¿Estás seguro de eliminar todas las canciones importadas?")) {
+      if (askMassDelete("¿Eliminar todas las canciones importadas?")) {
         await clearAllTracks();
         updateMusicHubDynamicContent();
       }
