@@ -200,6 +200,11 @@ function mentions(m, terms) {
   return terms.some((w) => new RegExp(`(^|[^a-z0-9ñ])${w}`).test(t));
 }
 
+function moveTime(m) {
+  const t = new Date(String(m?.date || "")).getTime();
+  return Number.isFinite(t) ? t : 0;
+}
+
 /** Lo que suele costar algo («almuerzo», «pasaje»): la mediana de tus últimos 60 días. */
 export function typicalCost(movements, label, todayKey) {
   const from = addDays(todayKey, -60);
@@ -259,7 +264,9 @@ export function buildDayPlan(movements, meta, todayKey, pocket) {
     let spent = Number(it.spent) > 0 ? round2(it.spent) : null;
     if (!done) {
       const terms = termsOf(it.label);
-      const hit = todayMoves.find((m) => !used.has(m.id) && terms.some((t) => mentions(m, t)));
+      // Solo cuenta un gasto anotado después de añadir el pendiente (el pasaje de la mañana no tacha el de regreso)
+      const since = Number(it.addedAt) > 0 ? Number(it.addedAt) - 5 * 60000 : 0;
+      const hit = todayMoves.find((m) => !used.has(m.id) && moveTime(m) >= since && terms.some((t) => mentions(m, t)));
       if (hit) { used.add(hit.id); done = true; spent = amountOf(hit); }
     }
     return { id: it.id, label: String(it.label), payer: it.payer === "fergis" ? "fergis" : "me", amount: est ? est.amount : null, learned: !!(est && !est.given), done, spent, auto: !!it.auto };
