@@ -63,3 +63,8 @@ test("de un día repetido se unen los mensajes", () => {
   assert.equal(day.rawChat.length, 2);
   assert.equal(day.summary, "s");
 });
+
+test("el aviso dice cuántas faltan y que la nube sigue intacta", async () => {
+  const { lossText } = await import("../src/services/lossNotice.js");
+  assert.equal(lossText(198, "neuronas"), "Faltan 198 neuronas en este teléfono. No borré nada en la nube.");
+});

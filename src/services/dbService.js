@@ -22,6 +22,7 @@
 import { postJsonCompressed } from "./syncTransfer.js";
 import { hydrateUnlimitedStorage, getStorageStats, isStorageHydrated } from "./unlimitedStorage.js";
 import { splitMissing, dropMassDeletes } from "./syncGuard.js";
+import { showLossNotice } from "./lossNotice.js";
 import { getAllNeurons } from "../neuro/neuronStore.js";
 import { getAllMemories } from "../memory/memoryStore.js";
 import { getAllDays, mergeDaysFromCloud } from "../day/dayStore.js";
@@ -658,6 +659,25 @@ function askForFullPull() {
   try { localStorage.removeItem(RECOVERY_PULL_KEY); } catch (_e) {}
 }
 
+function notifyLoss(table, count) {
+  showLossNotice({
+    table,
+    count,
+    label: TABLE_LABELS[table] || table,
+    onRecover: async () => {
+      const r = await pullFromSupabase({ isManual: true });
+      if (typeof window.toast === "function") {
+        window.toast(r?.ok ? "Listo: traje de la nube lo que había" : `No pude traerlas: ${r?.message || "sin conexión"}`);
+      }
+    },
+    onConfirmDelete: async () => {
+      // Permiso para esta tabla y solo para esta subida
+      window.__mcAllowMassDelete = new Set([table]);
+      try { await flushOfflineQueue({ isManual: true }); } finally { window.__mcAllowMassDelete = null; }
+    },
+  });
+}
+
 function diffTableListInMemory(table, list, getKey, conflictColumn = "id") {
   const hashes = loadHashes();
   if (!hashes[table]) hashes[table] = {};
@@ -697,6 +717,8 @@ function diffTableListInMemory(table, list, getKey, conflictColumn = "id") {
     console.warn(`[dbService] Faltan ${suspicious.length} de ${table} en el teléfono: no se borran en la nube.`);
     for (const oldKey of suspicious) nextMap[oldKey] = prevMap[oldKey];
     askForFullPull();
+    // Primero se intenta recuperar solo (al abrir); el aviso sale si después siguen faltando
+    if (pulledThisSession) notifyLoss(table, suspicious.length);
   }
 
   hashes[table] = nextMap;
