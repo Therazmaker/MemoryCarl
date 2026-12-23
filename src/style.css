@@ -4670,6 +4670,7 @@ body{
 }
 .finMovProInfo {
   flex: 1;
+  min-width: 0;
 }
 .finMovProTitle {
   font-size: 15px;
@@ -4681,6 +4682,23 @@ body{
   font-size: 12px;
   color: rgba(255,255,255,0.5);
 }
+.finMovPoolPill {
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin-top: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #a5b4fc;
+  background: rgba(99,102,241,.14);
+  border: 1px solid rgba(99,102,241,.35);
+}
+.finMovPoolPill.none { color: #94a3b8; background: transparent; border-color: rgba(148,163,184,.3); }
 .finMovProAmt {
   font-size: 16px;
   font-weight: 700;

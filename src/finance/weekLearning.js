@@ -11,7 +11,7 @@
  * a partir de un resumen corto (no del detalle crudo).
  */
 
-import { classifyLines, MEAL_LABEL, norm } from "./weekBreakdown.js";
+import { classifyLines, MEAL_LABEL, norm } from "./weekBreakdown.js?v=2139";
 import { claudeCallParams, claudeReplyText } from "../services/claudeModels.js";
 
 export const LEARN_MODEL = "claude-haiku-5-5";
@@ -51,7 +51,7 @@ export function blockOf(line) {
   if (line.top === "transporte") return "transporte";
   if (line.group === MEAL_LABEL.almuerzo) return "almuerzo";
   if (line.group === MEAL_LABEL.desayuno || line.group === MEAL_LABEL.cena) return "desayuno_cena";
-  if (line.top === "mercado") return "mercado";
+  if (line.top === "mercado" || line.top === "casa") return "mercado";
   return "otros";
 }
 
@@ -156,6 +156,7 @@ export function ruleLabel(line, products = []) {
   if (/\bagua\b/.test(name)) return "vital";
   if (VITAL_GROUPS.has(line.group)) return "vital";
   if (line.top === "transporte" || line.top === "mascota" || line.top === "casa_comida") return "vital";
+  if (line.top === "casa" && /Comida$/.test(line.group)) return "vital";
   return "util";
 }
 

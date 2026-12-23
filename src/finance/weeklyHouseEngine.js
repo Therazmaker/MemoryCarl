@@ -9,6 +9,7 @@
  */
 
 import { classifyProductName } from "../shopping/productGroups.js";
+import { WEEK_PICKS } from "./weekPicks.js";
 import { STREET_CATEGORY, mealTypeOf } from "./streetFood.js";
 import { movementItemLines } from "./purchaseChat.js";
 import { claudeCallParams, claudeReplyText } from "../services/claudeModels.js";
@@ -145,12 +146,26 @@ function personDimension(entry) {
  * Spending type: what kind of expense.
  * "desayuno" | "almuerzo" | "cena" | "mercado" | "transporte" | "mascota" | "otro"
  */
-const WEEK_TYPES = new Set(["desayuno", "almuerzo", "cena", "mercado", "transporte", "trabajo", "mascota", "casa_otros", "otro"]);
+const DRINK_RE = /\b(caf[eé]s?|gaseosas?|agua|jugos?|t[eé]|refrescos?|bebidas?|energizantes?|coca|inca|inka|pepsi|cerveza|emoliente|chicha)(?![\p{L}])/iu;
+const FOOD_RE = /\b(comida|almuerzo|men[uú]|desayuno|cena|pan|s[aá]nguche?s?|galletas?|snacks?|empanadas?|merienda)(?![\p{L}])/iu;
+const FOOD_GROUPS = new Set(["Panadería", "Lácteos y huevos", "Carnes", "Pollo", "Pescados y mariscos", "Verduras",
+  "Frutas", "Abarrotes", "Embutidos", "Snacks y dulces", "Comida preparada"]);
+
+/** Un gasto del trabajo que llegó de los movimientos: ¿bebida, comida u otro? */
+function workType(entry, productGroup) {
+  const note = String(entry.note || "");
+  if (productGroup === "Bebidas" || DRINK_RE.test(note)) return "trabajo_bebida";
+  if (FOOD_GROUPS.has(productGroup) || FOOD_RE.test(note)) return "trabajo_comida";
+  return "trabajo_otro";
+}
+
+const WEEK_TYPES = new Set([...WEEK_PICKS.map((p) => p.id), "desayuno", "almuerzo", "cena", "mercado", "transporte", "trabajo", "mascota", "casa_otros", "otro"]);
 
 function typeDimension(entry, productGroup) {
   // El tipo que el usuario eligió a mano en Semana gana siempre. Sin esto, una compra
   // con "comida de perro" en la nota volvía a salir como Mascota al redibujar.
   const chosen = String(entry.weekType || "");
+  if (chosen === "trabajo") return workType(entry, productGroup); // elegido antes de separar bebida/comida/otro
   if (WEEK_TYPES.has(chosen)) return chosen;
 
   const cat = String(entry.category || "").toLowerCase();
@@ -174,7 +189,7 @@ function typeDimension(entry, productGroup) {
   // Work expenses
   if (cat.includes("trabajo") || note.includes("trabajo") || note.includes("oficina") ||
       note.includes("chamba") || note.includes("almuerzo trabajo") || note.includes("snack trabajo")) {
-    return "trabajo";
+    return workType(entry, productGroup);
   }
 
   // Pets

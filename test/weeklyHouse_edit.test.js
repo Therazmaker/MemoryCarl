@@ -122,22 +122,22 @@ test("la semana ISO no salta a la siguiente por la tarde", () => {
   assert.equal(isoWeekKey("2027-01-01T20:00:00"), "2026-W53");
 });
 
-test("cambiar el tipo a Mercado se mantiene aunque la compra tenga comida de perro", () => {
+test("elegir Comida de la casa se mantiene aunque la compra tenga comida de perro", () => {
   movements.push({ id: "dog", type: "expense", amount: 80, date: new Date(2026, 11, 10, 20, 0).toISOString(), category: "Mascotas", note: "Comida de perro, arroz, leche", source: "shopping", sourceListId: "basket_dog" });
   const wk = isoWeekKey(new Date(2026, 11, 10));
   const typeOf = () => buildDayEntries(wk, state)["2026-12-10"].find((e) => e.id === "dog")._type;
   assert.equal(typeOf(), "mascota");
   window.weeklyHouseEditStart("dog");
-  window.weeklyHouseSetEditTipo("mercado");
+  window.weeklyHouseSetEditTipo("casa_comida");
   Object.assign(inputs, { "wh-ei-desc": "Comida de perro, arroz, leche", "wh-ei-amt": "80", "wh-ei-time": "20:00", "wh-ei-date": "2026-12-10" });
   window.weeklyHouseSaveEdit("dog");
   const mv = movements.find((m) => m.id === "dog");
-  assert.equal(mv.weekType, "mercado");
-  assert.equal(mv.category, "Mercado");
-  assert.equal(typeOf(), "mercado");
-  // Reabrir el editor muestra Mercado
+  assert.equal(mv.weekType, "casa_comida");
+  assert.equal(mv.category, "Mascotas", "la categoría de Finanzas no cambia");
+  assert.equal(typeOf(), "casa_comida");
+  // Reabrir el editor muestra lo elegido
   window.weeklyHouseEditStart("dog");
-  assert.match(renderWeeklyHouseTab(), /class="wh-tipo-btn active" data-edit-tipo="mercado"/);
+  assert.match(renderWeeklyHouseTab(), /class="wh-tipo-btn wh-pick-btn active" data-edit-tipo="casa_comida"/);
   window.weeklyHouseEditCancel();
 });
 
@@ -251,4 +251,38 @@ test("una compra de La Canasta marcada «no contar» no suma por sus productos",
   assert.ok(!after.lines.some((l) => l.label === "Arroz"));
   window.weeklyHouseSetExcluded("cana1", false);
   delete state.inventoryLots;
+});
+
+test("registrar: solo las seis opciones de trabajo y casa, y cada una suma en su sitio", async () => {
+  const { pickTotals, classifyLines } = await import("../src/finance/weekBreakdown.js");
+  const html = renderWeeklyHouseTab();
+  assert.deepEqual([...html.matchAll(/ data-tipo="(\w+)"/g)].map((m) => m[1]),
+    ["trabajo_bebida", "trabajo_comida", "trabajo_otro", "casa_comida", "casa_bebida", "casa_merienda"]);
+  const add = (tipo, desc, amt) => {
+    window.weeklyHouseSetTipo(tipo);
+    Object.assign(inputs, { "wh-reg-desc": desc, "wh-reg-amt": String(amt), "wh-reg-time": "10:00", "wh-reg-date": "2026-11-04" });
+    window.weeklyHouseRegister();
+  };
+  add("trabajo_bebida", "Café", 5);
+  add("trabajo_comida", "Menú", 12);
+  add("casa_merienda", "Galletas", 3);
+  const at = "2026-11-04T18:00:00";
+  movements.push(
+    { id: "w1", type: "expense", amount: 4, date: at, category: "Trabajo", note: "Gaseosa" },
+    { id: "w2", type: "expense", amount: 7, date: at, category: "Mercado", note: "Gaseosa" },
+    { id: "w3", type: "expense", amount: 9, date: at, category: "Mercado", note: "Varios xyz" },
+    { id: "w4", type: "expense", amount: 2, date: at, category: "Transporte", note: "Bus" },
+  );
+  const r = pickTotals(classifyLines(buildDayEntries("2026-W45", state)));
+  assert.deepEqual(r, { totals: { trabajo_bebida: 9, trabajo_comida: 12, trabajo_otro: 0, casa_comida: 0, casa_bebida: 7, casa_merienda: 3 }, unknown: 9 });
+});
+
+test("tocar otra vez la opción elegida la quita y el gasto vuelve a clasificarse solo", () => {
+  const typeOf = () => buildDayEntries("2026-W50", state)["2026-12-10"].find((e) => e.id === "dog")._type;
+  assert.equal(typeOf(), "casa_comida");
+  window.weeklyHouseEditStart("dog");
+  window.weeklyHouseSetEditTipo("casa_comida");
+  Object.assign(inputs, { "wh-ei-desc": "Comida de perro", "wh-ei-amt": "80", "wh-ei-time": "20:00", "wh-ei-date": "2026-12-10" });
+  window.weeklyHouseSaveEdit("dog");
+  assert.equal(typeOf(), "mascota");
 });
