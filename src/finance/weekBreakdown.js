@@ -10,11 +10,13 @@
 
 import { classifyProductName, isGroup, groupEmoji } from "../shopping/productGroups.js";
 import { movementItemLines } from "./purchaseChat.js";
+import { WEEK_PICKS, WEEK_PICK_MAP } from "./weekPicks.js";
 
 export const TOP_CATS = [
   { id: "mercado",    emoji: "🛒", label: "Mercado y compras" },
+  { id: "casa",       emoji: "🏠", label: "Compras en la casa" },
   { id: "calle",      emoji: "🍽️", label: "Comida en la calle" },
-  { id: "casa_comida", emoji: "🏠", label: "Comida en casa" },
+  { id: "casa_comida", emoji: "🍲", label: "Comida en casa" },
   { id: "transporte", emoji: "🚌", label: "Transporte" },
   { id: "trabajo",    emoji: "💼", label: "Trabajo" },
   { id: "mascota",    emoji: "🐾", label: "Mascota" },
@@ -89,11 +91,15 @@ function entryName(e) {
   return raw || "Gasto";
 }
 
+const pickGroup = (p) => `${p.emoji} ${p.label}`;
+
 /** Dónde va un gasto suelto: categoría de arriba + grupo. */
 function placeEntry(e, classCache) {
   const type = String(e._type || "otro");
   const cat = String(e.category || "");
   const name = entryName(e);
+  const pick = WEEK_PICK_MAP.get(type);
+  if (pick) return { top: pick.place, group: pickGroup(pick) };
   if (["desayuno", "almuerzo", "cena"].includes(type)) {
     const home = /en casa/i.test(cat);
     return { top: home ? "casa_comida" : "calle", group: MEAL_LABEL[type] };
@@ -133,9 +139,11 @@ export function classifyLines(dayEntries, { history = [], products = [], classCa
       const hist = purchaseForEntry(e, history);
       if (hist) {
         // Si en Semana le cambiaste el tipo a la compra (Mascota, Trabajo…), ese tipo manda
-        const top = e.weekType && e.weekType !== "mercado" ? placeEntry(e, classCache).top : "mercado";
+        const placed = e.weekType && e.weekType !== "mercado" ? placeEntry(e, classCache) : null;
+        const top = placed ? placed.top : "mercado";
+        const picked = WEEK_PICK_MAP.has(e._type) && placed;   // Trabajo/Casa: los productos van dentro de lo elegido
         purchaseLines(e, hist, products, classCache, apartNotes.get(e.sourceListId) || []).forEach((l, i) =>
-          out.push({ day, top, group: l.group, name: l.name, amount: l.amount, qty: l.qty, entryId: e.id, first: i === 0 }));
+          out.push({ day, top, group: picked ? placed.group : l.group, name: l.name, amount: l.amount, qty: l.qty, entryId: e.id, first: i === 0 }));
         continue;
       }
       const { top, group } = placeEntry(e, classCache);
@@ -153,6 +161,34 @@ export function classifyLines(dayEntries, { history = [], products = [], classCa
     }
   }
   return out;
+}
+
+const FOOD_IN_MARKET = new Set(["Panadería", "Lácteos y huevos", "Carnes", "Pollo", "Pescados y mariscos", "Verduras",
+  "Frutas", "Abarrotes", "Embutidos", "Comida preparada"]);
+
+/** A cuál de las seis opciones (trabajo/casa) pertenece una línea, o null. */
+export function pickOfLine(l) {
+  if (l.top === "trabajo" || l.top === "casa") return WEEK_PICKS.find((p) => p.place === l.top && pickGroup(p) === l.group)?.id || null;
+  if (l.top === "casa_comida") return "casa_comida";
+  if (l.top === "mercado") {
+    if (l.group === "Bebidas") return "casa_bebida";
+    if (l.group === "Snacks y dulces") return "casa_merienda";
+    if (FOOD_IN_MARKET.has(l.group)) return "casa_comida";
+  }
+  return null;
+}
+
+/** Totales de las seis opciones, más las compras de mercado que no dicen qué fueron. */
+export function pickTotals(lines = []) {
+  const totals = Object.fromEntries(WEEK_PICKS.map((p) => [p.id, 0]));
+  let unknown = 0;
+  for (const l of lines) {
+    const id = pickOfLine(l);
+    if (id) totals[id] += l.amount;
+    else if (l.top === "mercado" && (l.group === UNCLASSIFIED || l.group === "Compras sin detalle")) unknown += l.amount;
+  }
+  for (const id of Object.keys(totals)) totals[id] = round2(totals[id]);
+  return { totals, unknown: round2(unknown) };
 }
 
 /** Totales planos de una semana: { total, cats: {top: {total, count, groups: {g: {total, count, items: Map}}}} } */

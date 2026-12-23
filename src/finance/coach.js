@@ -16,7 +16,7 @@
  * Lo que guarda Carl va en state.financeMeta.coach = { postponed, extras, answers, cuadres }.
  */
 
-import { localDateKey, parseLocalDate } from "./weeklyHouseEngine.js?v=2128";
+import { localDateKey, parseLocalDate } from "./weeklyHouseEngine.js?v=2139";
 import { normalizePlan } from "./finance_quincena_plan.js";
 import { claudeCallParams, claudeReplyText } from "../services/claudeModels.js";
 

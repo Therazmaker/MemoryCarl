@@ -1,6 +1,6 @@
 import { resolveGeminiModel, geminiModelOptionsHtml } from "./ai/geminiModels.js";
 import './finance/finance_core_v2.js?v=2117';
-import { buildPools, expensePoolId, expensesWithoutPool, resolvePoolRootId, poolExpiryOf, suggestPoolExpiry, stalePools, localDay } from './finance/finance_pools.js';
+import { buildPools, buildPoolResolver, poolName, expensePoolId, expensesWithoutPool, resolvePoolRootId, poolExpiryOf, suggestPoolExpiry, stalePools, localDay } from './finance/finance_pools.js';
 // Si se llega aquí, todos los módulos cargaron bien (lo revisa el vigilante de index.html)
 window.__mcBooted = true;
 (function mcConsoleLogsInterceptorInit(){
@@ -393,7 +393,7 @@ import { getTransitSwissSignals, swissTransitsAvailable, getSwissDailyCached, sw
 import "./finance/neuron_financiera.js";
 import { checkMovementAnomaly } from "./finance/finance_habits.js";
 import { renderQuincenaPlanSection, quincenaPlanCardFor, renderRoadmapTab } from "./finance/finance_quincena_ui.js";
-import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js?v=2128";
+import { renderWeeklyHouseTab } from "./finance/weeklyHouse-ui.js?v=2139";
 import { renderCoachTab } from "./finance/coach-ui.js?v=8";
 import { computeQuincenaPlan } from "./finance/finance_quincena_plan.js";
 import { commitmentCardSpark, ensureCommitmentSparkStyles } from "./finance/finance_commitment_profile_ui.js";
@@ -21998,6 +21998,16 @@ function renderFinanceMovements(){
     return a ? a.name : "Cuenta";
   };
 
+  // Pill con el pozo de cada movimiento
+  const poolOf = buildPoolResolver(all);
+  const poolNames = new Map(all.filter(m => m.isSourcePool).map(m => [m.id, poolName(m)]));
+  const poolPill = (e, isNoDebit)=>{
+    const pid = poolOf(e);
+    if (pid) return `<span class="finMovPoolPill">💰 ${escapeHtml(poolNames.get(pid) || "Pozo")}</span>`;
+    // «Sin pozo» solo en gastos que salieron de tu plata, y solo si usas pozos
+    return e.type === "expense" && !isNoDebit && poolNames.size ? `<span class="finMovPoolPill none">Sin pozo</span>` : "";
+  };
+
   const groups = _financeGroupByDay(all);
   if(!groups.length){
     return `<div class="muted" style="text-align:center; padding: 40px 0;">Nada por aquí. Añade tu primer movimiento.</div>`;
@@ -22057,6 +22067,7 @@ function renderFinanceMovements(){
               <div class="finMovProInfo">
                 <div class="finMovProTitle">${escapeHtml(title)}</div>
                 <div class="finMovProSub">${escapeHtml(sub)}</div>
+                ${poolPill(e, isNoDebit)}
               </div>
               <div class="finMovProAmt ${amtCls}">
                 ${isExp?"-":""}S/ ${fmt(amt)}

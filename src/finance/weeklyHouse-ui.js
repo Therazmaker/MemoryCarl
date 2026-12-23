@@ -11,12 +11,13 @@ import {
   currentWeekKey, prevWeekKey, nextWeekKey,
   weekRangeLabel, mondayOfWeek, sundayOfWeek, isoWeekKey, fmtPen,
   localDateKey, parseLocalDate,
-} from "./weeklyHouseEngine.js?v=2128";
-import { buildWeekBreakdown } from "./weekBreakdown.js?v=2117";
+} from "./weeklyHouseEngine.js?v=2139";
+import { WEEK_PICKS, WEEK_PICK_MAP } from "./weekPicks.js";
+import { buildWeekBreakdown, pickTotals } from "./weekBreakdown.js?v=2139";
 import {
   prepareWeeks, thermometer, blockStats, fallbackPhrase, vitalSplit, idealWeek, LABELS, LEARN_MODEL,
   loadLearning, saveLearning, loadManualLabels, setManualLabel, shouldRelearn, buildDigest, learnWithAI,
-} from "./weekLearning.js?v=2108";
+} from "./weekLearning.js?v=2139";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { recordUsage } from "../services/tokenUsage.js";
 
@@ -33,27 +34,19 @@ let _openCats = new Set();       // categorías abiertas en el clasificador
 let _openGroups = new Set();     // "cat|grupo" abiertos (muestran productos)
 let _renderedGroups = {};        // cat → ids de grupo en el orden dibujado (para los clics)         // "entryId:idx" del producto que se está editando
 let _registerTipo = "otro";
-let _registerLugar = "calle";
 let _registerPerson = "me";
 let _registerSinPrecio = false;
 // Estado del formulario de edición inline
 let _editTipo = "otro";
-let _editLugar = "calle";
 let _editPerson = "me";
-let _editTipoTouched = false;   // solo se re-categoriza si se tocó tipo/lugar
+let _editTipoTouched = false;   // solo se re-categoriza si se tocó el tipo
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const DAY_NAMES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const DAY_NAMES_FULL = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
 const MONTHS_SHORT = ["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"];
 
-const LUGAR_OPTIONS = [
-  { id: "calle",   emoji: "🌆", label: "Calle"   },
-  { id: "trabajo", emoji: "💼", label: "Trabajo"  },
-  { id: "casa",    emoji: "🏠", label: "En casa"  },
-  { id: "tienda",  emoji: "🛒", label: "Tienda"   },
-];
-
+// Tipos que salen solos de los movimientos (para mostrar). A mano solo se eligen WEEK_PICKS.
 const TIPO_OPTIONS = [
   { id: "desayuno",   emoji: "🌅", label: "Desayuno"  },
   { id: "almuerzo",   emoji: "🍛", label: "Almuerzo"  },
@@ -65,6 +58,11 @@ const TIPO_OPTIONS = [
   { id: "otro",       emoji: "📦", label: "Otro"      },
 ];
 const TIPO_MAP = new Map(TIPO_OPTIONS.map(t => [t.id, t]));
+
+const PLACE_CFG = {
+  trabajo: { emoji: "💼", short: "Trabajo", label: "Para mí en el trabajo" },
+  casa:    { emoji: "🏠", short: "Casa",    label: "Compras en la casa" },
+};
 
 const PERSON_CFG = {
   me:     { label: "Yo",     color: "#7c5cff", bg: "rgba(124,92,255,.18)"  },
@@ -262,10 +260,13 @@ function ensureStyles() {
 .wh-reg-sm { width:78px; flex:none; }
 .wh-reg-add { background:#7c5cff; color:#fff; border:none; border-radius:9px; padding:9px 18px; font-size:13px; font-weight:800; cursor:pointer; white-space:nowrap; }
 .wh-reg-add:hover { background:#6d4fe0; }
-.wh-lugar-row { display:flex; gap:6px; margin-bottom:8px; }
-.wh-lugar-btn { flex:1; display:flex; flex-direction:column; align-items:center; gap:2px; background:#0f172a; border:1px solid #1e293b; border-radius:9px; padding:6px 4px; font-size:10px; color:#64748b; cursor:pointer; }
-.wh-lugar-btn span { font-size:16px; }
-.wh-lugar-btn.active { background:rgba(99,102,241,.18); border-color:rgba(99,102,241,.5); color:#818cf8; }
+.wh-pick-title { font-size:11px; font-weight:700; color:#94a3b8; margin-bottom:5px; }
+.wh-pick-btn { flex:1; }
+.wh-picks { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
+.wh-picks-col { flex:1; min-width:130px; background:#0f172a; border:1px solid #1e293b; border-radius:12px; padding:10px 12px; }
+.wh-picks-head { display:flex; justify-content:space-between; font-size:12px; font-weight:700; color:#e2e8f0; margin-bottom:6px; }
+.wh-picks-row { display:flex; justify-content:space-between; font-size:12px; color:#94a3b8; padding:2px 0; }
+.wh-picks-note { flex-basis:100%; font-size:11px; color:#64748b; }
 .wh-person-row { display:flex; gap:6px; margin-bottom:8px; }
 .wh-person-btn { flex:1; display:flex; align-items:center; justify-content:center; gap:5px; background:#0f172a; border:1px solid #1e293b; border-radius:9px; padding:8px 6px; font-size:12px; font-weight:600; color:#64748b; cursor:pointer; }
 .wh-person-btn.active-me     { background:rgba(124,92,255,.18); border-color:rgba(124,92,255,.5); color:#a78bfa; }
@@ -337,6 +338,7 @@ function dayLabel(isoDate) {
 
 function tipoForEntry(e) {
   const t = String(e._type || "otro");
+  if (WEEK_PICK_MAP.has(t)) return WEEK_PICK_MAP.get(t);
   return TIPO_MAP.get(t) || TIPO_MAP.get("otro");
 }
 
@@ -346,17 +348,38 @@ function personChip(person) {
 }
 
 function categoryPill(e) {
-  const tipo = TIPO_MAP.get(e._type || "otro") || TIPO_MAP.get("otro");
-  const cat = String(e.category || "").toLowerCase();
-  // Infer lugar from category
-  let lugarLabel = "";
-  const isFoodTipo = ["desayuno","almuerzo","cena"].includes(tipo.id);
-  if (isFoodTipo) {
-    if (cat.includes("en casa"))    lugarLabel = "· Casa";
-    else if (cat === "trabajo")     lugarLabel = "· Trabajo";
-    else                            lugarLabel = "· Calle";
-  }
-  return `<span class="wh-cat-chip">${tipo.emoji} ${tipo.label}${lugarLabel}</span>`;
+  const pick = WEEK_PICK_MAP.get(e._type);
+  if (pick) return `<span class="wh-cat-chip">${pick.emoji} ${pick.label} · ${PLACE_CFG[pick.place].short}</span>`;
+  const tipo = tipoForEntry(e);
+  const isFood = ["desayuno", "almuerzo", "cena"].includes(tipo.id);
+  const lugar = isFood ? (/en casa/i.test(String(e.category || "")) ? " · Casa" : " · Calle") : "";
+  return `<span class="wh-cat-chip">${tipo.emoji} ${tipo.label}${lugar}</span>`;
+}
+
+/** Los dos grupos de botones: compras en el trabajo y compras en la casa. */
+function pickButtons(selected, attr, handler) {
+  return Object.entries(PLACE_CFG).map(([place, cfg]) => `
+    <div class="wh-pick-title">${cfg.emoji} ${cfg.label}</div>
+    <div class="wh-tipo-row">${WEEK_PICKS.filter((p) => p.place === place).map((p) => `
+      <button class="wh-tipo-btn wh-pick-btn${selected === p.id ? " active" : ""}" ${attr}="${p.id}" onclick="${handler}('${p.id}')"><span>${p.emoji}</span>${p.label}</button>`).join("")}
+    </div>`).join("");
+}
+
+/** Cuánto va en cada opción esta semana (lo elegido a mano y lo que se reconoce en los movimientos). */
+function renderPicks(lines) {
+  const { totals, unknown } = pickTotals(lines);
+  return `
+    <div class="wh-picks">
+      ${Object.entries(PLACE_CFG).map(([place, cfg]) => {
+        const picks = WEEK_PICKS.filter((p) => p.place === place);
+        return `
+        <div class="wh-picks-col">
+          <div class="wh-picks-head"><span>${cfg.emoji} ${cfg.short}</span><b>${fmtPen(picks.reduce((s, p) => s + totals[p.id], 0))}</b></div>
+          ${picks.map((p) => `<div class="wh-picks-row"><span>${p.emoji} ${p.label}</span><span>${fmtPen(totals[p.id])}</span></div>`).join("")}
+        </div>`;
+      }).join("")}
+      ${unknown > 0 ? `<div class="wh-picks-note">${fmtPen(unknown)} de mercado sin detalle: toca ✏️ en el gasto para elegir qué fue.</div>` : ""}
+    </div>`;
 }
 
 function deltaHtml(curr, prev) {
@@ -730,47 +753,12 @@ function renderItemsPanel(e, hist) {
     </div>`;
 }
 
-function inferTipoFromEntry(e) {
-  if (e._type && e._type !== "otro") return e._type;
-  const note = String(e.note || "");
-  if (/🍽️\s*Desayuno/i.test(note)) return "desayuno";
-  if (/🍽️\s*Almuerzo/i.test(note)) return "almuerzo";
-  if (/🍽️\s*Cena/i.test(note)) return "cena";
-  const cat = String(e.category || "").toLowerCase();
-  if (cat.includes("desayuno")) return "desayuno";
-  if (cat.includes("almuerzo")) return "almuerzo";
-  if (cat.includes("cena")) return "cena";
-  if (cat.includes("mercado")) return "mercado";
-  if (cat === "transporte" || cat.includes("transporte")) return "transporte";
-  if (cat === "trabajo") return "trabajo";
-  if (cat.includes("mascota")) return "mascota";
-  return e._type || "otro";
-}
-
-function inferLugarFromEntry(e) {
-  const cat = String(e.category || "").toLowerCase();
-  if (cat === "trabajo") return "trabajo";
-  if (cat.includes("en casa")) return "casa";
-  if (cat === "mercado" || cat.includes("mercado")) return "tienda";
-  return "calle";
-}
-
 function renderEntryEdit(e, dayKey) {
   const t = timeStr(e);
   const amt = Number(e.amount) || 0;
   const rawLabel = String(e.note || e.category || "");
   // Strip meal prefix like "🍽️ Desayuno · " from description
   const label = rawLabel.replace(/^🍽️\s*\w+\s*·\s*/, "").trim();
-
-  const tipoBtns = TIPO_OPTIONS.map(opt => `
-    <button class="wh-tipo-btn ${_editTipo === opt.id ? "active" : ""}" data-edit-tipo="${opt.id}" onclick="weeklyHouseSetEditTipo('${opt.id}')">
-      <span>${opt.emoji}</span>${opt.label}
-    </button>`).join("");
-
-  const lugarBtns = LUGAR_OPTIONS.map(l => `
-    <button class="wh-lugar-btn ${_editLugar === l.id ? "active" : ""}" data-edit-l="${l.id}" onclick="weeklyHouseSetEditLugar('${l.id}')">
-      <span>${l.emoji}</span>${l.label}
-    </button>`).join("");
 
   const personBtns = [
     { id: "me",     emoji: "👤", label: "Yo"    },
@@ -785,8 +773,7 @@ function renderEntryEdit(e, dayKey) {
 
   return `
     <div class="wh-entry-edit">
-      <div class="wh-tipo-row">${tipoBtns}</div>
-      <div class="wh-lugar-row">${lugarBtns}</div>
+      ${pickButtons(_editTipo, "data-edit-tipo", "weeklyHouseSetEditTipo")}
       <div class="wh-person-row" style="margin-bottom:10px;">${personBtns}</div>
       ${isPending ? `<div class="wh-edit-amt-hint">💰 Falta el precio — ¿cuánto costó?</div>` : ""}
       <div class="wh-edit-row">
@@ -897,16 +884,6 @@ function renderRegister() {
   const def = todayStr >= minDate && todayStr <= maxDate ? todayStr : maxDate;
   const nowTime = new Date().toTimeString().slice(0, 5);
 
-  const tipoBtns = TIPO_OPTIONS.map(t => `
-    <button class="wh-tipo-btn ${_registerTipo === t.id ? "active" : ""}" data-tipo="${t.id}" onclick="weeklyHouseSetTipo('${t.id}')">
-      <span>${t.emoji}</span>${t.label}
-    </button>`).join("");
-
-  const lugarBtns = LUGAR_OPTIONS.map(l => `
-    <button class="wh-lugar-btn ${_registerLugar === l.id ? "active" : ""}" data-l="${l.id}" onclick="weeklyHouseSetLugar('${l.id}')">
-      <span>${l.emoji}</span>${l.label}
-    </button>`).join("");
-
   const personBtns = [
     { id: "me",     emoji: "👤", label: "Yo"    },
     { id: "fergis", emoji: "👩", label: "Fergis" },
@@ -919,8 +896,7 @@ function renderRegister() {
   return `
     <div class="wh-register">
       <div class="wh-register-title">✏️ Registrar gasto</div>
-      <div class="wh-tipo-row">${tipoBtns}</div>
-      <div class="wh-lugar-row">${lugarBtns}</div>
+      ${pickButtons(_registerTipo, "data-tipo", "weeklyHouseSetTipo")}
       <div class="wh-person-row">${personBtns}</div>
       <div class="wh-reg-row">
         <input id="wh-reg-desc" class="wh-reg-input" placeholder="¿Qué compraste / pagaste?" autocomplete="off" />
@@ -1021,6 +997,8 @@ export function renderWeeklyHouseTab() {
         ${deltaHtml(grand, prevGrand)}
       </div>
 
+      ${renderPicks(prepared[prepared.length - 1].lines)}
+
       ${renderLearning(prepared)}
 
       ${renderClassifier(dayEntries, history.slice(-4).map((w) => w.days))}
@@ -1097,16 +1075,10 @@ window.weeklyHouseToggleDay = function(dayKey) {
 };
 
 window.weeklyHouseSetTipo = function(tipo) {
+  tipo = _registerTipo === tipo ? "otro" : tipo;   // tocar la elegida la quita
   _registerTipo = tipo;
-  document.querySelectorAll(".wh-tipo-btn").forEach(btn => {
+  document.querySelectorAll("[data-tipo]").forEach(btn => {
     btn.classList.toggle("active", btn.dataset.tipo === tipo);
-  });
-};
-
-window.weeklyHouseSetLugar = function(lugar) {
-  _registerLugar = lugar;
-  document.querySelectorAll(".wh-lugar-btn").forEach(btn => {
-    btn.classList.toggle("active", btn.dataset.l === lugar);
   });
 };
 
@@ -1132,18 +1104,11 @@ window.weeklyHouseToggleSinPrecio = function() {
 };
 
 window.weeklyHouseSetEditTipo = function(tipo) {
+  tipo = _editTipo === tipo ? "" : tipo;   // sin elegir: vuelve a salir solo del movimiento
   _editTipo = tipo;
   _editTipoTouched = true;
   document.querySelectorAll("[data-edit-tipo]").forEach(btn => {
     btn.classList.toggle("active", btn.dataset.editTipo === tipo);
-  });
-};
-
-window.weeklyHouseSetEditLugar = function(lugar) {
-  _editLugar = lugar;
-  _editTipoTouched = true;
-  document.querySelectorAll("[data-edit-l]").forEach(btn => {
-    btn.classList.toggle("active", btn.dataset.editL === lugar);
   });
 };
 
@@ -1162,11 +1127,7 @@ window.weeklyHouseEditStart = function(id) {
   const raw = (state?.financeLedger || []).find(e => e.id === id);
   const entry = decorated || raw;
   if (entry) {
-    // _type on decorated entry is already computed by the engine — trust it
-    _editTipo = (entry._type && entry._type !== "otro")
-      ? entry._type
-      : inferTipoFromEntry(entry);
-    _editLugar = inferLugarFromEntry(entry);
+    _editTipo = entry._type || entry.weekType || "otro";   // si salió solo (Mercado, Transporte…) no se marca ninguna opción
     _editPerson = (entry._person && ["me","fergis","casa"].includes(entry._person))
       ? entry._person
       : (["me","fergis","casa"].includes(entry.paidBy) ? entry.paidBy : "me");
@@ -1226,13 +1187,13 @@ window.weeklyHouseSaveEdit = function(id) {
   // Fecha en hora local, sin "Z": así no salta al día siguiente después de las 19:00 (Lima)
   const dateStr = `${dayKey}T${tVal || "12:00"}:00`;
 
-  // Solo re-categorizar si se tocó tipo/lugar (no pisar "Mercado", "Limpieza", etc.)
+  // Elegir trabajo/casa solo cambia cómo cuenta en Semana (weekType). La categoría de Finanzas
+  // se conserva, salvo en los gastos creados aquí, que la reciben de esta misma elección.
   let category = raw.category;
   let note;
-  if (_editTipoTouched) {
-    const r = _tipoToCategory(_editTipo, _editLugar);
-    category = r.category;
-    note = r.note(desc);
+  if (_editTipoTouched && String(id).startsWith("wh_")) {
+    category = _tipoToCategory(_editTipo);
+    note = desc;
   } else {
     const prefix = (String(raw.note || "").match(/^🍽️\s*\w+\s*·\s*/) || [""])[0];
     note = (!raw.note && desc === String(raw.category || "")) ? "" : prefix + desc;
@@ -1398,42 +1359,27 @@ window.weeklyHouseRegister = function() {
   const time = document.getElementById("wh-reg-time")?.value || "";
   const date = document.getElementById("wh-reg-date")?.value || localDateKey(new Date());
 
-  if (!_saveEntry({ desc, amt, dayKey: date, time: time || "12:00", person: _registerPerson, tipo: _registerTipo, lugar: _registerLugar, sinPrecio: _registerSinPrecio })) return;
+  if (!_saveEntry({ desc, amt, dayKey: date, time: time || "12:00", person: _registerPerson, tipo: _registerTipo, sinPrecio: _registerSinPrecio })) return;
 
   document.getElementById("wh-reg-desc").value = "";
   if (!_registerSinPrecio) { const a = document.getElementById("wh-reg-amt"); if (a) a.value = ""; }
   _registerSinPrecio = false;
+  _registerTipo = "otro";
   if (!_expandedDays.has(date)) _expandedDays.add(date);
   rerender();
 };
 
-function _tipoToCategory(tipo, lugar = "calle") {
-  // Comidas: si es en la calle o trabajo → "Comida en la calle" con emoji
-  // Si es en casa o tienda → categoría de casa
-  const enCalle = lugar === "calle" || lugar === "trabajo";
-
-  if (tipo === "desayuno") {
-    if (enCalle) return { category: "Comida en la calle", note: (d) => `🍽️ Desayuno · ${d}` };
-    return { category: "Desayuno en casa", note: (d) => d };
-  }
-  if (tipo === "almuerzo") {
-    if (enCalle) return { category: "Comida en la calle", note: (d) => `🍽️ Almuerzo · ${d}` };
-    return { category: "Almuerzo en casa", note: (d) => d };
-  }
-  if (tipo === "cena") {
-    if (enCalle) return { category: "Comida en la calle", note: (d) => `🍽️ Cena · ${d}` };
-    return { category: "Cena en casa", note: (d) => d };
-  }
-  if (tipo === "mercado")    return { category: "Mercado",    note: (d) => d };
-  if (tipo === "transporte") return { category: "Transporte", note: (d) => d };
-  if (tipo === "trabajo")    return { category: "Trabajo",    note: (d) => d };
-  if (tipo === "mascota")    return { category: "Mascotas",   note: (d) => d };
-  return { category: "Semana de Casa", note: (d) => d };
+/** Categoría de Finanzas para un gasto registrado desde Semana. */
+function _tipoToCategory(tipo) {
+  if (tipo === "trabajo_comida") return "Comida en la calle"; // así sigue contando en «¿Me alcanza?»
+  if (tipo.startsWith("trabajo_")) return "Trabajo";
+  if (tipo.startsWith("casa_")) return "Mercado";
+  return "Semana de Casa";
 }
 
-function _saveEntry({ desc, amt, dayKey, time, person, tipo, lugar, sinPrecio }) {
+function _saveEntry({ desc, amt, dayKey, time, person, tipo, sinPrecio }) {
   if (!_finReady()) return false;
-  const { category, note } = _tipoToCategory(tipo || "otro", lugar || "calle");
+  const category = _tipoToCategory(tipo || "otro");
   const dateStr = time ? `${dayKey}T${time}:00` : dayKey;
   const entry = {
     id: `wh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1441,7 +1387,7 @@ function _saveEntry({ desc, amt, dayKey, time, person, tipo, lugar, sinPrecio })
     category,
     date: dateStr,
     amount: sinPrecio ? 0 : amt,
-    note: note(desc),
+    note: desc,
     accountId: state.financePrimaryAccountId || state.financeLastAccountId || (state.financeAccounts || [])[0]?.id || "",
     source: "weekly_house",
     paidBy: person,
