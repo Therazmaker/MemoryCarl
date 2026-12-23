@@ -286,3 +286,13 @@ test("tocar otra vez la opción elegida la quita y el gasto vuelve a clasificars
   window.weeklyHouseSaveEdit("dog");
   assert.equal(typeOf(), "mascota");
 });
+
+test("«te» (pronombre) no cuenta como bebida; «té» sí", () => {
+  const at = "2026-10-07T13:00:00";
+  movements.push(
+    { id: "te1", type: "expense", amount: 12, date: at, category: "Trabajo", note: "te compré menú" },
+    { id: "te2", type: "expense", amount: 3, date: at, category: "Trabajo", note: "té" },
+  );
+  const day = buildDayEntries(isoWeekKey(at), state)["2026-10-07"];
+  assert.deepEqual(["te1", "te2"].map((id) => day.find((e) => e.id === id)._type), ["trabajo_comida", "trabajo_bebida"]);
+});

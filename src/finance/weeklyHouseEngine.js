@@ -146,7 +146,7 @@ function personDimension(entry) {
  * Spending type: what kind of expense.
  * "desayuno" | "almuerzo" | "cena" | "mercado" | "transporte" | "mascota" | "otro"
  */
-const DRINK_RE = /\b(caf[eé]s?|gaseosas?|agua|jugos?|t[eé]|refrescos?|bebidas?|energizantes?|coca|inca|inka|pepsi|cerveza|emoliente|chicha)(?![\p{L}])/iu;
+const DRINK_RE = /\b(caf[eé]s?|gaseosas?|agua|jugos?|té|refrescos?|bebidas?|energizantes?|coca|inca|inka|pepsi|cerveza|emoliente|chicha)(?![\p{L}])/iu;
 const FOOD_RE = /\b(comida|almuerzo|men[uú]|desayuno|cena|pan|s[aá]nguche?s?|galletas?|snacks?|empanadas?|merienda)(?![\p{L}])/iu;
 const FOOD_GROUPS = new Set(["Panadería", "Lácteos y huevos", "Carnes", "Pollo", "Pescados y mariscos", "Verduras",
   "Frutas", "Abarrotes", "Embutidos", "Snacks y dulces", "Comida preparada"]);
