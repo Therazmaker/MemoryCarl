@@ -193,3 +193,7 @@
 
 /* «Ya tengo» */
 .libHave { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:12px 0; padding:12px 14px; border-radius:16px; background:var(--fill); } .libHave b { display:block; font-size:14.5px; font-weight:600; } .libHave small { color:var(--soft); font-size:12.5px; } .libHave .btn { flex:none; }
+
+/* Borrar */
+.libPickActs .libKill { flex:0 0 50px; background:rgba(248,113,113,.18); color:#fca5a5; } .libPickActs .libKill:disabled { background:var(--fill); color:rgba(255,255,255,.45); }
+.libKillLink { margin:20px auto 0; color:#fca5a5; } .libGone { margin:24px auto 0; color:var(--soft); }

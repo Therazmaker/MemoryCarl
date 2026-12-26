@@ -81,3 +81,23 @@ test("dos pedidos de subida seguidos no corren a la vez", async () => {
   await Promise.all([second, third]);
   assert.equal(most, 1);
 });
+
+test("un producto borrado en otro teléfono se va de aquí y la nube no lo devuelve", async () => {
+  const oil = { id: "o", name: "Aceite", price: 10 };
+  const rice = { id: "r", name: "Arroz", price: 5 };
+  const modules = [
+    { id: "product_library", payload: { products: [oil, rice] } },
+    { id: "shopping", payload: { products: [oil, rice], shoppingHistory: [], deletedProducts: { o: { id: "o", at: 10, product: oil } } } },
+  ];
+  globalThis.fetch = async (url) => {
+    const rows = String(url).includes("app_modules") ? modules : [];
+    return { ok: true, status: 200, json: async () => rows, text: async () => JSON.stringify(rows) };
+  };
+  window.state = { products: [oil, rice], shoppingHistory: [], shopping: [] };
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await db.pullFromSupabase({ isManual: true })).ok, true);
+    assert.deepEqual(window.state.products.map((p) => p.id), ["r"]);
+  }
+  // Este teléfono también lo recuerda y lo sube con sus compras
+  assert.equal(JSON.parse(localStorage.getItem("memorycarl_products_deleted_v1")).o.id, "o");
+});

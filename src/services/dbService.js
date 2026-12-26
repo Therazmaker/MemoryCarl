@@ -35,10 +35,11 @@ import { loadCorrections, mergeCorrections, CORRECTIONS_KEY } from "../chat/corr
 import { loadOpenThreads, OPEN_THREADS_KEY } from "../chat/openThreads.js";
 import { loadTombstones, saveTombstones, mergeTombstones } from "../neuro/neuronTombstones.js";
 import { mergeLifeLists } from "../chat/lifeChanges.js";
-import { mergeProducts, mergeById, libraryPayload } from "../shopping/productLibrarySync.js?v=2152";
+import { loadDeleted, saveDeleted, mergeDeleted, withoutDeleted } from "../shopping/deletedProducts.js?v=2155";
+import { mergeProducts, mergeById, libraryPayload } from "../shopping/productLibrarySync.js?v=2155";
 import { tdhaPayload, mergeTdha, loadTdha, saveTdha } from "../tdha/tdhaStore.js";
 import { scalesPayload, mergeScales, loadScales, saveScales } from "../scales/dailyScalesStore.js";
-import { kitchenPayload, mergeKitchenFromCloud } from "../shopping/eatenLog.js?v=2152";
+import { kitchenPayload, mergeKitchenFromCloud } from "../shopping/eatenLog.js?v=2155";
 import { magicPayload, mergeMagicFromCloud } from "../todo/magicTodoStore.js";
 import { agendaPayload, mergeAgendaFromCloud } from "../agenda/agendaStore.js";
 import { closetPayload, closetPhotosPayload, mergeClosetFromCloud, mergeClosetPhotosFromCloud } from "./closetStore.js";
@@ -760,7 +761,7 @@ function getAppModulesList() {
     {
       id: "shopping",
       payload: (st.products?.length || st.shoppingHistory?.length || st.shopping?.length)
-        ? { shopping: st.shopping, products: st.products, shoppingHistory: st.shoppingHistory }
+        ? { shopping: st.shopping, products: st.products, shoppingHistory: st.shoppingHistory, deletedProducts: loadDeleted() }
         : undefined,
     },
     // La biblioteca de productos aparte, y nunca vacía
@@ -1812,8 +1813,17 @@ export async function pullFromSupabase({ isManual = false, full = isManual } = {
         case "shopping":
         case "product_library": {
           // La biblioteca, el historial de compras y las listas se UNEN con lo local (nunca se vacían)
+          // Primero lo borrado, para que la copia de la nube no lo devuelva
+          const deleted = mergeDeleted(loadDeleted(), p.deletedProducts);
+          if (p.deletedProducts) saveDeleted(deleted);
+          const kept = withoutDeleted(st.products || [], deleted);
+          if (kept.length !== (st.products || []).length) {
+            st.products = kept;
+            localStorage.setItem("memorycarl_v2_products", JSON.stringify(kept));
+            changed = true;
+          }
           if (Array.isArray(p.products) && p.products.length) {
-            const r = mergeProducts(st.products || [], p.products);
+            const r = mergeProducts(st.products || [], withoutDeleted(p.products, deleted));
             if (r.added || r.updated) {
               st.products = r.products;
               localStorage.setItem("memorycarl_v2_products", JSON.stringify(r.products));

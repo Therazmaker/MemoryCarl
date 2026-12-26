@@ -9,28 +9,29 @@
  * - Preguntas libres van a Claude con el contexto de lo aprendido.
  */
 
-import { rhythmAtHome, markHave, clearHave } from "./atHome.js?v=2152";
-import { parseListText, weeklyMinimum, analyzeList, weeklySpend, categorySpend, matchProduct, isWeighed, weighedLine, weighedHistoryFields, isLoose, looseLine, looseHistoryFields } from "./basketEngine.js?v=2152";
-import { readReceipt } from "./receiptReader.js?v=2152";
-import { storeFromText } from "../finance/purchaseChat.js?v=2152";
-import { learnPurchase, editVersion, findVersion, liveVersions, identify, priceAt, unitPriceAt, setStorePrice, setPieces, versionLabel } from "./productVersions.js?v=2152";
-import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./versionPicker.js?v=2152";
+import { loadDeleted, forgetDeleted } from "./deletedProducts.js?v=2155";
+import { rhythmAtHome, markHave, clearHave } from "./atHome.js?v=2155";
+import { parseListText, weeklyMinimum, analyzeList, weeklySpend, categorySpend, matchProduct, isWeighed, weighedLine, weighedHistoryFields, isLoose, looseLine, looseHistoryFields } from "./basketEngine.js?v=2155";
+import { readReceipt } from "./receiptReader.js?v=2155";
+import { storeFromText } from "../finance/purchaseChat.js?v=2155";
+import { learnPurchase, editVersion, findVersion, liveVersions, identify, priceAt, unitPriceAt, setStorePrice, setPieces, versionLabel } from "./productVersions.js?v=2155";
+import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./versionPicker.js?v=2155";
 import { enrichProductData } from "./productIntelligence.js";
 import { callClaude } from "./shoppingAi.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
-import { askBrain, brainContext, brainItemsToParsed, classifyWithAi, nameReceipt, aiFailReason } from "./basketBrain.js?v=2152";
+import { askBrain, brainContext, brainItemsToParsed, classifyWithAi, nameReceipt, aiFailReason } from "./basketBrain.js?v=2155";
 import { SPLIT_MAIN, SPLIT_SKIP, initialChoices, rememberChoices, buildFinanceGroups, namesNote } from "./purchaseSplit.js";
 import { classifyProductName, proposeGroups, groupEmoji, isGroup, GROUP_IDS } from "./productGroups.js";
 import { MEAL_TYPES, mealLabel, mealEmoji, guessMealType, runway, impact, streetPatterns, streetEntries, parseSpendIntent } from "../finance/streetFood.js";
 import { looksLikeRoutine, parseRoutineText, routinesOf, daysLabel, WEEKDAYS, ALL_DAYS } from "../finance/routines.js";
 import { loadAgenda, updateAgenda } from "../agenda/agendaStore.js";
 import { pendingPurchases, visitPrefill, linkPurchase, dismissVisit, movementsForVisit, linkedMovementIds, linkMovements, hmOf } from "../places/placesEngine.js?v=2126";
-import { productOf, allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js?v=2152";
-import { stockBook, leftText } from "./stock.js?v=2152";
-import { loadRecipes } from "./homeRecipes.js?v=2152";
+import { productOf, allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js?v=2155";
+import { stockBook, leftText } from "./stock.js?v=2155";
+import { loadRecipes } from "./homeRecipes.js?v=2155";
 import { loadMealSchedule } from "./mealSchedule.js";
-import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js?v=2152";
+import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js?v=2155";
 
 const SKIPS_KEY = "memorycarl_street_skips_v1";
 // Datos de Finanzas que pasa main.js (caja real y obligaciones del mes)
@@ -227,7 +228,8 @@ function learn(state) {
   const products = Array.isArray(state.products) ? state.products : [];
   // El ritmo también aprende de lo anotado en el Chat de compras de Finanzas (el gasto por semana no)
   const purchases = allPurchases({ history, movements: state.financeLedger || [], products });
-  const { rhythm, home } = rhythmAtHome(purchases, { log: loadEaten(), products });
+  const { rhythm: all, home } = rhythmAtHome(purchases, { log: loadEaten(), products });
+  const rhythm = forgetDeleted(all, loadDeleted(), products);
   return { history, purchases, products, rhythm, home, minimum: weeklyMinimum(rhythm) };
 }
 
