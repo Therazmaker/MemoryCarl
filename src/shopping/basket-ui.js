@@ -21,7 +21,7 @@ import { MEAL_TYPES, mealLabel, mealEmoji, guessMealType, runway, impact, street
 import { looksLikeRoutine, parseRoutineText, routinesOf, daysLabel, WEEKDAYS, ALL_DAYS } from "../finance/routines.js";
 import { loadAgenda, updateAgenda } from "../agenda/agendaStore.js";
 import { pendingPurchases, visitPrefill, linkPurchase, dismissVisit, movementsForVisit, linkedMovementIds, linkMovements, hmOf } from "../places/placesEngine.js?v=2126";
-import { allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js";
+import { productOf, allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js";
 import { loadRecipes } from "./homeRecipes.js";
 import { loadMealSchedule } from "./mealSchedule.js";
 import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js";
@@ -405,6 +405,19 @@ export function pushWeeklyList(state) {
   return true;
 }
 
+/** Una compra que se olvidó anotar: deja el producto en el chat con "Ya lo compré" abierto y la fecha de esa comida. */
+export function pushForgottenPurchase(state, name, date) {
+  const L = learn(state);
+  const product = productOf(name, L.products);
+  const label = product?.name || name;
+  const a = analyzeList([{ raw: label, name: label }], { products: L.products, rhythm: L.rhythm });
+  a.items.forEach((it) => { it.group = it.group === "sinprecio" ? "sinprecio" : "falta"; it.reason = "La usaron y no estaba anotada"; });
+  const c = loadChat();
+  c.push({ id: mid(), ts: Date.now(), role: "carl", type: "analysis", text: `Anotemos la compra de ${label}. Corrige el precio y el día si no fue el mismo de la comida.`, data: { ...a, missing: [], off: [], prefill: { date }, autoBuy: true } });
+  saveChat(c);
+  const ui = loadJson(UI_KEY, {}); ui.dashClosed = true; delete ui.view; saveJson(UI_KEY, ui);
+}
+
 // ---------- 📍 Estuviste en una tienda (de la ubicación de la app de widgets) ----------
 
 function pendingVisits(now = Date.now()) {
@@ -634,7 +647,8 @@ function buyForm(msg, ctx) {
   const picked = d.items.filter((it) => !off.has(it.id));
   const hasFinance = (ctx.state.financeAccounts || []).length > 0;
   // 📍 La visita a la tienda (si la hay): pone tienda, día y hora de salida
-  const visit = visitPrefill(visitForPurchase(pendingVisits(), loadJson(UI_KEY, {})?.visitPick || ""));
+  // Una compra olvidada trae su propia fecha: no es la visita de hoy
+  const visit = d.prefill?.date ? null : visitPrefill(visitForPurchase(pendingVisits(), loadJson(UI_KEY, {})?.visitPick || ""));
   const store = d.prefill?.store || visit?.store || "";
   return `
     ${visit ? `<div class="bkFormRow bkVisitChip" data-visit-chip><input type="hidden" data-f="visit" value="${esc(visit.visitId)}"/><span>📍 Vinculada a tu visita: <b>${esc(visit.label)}</b></span><button class="bkMiniBtn" data-visit-off title="No es esta visita">✕</button></div>` : ""}
@@ -642,7 +656,7 @@ function buyForm(msg, ctx) {
       <span>¿Quién compró?</span>
       ${BUYERS.map((b, i) => `<label class="bkChip"><input type="radio" name="bkBuyer_${esc(msg.id)}" value="${b.id}" ${(d.prefill?.buyer ? d.prefill.buyer === b.id : i === 0) ? "checked" : ""}/> ${b.label}</label>`).join("")}
     </div>
-    <div class="bkFormRow"><input class="bkInput" data-f="store" placeholder="Tienda (opcional)" value="${esc(store)}"/><input class="bkInput" type="date" data-f="date" value="${esc(visit?.date || todayISO())}"/></div>
+    <div class="bkFormRow"><input class="bkInput" data-f="store" placeholder="Tienda (opcional)" value="${esc(store)}"/><input class="bkInput" type="date" data-f="date" value="${esc(d.prefill?.date || visit?.date || todayISO())}"/></div>
     <div class="bkFormHint">Corrige precio y cantidad si cambiaron: así aprendo el precio real.</div>
     ${picked.map((it) => it.weighed ? `
       <div class="bkFormItem bkWeighed" data-item="${esc(it.id)}" data-ppk="${esc(it.ppk ?? it.price ?? 0)}">

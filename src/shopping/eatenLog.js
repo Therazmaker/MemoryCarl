@@ -121,6 +121,18 @@ export function addEaten(log, { date, text = "", dishes = [] }, { now = Date.now
   return { log: out, saved };
 }
 
+/** Por qué no hay compra de un ingrediente: "tenia" (ya lo tenían) o "regalo" (se lo dieron). "" lo olvida. */
+export function setIngredientSource(log, id, name, why, { now = Date.now() } = {}) {
+  const out = normalizeLog(log);
+  out.entries = out.entries.map((e) => {
+    if (e.id !== id) return e;
+    const sources = { ...obj(e.sources) };
+    if (why === "tenia" || why === "regalo") sources[normName(name)] = why; else delete sources[normName(name)];
+    return { ...e, sources, updatedAt: now };
+  });
+  return out;
+}
+
 export function removeEaten(log, id, { now = Date.now() } = {}) {
   const out = normalizeLog(log);
   out.entries = out.entries.filter((e) => e.id !== id);
@@ -195,7 +207,8 @@ function findBought(ing, products, idx) {
 
 /**
  * De dónde salió cada ingrediente de una comida: la última compra antes de ese día.
- * @returns {Array<{ name, kind, bought: string|null, daysBefore: number|null }>}
+ * @returns {Array<{ name, kind, bought: string|null, daysBefore: number|null, why: "tenia"|"regalo"|"" }>}
+ *   why = lo que dijo el usuario cuando no aparece la compra
  */
 export function crossEntry(entry, { purchases = [], products = [], index = null } = {}) {
   const idx = index || purchaseIndex(purchases);
@@ -205,7 +218,7 @@ export function crossEntry(entry, { purchases = [], products = [], index = null 
     if (!k || seen.has(k)) continue;
     const row = findBought(ing, products, idx);
     const date = row?.dates.find((x) => x <= entry.date && daysBetween(x, entry.date) <= lookback(ing)) || null;
-    seen.set(k, { name: ing.name, kind: ing.kind, bought: date, daysBefore: date ? daysBetween(date, entry.date) : null });
+    seen.set(k, { name: ing.name, kind: ing.kind, bought: date, daysBefore: date ? daysBetween(date, entry.date) : null, why: date ? "" : entry.sources?.[k] || "" });
   }
   return [...seen.values()];
 }
