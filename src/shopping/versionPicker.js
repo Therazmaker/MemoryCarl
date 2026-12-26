@@ -5,8 +5,8 @@
  * Mientras no se toque a mano, sigue a la tienda y al precio: al escribirlos se vuelve a elegir sola.
  */
 
-import { liveVersions, versionLabel, priceAt, guessVersion, usualVersion, sizeLabel, typedSize, normalizeSize, findVersion, piecesIn } from "./productVersions.js?v=2150";
-import { isWeighed, isLoose } from "./productMatch.js?v=2150";
+import { liveVersions, versionLabel, priceAt, guessVersion, usualVersion, sizeLabel, typedSize, normalizeSize, findVersion, piecesIn } from "./productVersions.js?v=2151";
+import { isWeighed, isLoose } from "./productMatch.js?v=2151";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (n) => `S/ ${(Number(n) || 0).toFixed(2)}`;

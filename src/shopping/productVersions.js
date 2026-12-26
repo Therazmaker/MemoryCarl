@@ -15,7 +15,7 @@
  * `gone` para que la nube no la devuelva. `product.mergedFrom` recuerda los productos que se unieron.
  */
 
-import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2150";
+import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2151";
 import { classifyProductName } from "./productGroups.js";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -483,6 +483,67 @@ export function removeVersion(product, id, now = new Date().toISOString()) {
   v.at = now;
   syncUsual(product, now);
   return true;
+}
+
+/** Compras que no dicen qué marca o tamaño fue, solo donde eso importa: por kilo o suelto no hay empaque. */
+const untagged = (product, it) => String(it?.productId) === String(product?.id) && !findVersion(product, it.versionId) && unitPriceOf(it) > 0;
+
+/** Qué versión fue una compra vieja: la que tiene puesta o, si no, la única que calza por precio y tienda. */
+export const versionOfPurchase = (product, it, store = "") => findVersion(product, it?.versionId) || guessVersion(product, { price: unitPriceOf(it), store }).version;
+
+/**
+ * Las compras sin marca ni tamaño, juntas por precio y tienda.
+ * @returns {Array<{ key, price, store, from, to, rows: Array<{ item, date, store }>, guess }>} guess = id de la que parece
+ */
+export function untaggedGroups(product, history = []) {
+  if (!product || isWeighed(product) || isLoose(product)) return [];
+  const byPrice = new Map();
+  for (const e of history || []) for (const item of e?.items || []) {
+    if (!untagged(product, item)) continue;
+    const price = round2(unitPriceOf(item));
+    if (!byPrice.has(price)) byPrice.set(price, []);
+    byPrice.get(price).push({ item, date: String(e.date || "").slice(0, 10), store: str(e.store) });
+  }
+  const out = [];
+  for (const [price, all] of byPrice) {
+    // Sin tienda anotada van aparte: al mismo precio pudo ser de otro sitio y de otro tamaño
+    for (const k of new Set(all.map((r) => storeKey(r.store)))) {
+      const rows = all.filter((r) => storeKey(r.store) === k).sort((a, b) => a.date.localeCompare(b.date));
+      const { store } = rows[rows.length - 1];
+      out.push({ key: `${price}|${k}`, price, store, from: rows[0].date, to: rows[rows.length - 1].date, rows, guess: guessVersion(product, { price, store }).version?.id || "" });
+    }
+  }
+  return out.sort((a, b) => b.rows.length - a.rows.length || b.price - a.price);
+}
+
+/**
+ * Anota de qué versión fueron unas compras viejas. Lo pagado no cambia; una versión que ya tenía precio lo conserva.
+ * @param {Array<{ rows, versionId?, brand?, size? }>} picks rows de untaggedGroups; con brand y size se crea la versión
+ * @returns {number} cuántas compras se anotaron
+ */
+export function assignPurchases(product, picks = [], history = [], now = new Date().toISOString()) {
+  const tagged = (id) => (history || []).filter((e) => (e?.items || []).some((it) => String(it?.productId) === String(product.id) && it.versionId === id)).length;
+  // Una versión pudo contar como suyas todas las compras de antes: esas ahora se reparten
+  const extra = new Map(liveVersions(product).map((v) => [v.id, Math.max(0, (Number(v.bought) || 0) - tagged(v.id))]));
+  let n = 0;
+  const learned = new Map();
+  for (const pick of picks) {
+    const v = findVersion(product, pick.versionId) || upsertVersion(product, { brand: pick.brand, size: pick.size, now });
+    if (!v) continue;
+    if (!learned.has(v)) learned.set(v, []);
+    for (const r of pick.rows) { r.item.versionId = v.id; r.item.versionLabel = versionLabel(v); learned.get(v).push(r); n++; }
+  }
+  for (const [v, rows] of learned) {
+    const fresh = !(Number(v.price) > 0);
+    for (const { item, date, store } of rows.sort((a, b) => a.date.localeCompare(b.date))) {
+      if (fresh) setPrice(v, unitPriceOf(item), date || now);
+      rememberStore(v, { store, price: unitPriceOf(item), date });
+      if (date > String(v.lastDate || "")) v.lastDate = date;
+    }
+  }
+  if (n) for (const v of liveVersions(product)) { v.bought = tagged(v.id) + Math.max(0, (extra.get(v.id) || 0) - n); v.at = now; }
+  syncUsual(product, now);
+  return n;
 }
 
 /** Precio por 100 g, por 100 ml o por unidad, para comparar cuál sale más a cuenta. */
