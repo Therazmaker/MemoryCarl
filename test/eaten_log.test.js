@@ -188,3 +188,19 @@ test("calendario: lo registrado, lo planeado y lo de siempre, cada uno en su cas
   assert.equal(E.dishEmoji("Pan con queso"), "🥪");
   assert.equal(E.dishEmoji("Fresas"), "🍎");
 });
+
+test("ingrediente sin compra: se dice por qué, se deshace y no se pierde al volver a anotar", () => {
+  let { log } = E.addEaten(null, { date: day(25), dishes: [arroz] });
+  const id = log.entries[0].id;
+  const why = () => E.crossEntry(log.entries[0], { purchases: [], products })[0].why;
+  assert.equal(why(), "");
+  log = E.setIngredientSource(log, id, "Arroz", "regalo");
+  assert.equal(why(), "regalo");
+  ({ log } = E.addEaten(log, { date: day(25), dishes: [arroz] }));
+  assert.equal(why(), "regalo");
+  // Si luego aparece la compra, manda la compra
+  const c = E.crossEntry(log.entries[0], { purchases: [{ date: day(25), items: [{ name: "Arroz", productId: "ar" }] }], products })[0];
+  assert.equal(c.daysBefore, 0); assert.equal(c.why, "");
+  log = E.setIngredientSource(log, id, "Arroz", "");
+  assert.equal(why(), "");
+});

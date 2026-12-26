@@ -8,7 +8,7 @@
  */
 
 import {
-  loadEaten, saveEaten, removeEaten, setDishPerWeek, weekCalendar, dishEmoji, allPurchases, crossEntry, unusedPurchases,
+  loadEaten, saveEaten, removeEaten, setIngredientSource, setDishPerWeek, weekCalendar, dishEmoji, allPurchases, crossEntry, unusedPurchases,
   daysBetween, EATEN_MEALS, MEAL_EMOJI, MIN_DAYS,
 } from "./eatenLog.js";
 import { loadRecipes } from "./homeRecipes.js";
@@ -32,7 +32,8 @@ function dayLabel(iso, today) {
 function entryHtml(e, ctx) {
   const cross = crossEntry(e, ctx);
   const ok = cross.filter((c) => c.bought);
-  const no = cross.filter((c) => !c.bought);
+  const told = cross.filter((c) => !c.bought && c.why);
+  const no = cross.filter((c) => !c.bought && !c.why);
   const names = e.dishes.map((d) => `${esc(d.name)}${d.place === "calle" ? " (calle)" : d.leftover ? " (sobras)" : ""}`).join(", ");
   return `
     <div style="padding:7px 0;border-top:1px solid rgba(255,255,255,0.07);">
@@ -41,7 +42,15 @@ function entryHtml(e, ctx) {
         <button class="iconBtn" data-ws-del="${esc(e.id)}" title="Borrar esta comida" aria-label="Borrar esta comida" style="width:26px;height:26px;font-size:11px;color:#f87171;">✕</button>
       </div>
       ${ok.length ? `<div style="${small}margin-top:3px;">🧺 De tus compras: ${ok.map((c) => `${esc(c.name)} (${c.daysBefore === 0 ? "ese día" : `${c.daysBefore} d antes`})`).join(", ")}</div>` : ""}
-      ${no.length ? `<div style="font-size:11px;color:#fde68a;margin-top:3px;">No encuentro la compra de: ${no.map((c) => esc(c.name)).join(", ")}</div>` : ""}
+      ${told.map((c) => `<div style="${small}margin-top:4px;">${c.why === "regalo" ? "🎁" : "🏠"} ${esc(c.name)}: ${c.why === "regalo" ? "se lo dieron" : "ya lo tenían"} <button class="btn ghost" data-ws-why="${esc(e.id)}" data-ing="${esc(c.name)}" data-why="" aria-label="Deshacer lo de ${esc(c.name)}" style="font-size:11px;padding:3px 8px;">Deshacer</button></div>`).join("")}
+      ${no.length ? `<div style="font-size:11.5px;color:#fde68a;margin-top:7px;">No encuentro la compra de:</div>
+        ${no.map((c) => `
+        <div style="margin-top:5px;">
+          <div style="font-size:12px;font-weight:600;">${esc(c.name)}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:3px;">
+            ${[["olvide", "🧾 Olvidé anotarla"], ["tenia", "🏠 Ya lo tenía"], ["regalo", "🎁 Me lo dieron"]].map(([w, l]) => `<button class="btn ghost" data-ws-why="${esc(e.id)}" data-ing="${esc(c.name)}" data-why="${w}" style="font-size:11.5px;padding:6px 9px;">${l}</button>`).join("")}
+          </div>
+        </div>`).join("")}` : ""}
     </div>`;
 }
 
@@ -163,7 +172,7 @@ export function renderWeekStandardCard(state, { today }) {
     </details>`;
 }
 
-export function wireWeekStandardCard(root, { view, openList }) {
+export function wireWeekStandardCard(root, { view, openList, openForgotten }) {
   const card = root.querySelector("#wsCard");
   if (!card) return;
   const set = (patch) => { saveUi({ ...loadUi(), ...patch }); view(); };
@@ -174,6 +183,15 @@ export function wireWeekStandardCard(root, { view, openList }) {
   on("data-ws-cell", (v) => set({ pick: loadUi().pick === v ? "" : v }));
   on("data-ws-set", (id, b) => { saveEaten(setDishPerWeek(loadEaten(), id, Number(b.dataset.n))); view(); });
   on("data-ws-del", (id) => { saveEaten(removeEaten(loadEaten(), id)); view(); });
+  on("data-ws-why", (id, b) => {
+    const { ing, why } = b.dataset;
+    const log = loadEaten();
+    const entry = log.entries.find((e) => e.id === id);
+    if (!entry) return;
+    if (why === "olvide") { openForgotten(ing, entry.date); return; }
+    saveEaten(setIngredientSource(log, id, ing, why));
+    view();
+  });
   // Lleva al cuadro del Chef con el día y la comida ya escritos
   on("data-ws-note", (v) => {
     const [iso, meal] = v.split("|");
