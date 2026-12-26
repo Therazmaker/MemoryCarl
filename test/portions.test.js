@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyPortions, cleanEaters, editPortion, rememberPortions, learnedUse, missingSizes, onlyUsual, saysUsual, usualMeal, costOf } from "../src/shopping/portions.js";
+import { applyPortions, cleanEaters, editPortion, editCost, rememberPortions, learnedUse, missingSizes, onlyUsual, saysUsual, usualMeal, costOf } from "../src/shopping/portions.js";
 import { addEaten, mergeEaten, normalizeLog, buildWeeklyList } from "../src/shopping/eatenLog.js";
-import { parseBreakdown, buildBreakdownContext } from "../src/shopping/homeRecipes.js";
+import { recipeTotals, parseBreakdown, buildBreakdownContext } from "../src/shopping/homeRecipes.js";
 import { upsertVersion } from "../src/shopping/productVersions.js";
 
 const products = () => {
@@ -123,4 +123,21 @@ test("costo: ml y gramos valen igual, y sin tamaño no se inventa", () => {
   upsertVersion(k, { size: "300 ml", price: 6 });
   assert.equal(costOf(k, 15, "g"), 0.3);
   assert.deepEqual(buildBreakdownContext({ text: "x", eaten: true, recipes: [], habits: {}, usual: { desayuno: [] } }).lo_de_siempre, { desayuno: [] });
+});
+
+test("pan y medio: el costo por pan sale de 1.5", () => {
+  const [a] = breakfast(products());
+  a.eaters = [{ who: "Yo", n: 1.5 }];
+  const d = applyPortions(a, { products: products() });
+  assert.equal(d.portions, 1.5);
+  assert.equal(addEaten(null, { date: dayIso(1), dishes: [d] }).log.entries[0].dishes[0].portions, 1.5);
+  assert.equal(recipeTotals([{ cost: 3 }], 1.5).perPortion, 2);
+});
+
+test("el costo corregido a mano no se pierde al cambiar cuántos comieron", () => {
+  const [a] = breakfast(products());
+  a.ingredients[1].cost = 4;
+  editCost(a, 1);
+  a.eaters[1].n = 1;
+  assert.equal(applyPortions(a, { products: products() }).ingredients[1].cost, 3);
 });

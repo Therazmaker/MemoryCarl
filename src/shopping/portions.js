@@ -131,7 +131,7 @@ export function applyPortions(dish, { log = null, products = [], use = new Map()
     const unitCost = i.unitCost ?? round2((Number(i.cost) || 0) / (Number(i.forUnits) || units));
     if (i.whole) {
       const n = round1((i.base || 1) * units);
-      return { ...i, qty: `${n} u`, unitCost, forUnits: units, cost: costOf(p, n, "u") ?? round2(unitCost * units), how: "" };
+      return { ...i, qty: `${n} u`, unitCost, forUnits: units, cost: (i.costByHand ? null : costOf(p, n, "u")) ?? round2(unitCost * units), how: "" };
     }
     const mine = Number(manual[portionKey(i.name, dish.unit)]?.g) || 0;
     const known = isBread(dish.unit) ? PER_BREAD.find(([re]) => re.test(normName(i.name)))?.[1] : 0;
@@ -140,9 +140,9 @@ export function applyPortions(dish, { log = null, products = [], use = new Map()
     const learned = p ? use.get(p.id) : null;
     const per = i.edited ? Number(i.per) || base : mine || round1(base * (learned?.factor || 1));
     const g = round1(per * units);
-    return { ...i, base, per, qty: `${g} g`, unitCost, forUnits: units, cost: costOf(p, g, "g") ?? round2(unitCost * units), how: i.edited || mine ? "tuyo" : learned ? "aprendido" : "aprox" };
+    return { ...i, base, per, qty: `${g} g`, unitCost, forUnits: units, cost: (i.costByHand ? null : costOf(p, g, "g")) ?? round2(unitCost * units), how: i.edited || mine ? "tuyo" : learned ? "aprendido" : "aprox" };
   });
-  return { ...dish, portions: Math.max(1, Math.round(units)), ingredients };
+  return { ...dish, portions: units, ingredients };
 }
 
 /** El usuario escribió la cantidad total de un ingrediente: de ahí sale lo suyo por cada uno. */
@@ -154,6 +154,14 @@ export function editPortion(dish, index) {
   i.per = round1((kg * 1000) / units);
   i.base = i.base || i.per;
   i.edited = true;
+}
+
+/** El usuario corrigió el costo: si después cambia cuántos comieron, se reparte su costo y no el calculado. */
+export function editCost(dish, index) {
+  const i = dish.ingredients?.[index];
+  if (!i?.each) return;
+  i.unitCost = (Number(i.cost) || 0) / (unitsOf(dish) || Number(dish.portions) || 1);
+  i.costByHand = true;
 }
 
 /** Al guardar: lo corregido a mano queda como la medida de esa casa. */
@@ -233,7 +241,7 @@ export function usualMeal(log, meal, opts = {}) {
       out.set(d.key, {
         name: last.name, mealType: meal, portions: last.portions, place: last.place, ...(last.leftover ? { leftover: true } : {}), ...(last.unit ? { unit: last.unit } : {}), eaters: [],
         // La cantidad se vuelve a calcular: la medida pudo cambiar desde entonces
-        ingredients: (last.ingredients || []).map(({ per: _p, how: _h, edited: _e, ...i }) => ({ ...i, ...(i.each && units ? { forUnits: units } : {}) })), assumptions: [],
+        ingredients: (last.ingredients || []).map(({ per: _p, how: _h, edited: _e, costByHand: _c, ...i }) => ({ ...i, ...(i.each && units ? { forUnits: units } : {}) })), assumptions: [],
       });
     }
     if (who) out.get(d.key).eaters.push({ who, n: d.n });

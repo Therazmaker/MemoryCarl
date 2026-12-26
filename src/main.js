@@ -96,7 +96,7 @@ import { generateDailyBriefing, buildDailyFlowContext, computeDailyLiquidity, ge
 import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
 import { renderBasket, wireBasket, pushWeeklyList, pushForgottenPurchase } from "./shopping/basket-ui.js?v=2144";
-import { applyPortions, editPortion, rememberPortions, learnedUse, cleanEaters, personName, eatersText, missingSizes, saysUsual, onlyUsual, usualMeal, usualByPerson } from "./shopping/portions.js?v=2144";
+import { applyPortions, editPortion, editCost, rememberPortions, learnedUse, cleanEaters, personName, eatersText, missingSizes, saysUsual, onlyUsual, usualMeal, usualByPerson } from "./shopping/portions.js?v=2144";
 import { MISSING_KEY } from "./shopping/missingList.js?v=2143";
 import { allPurchases, looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2144";
 import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2144";
@@ -17558,6 +17558,7 @@ function wireMealBreakdownCard(root){
       const ing = dish.ingredients[Number(el.dataset.mbIng)];
       if (!ing) return;
       ing[f] = f === "cost" ? Math.max(0, Number(el.value) || 0) : el.value.trim();
+      if (f === "cost") editCost(dish, Number(el.dataset.mbIng));
       if (f === "qty" && ing.each) { editPortion(dish, Number(el.dataset.mbIng)); d.dishes = mbPortions(d.dishes); }
     } else {
       dish[f] = f === "portions" ? Math.max(1, Math.round(Number(el.value) || 1)) : el.value.trim();

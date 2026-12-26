@@ -95,7 +95,7 @@ export function addEaten(log, { date, text = "", dishes = [] }, { now = Date.now
       name: String(d.name).trim(),
       key: normName(d.name),
       recipeId: d.recipeId || "",
-      portions: Math.max(1, Math.round(Number(d.portions) || 1)),
+      portions: d.eaters?.length && Number(d.portions) > 0 ? round2(d.portions) : Math.max(1, Math.round(Number(d.portions) || 1)),
       place: d.place === "calle" ? "calle" : "casa",
       ...(d.leftover ? { leftover: true } : {}),
       ...(d.eaters?.length ? { eaters: d.eaters.map((x) => ({ who: String(x.who), n: Number(x.n) || 1 })), unit: String(d.unit || "") } : {}),

@@ -90,7 +90,7 @@ export function learnCorrections(proposed = [], final = [], habits = loadHabits(
 
 export function recipeTotals(ingredients = [], portions = 1) {
   const total = round2(ingredients.reduce((s, i) => s + (Number(i.cost) || 0), 0));
-  const p = Math.max(1, Number(portions) || 1);
+  const p = Number(portions) > 0 ? Number(portions) : 1; // pan y medio son 1.5
   return { total, perPortion: round2(total / p) };
 }
 
@@ -107,7 +107,7 @@ export function saveRecipeFromDish(dish, { proposed = null, now = Date.now(), ea
     cost: Math.max(0, round2(i.cost)),
     kind: ING_KINDS[i.kind] ? i.kind : "base",
   }));
-  const portions = Math.max(1, Math.round(Number(dish.portions) || 1));
+  const portions = dish.eaters?.length && Number(dish.portions) > 0 ? round2(dish.portions) : Math.max(1, Math.round(Number(dish.portions) || 1));
   const { total, perPortion } = recipeTotals(ingredients, portions);
   const existing = recipes.find((r) => r.key === key);
   const recipe = {
