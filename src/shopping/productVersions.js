@@ -15,7 +15,7 @@
  * `gone` para que la nube no la devuelva. `product.mergedFrom` recuerda los productos que se unieron.
  */
 
-import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2151";
+import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2152";
 import { classifyProductName } from "./productGroups.js";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;

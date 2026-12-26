@@ -11,7 +11,7 @@
  * La receta guardada manda: si vuelve a decir el mismo plato, se usa su versión.
  */
 
-import { usualVersion, normalizeSize, sizeLabel, piecesIn, piecePrice } from "./productVersions.js?v=2151";
+import { usualVersion, normalizeSize, sizeLabel, piecesIn, piecePrice } from "./productVersions.js?v=2152";
 import { claudeCallParams, claudeReplyText } from "../services/claudeModels.js";
 
 export const RECIPE_MODEL = "claude-haiku-5-5";

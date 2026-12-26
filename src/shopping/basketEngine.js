@@ -11,9 +11,9 @@
  * No toca localStorage ni la red.
  */
 
-import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2151";
-import { cleanPasted } from "./receiptReader.js?v=2151";
-import { withMergedIds, identify, unitPriceAt, normalizeSize, takePieces, joinDetails } from "./productVersions.js?v=2151";
+import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2152";
+import { cleanPasted } from "./receiptReader.js?v=2152";
+import { withMergedIds, identify, unitPriceAt, normalizeSize, takePieces, joinDetails } from "./productVersions.js?v=2152";
 
 export { norm, matchProduct, isWeighed, isLoose };
 
@@ -226,7 +226,7 @@ const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
  * @returns {Map<string, object>} clave → { key, name, productId, category, purchases, intervalDays,
  *   avgQty, lastPrice, lastDate, daysSince, dueInDays, status, confidence, regularity, buyers }
  */
-export function learnRhythm(history = [], { now = new Date(), products = [] } = {}) {
+export function learnRhythm(history = [], { now = new Date(), products = [], had = new Map() } = {}) {
   const byKey = new Map();
   const productById = new Map(products.map((p) => [p.id, p]));
   for (const entry of withMergedIds(history || [], products)) {
@@ -270,7 +270,14 @@ export function learnRhythm(history = [], { now = new Date(), products = [] } = 
     }
     const list = [...days.values()].sort((a, b) => a.t - b.t);
     const intervals = [];
-    for (let i = 1; i < list.length; i++) intervals.push((list[i].t - list[i - 1].t) / DAY);
+    // Si entre dos compras dijeron «Ya tengo», ese tiempo no dice cada cuánto lo compran
+    const said = (had.get(g.productId) || []).map((d) => toDay(d)?.getTime());
+    let skipped = 0;
+    let skips = 0;
+    for (let i = 1; i < list.length; i++) {
+      const span = (list[i].t - list[i - 1].t) / DAY;
+      if (said.some((t) => t >= list[i - 1].t && t < list[i].t)) { skipped += span; skips++; } else intervals.push(span);
+    }
     const intervalDays = intervals.length ? Math.max(1, Math.round(median(intervals))) : null;
     const mean = intervals.length ? intervals.reduce((a, b) => a + b, 0) / intervals.length : 0;
     const sd = intervals.length > 1 ? Math.sqrt(intervals.reduce((s, x) => s + (x - mean) ** 2, 0) / intervals.length) : 0;
@@ -294,6 +301,7 @@ export function learnRhythm(history = [], { now = new Date(), products = [] } = 
       essential: Boolean(product?.essential),
       purchases: list.length,
       intervalDays,
+      ...(skips && intervalDays ? { pausedDays: Math.max(0, Math.round(skipped - skips * intervalDays)) } : {}),
       avgQty: round2(list.reduce((s, b) => s + b.qty, 0) / list.length),
       lastPrice: round2(lastPrice),
       lastDate: new Date(last.t).toISOString().slice(0, 10),
@@ -397,6 +405,9 @@ export function analyzeList(parsed = [], { products = [], rhythm = new Map(), st
     if (isTreat(product || stat)) {
       group = "gusto";
       reason = "Es un gusto";
+    } else if (stat?.home) {
+      group = "espera";
+      reason = "Dijiste que ya tienes";
     } else if (stat?.intervalDays && stat.confidence !== "baja" && stat.daysSince < stat.intervalDays * 0.6) {
       group = "espera";
       reason = `Compraron hace ${stat.daysSince} día${stat.daysSince === 1 ? "" : "s"}; suelen comprarlo cada ${stat.intervalDays} días`;

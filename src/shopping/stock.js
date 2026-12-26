@@ -8,9 +8,9 @@
  *   - Lo que el usuario corrige a mano manda, y desde ahí se sigue contando.
  */
 
-import { normalizeLog, productOf, parseQty, daysBetween, allPurchases } from "./eatenLog.js?v=2151";
-import { isWeighed, isLoose } from "./productMatch.js?v=2151";
-import { findVersion, usualVersion, piecesIn, pieceGrams } from "./productVersions.js?v=2151";
+import { normalizeLog, productOf, parseQty, daysBetween, allPurchases } from "./eatenLog.js?v=2152";
+import { isWeighed, isLoose } from "./productMatch.js?v=2152";
+import { findVersion, usualVersion, piecesIn, pieceGrams } from "./productVersions.js?v=2152";
 
 const round1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
 /** Sin nada anotado, después de estos días ya no se puede asegurar cuántas quedan. */

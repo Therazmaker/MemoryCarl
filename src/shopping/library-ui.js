@@ -6,19 +6,20 @@
  * ctx = { state, persist, toast, uid, onChange }
  */
 
-import { PICS, UI } from "./productIconData.js?v=2151";
+import { PICS, UI } from "./productIconData.js?v=2152";
 import {
   pictureOf, groupPicture, groupTint, libraryStats, lastPriceChange, wentUp, pricePoints, chartsPaid, hasSizes, reviewReasons, selectProducts, groupSections,
   agoText, priceUnit, formValues, applyForm, purchasesWithoutKg, fixPurchases, solesAsKilos, noBrand, fold,
-} from "./libraryView.js?v=2151";
+} from "./libraryView.js?v=2152";
 import { PRODUCT_GROUPS, classifyProductName } from "./productGroups.js";
-import { isWeighed, isLoose } from "./productMatch.js?v=2151";
-import { liveVersions, usualVersion, versionLabel, comparePrice, bestValue, sizeLabel, typedSize, storeKey, piecesIn, piecePrice, untaggedGroups, assignPurchases } from "./productVersions.js?v=2151";
-import { openVersions, openJoin, openJoinPicker, repeatedCardHtml, repeatedGroups, handleLibraryClick } from "./productVersions-ui.js?v=2151";
-import { loadEaten, saveEaten, allPurchases } from "./eatenLog.js?v=2151";
-import { lastGrams } from "./portions.js?v=2151";
-import { stockBook, setLeft, leftText } from "./stock.js?v=2151";
-import { MISSING_KEY, normalizeMissing } from "./missingList.js?v=2151";
+import { isWeighed, isLoose } from "./productMatch.js?v=2152";
+import { liveVersions, usualVersion, versionLabel, comparePrice, bestValue, sizeLabel, typedSize, storeKey, piecesIn, piecePrice, untaggedGroups, assignPurchases } from "./productVersions.js?v=2152";
+import { openVersions, openJoin, openJoinPicker, repeatedCardHtml, repeatedGroups, handleLibraryClick } from "./productVersions-ui.js?v=2152";
+import { loadEaten, saveEaten, allPurchases } from "./eatenLog.js?v=2152";
+import { lastGrams } from "./portions.js?v=2152";
+import { stockBook, setLeft, leftText } from "./stock.js?v=2152";
+import { markHave, clearHave } from "./atHome.js?v=2152";
+import { MISSING_KEY, normalizeMissing } from "./missingList.js?v=2152";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (n) => `S/ ${(Number(n) || 0).toFixed(2)}`;
@@ -198,7 +199,7 @@ export function mountShelf(host, ctx) {
   function render({ recount = true } = {}) {
     const all = products();
     if (recount) {
-      stats = libraryStats(all, ctx.state.shoppingHistory || []);
+      stats = libraryStats(all, ctx.state.shoppingHistory || [], { log: loadEaten() });
       const book = bookOf(ctx.state);
       pieces = new Map(all.map((p) => [p.id, book.of(p)]).filter(([, s]) => s?.sure && (s.byHand || s.left < s.from)).map(([id, s]) => [id, leftText(s).replace(/^./, (c) => c.toUpperCase())]));
     }
@@ -409,7 +410,7 @@ export function openProduct(id, ctx) {
   const draw = () => {
     const p = get();
     if (!p) { panel.close(); return; }
-    const s = libraryStats(ctx.state.products, ctx.state.shoppingHistory || []).get(id) || {};
+    const s = libraryStats(ctx.state.products, ctx.state.shoppingHistory || [], { log: loadEaten() }).get(id) || {};
     const change = lastPriceChange(p, { totals: s.totals });
     const vs = liveVersions(p).sort((a, b) => (Number(b.bought) || 0) - (Number(a.bought) || 0));
     const why = reviewReasons(p);
@@ -424,6 +425,9 @@ export function openProduct(id, ctx) {
     const stores = sizes && vs.length === 1 ? own(vs[0]).stores : s.stores || [];
     const paid = chartsPaid(p) ? s.paid || [] : [];
     const showPaid = paid.length > 1 && Boolean(window.Chart);
+    const day = s.home ? dayMonth(`${s.home.until}T12:00:00`) : "";
+    const homeHtml = s.home ? `<div class="libHave"><span><b>Ya tienes</b><small>Te aviso de nuevo el ${day}</small></span><button class="btn ghost" data-do="unhave">Avísame ya</button></div>`
+      : s.due ? `<div class="libHave"><span><b>Suele tocar comprarlo</b><small>Si ya hay en casa, dejo de avisarte</small></span><button class="btn" data-do="have">${ico("check")}Ya tengo</button></div>` : "";
     const next = s.dueInDays == null ? "" : s.dueInDays <= 0 ? "ya suele tocar" : `toca en ${plural(s.dueInDays, "día", "días")}`;
     body.innerHTML = `
       <div class="libHero" style="${tint(p.category)}">
@@ -435,6 +439,7 @@ export function openProduct(id, ctx) {
       <div class="libBig">${priceHtml(p)}${change ? `<span class="libChange ${change.to > change.from ? "up" : "down"}">${ico(change.to > change.from ? "trending-up" : "trending-down")}${change.to > change.from ? "Subió" : "Bajó"} ${Math.abs(change.percent)}%<small>antes ${money(change.from)}</small></span>` : ""}</div>
       ${why.length ? `<p class="libNote">${ico("sparkles")}<span><b>${why.map(esc).join(" · ")}.</b> Complétalo en Editar.</span></p>` : ""}
       <div class="libActs"><button class="btn primary" data-do="edit">${ico("pencil")}Editar</button><button class="btn" data-do="miss">${ico("shopping-basket")}Hace falta</button><button class="btn" data-do="join">${ico("link")}Unir</button></div>
+      ${homeHtml}
       ${stockHtml(p)}
       <dl class="libFacts">
         <div><dt>Última compra</dt><dd>${s.daysSince == null ? "Ninguna" : agoText(s.daysSince)}</dd><small>${plural(s.buys || 0, "compra", "compras")}</small></div>
@@ -481,6 +486,11 @@ export function openProduct(id, ctx) {
     else if (what === "versions") openVersions(id, inner);
     else if (what === "sort") openSizeSort(id, inner);
     else if (what === "join") openJoinPicker(id, inner);
+    else if (what === "have" || what === "unhave") {
+      saveEaten((what === "have" ? markHave : clearHave)(loadEaten(), p, { today: localDay() }));
+      ctx.persist();
+      inner.refresh();
+    }
     else if (what === "miss") noteMissing([p.name], ctx);
     else if (what === "group") openGroups(p.category, (g) => { p.category = g; ctx.persist(); inner.refresh(); ctx.toast?.(`${p.name} va en ${g}`); });
   });

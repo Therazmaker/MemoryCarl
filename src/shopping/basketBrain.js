@@ -10,7 +10,7 @@
  */
 
 import { DEFAULT_GEMINI_MODEL, resolveGeminiModel, geminiThinkingConfig } from "../ai/geminiModels.js";
-import { liveVersions, versionLabel, normalizeSize } from "./productVersions.js?v=2151";
+import { liveVersions, versionLabel, normalizeSize } from "./productVersions.js?v=2152";
 import { GROUP_IDS, classifyProductName } from "./productGroups.js";
 
 export const BRAIN_INTENTS = ["compra", "lista", "me_alcanza", "rutina", "pregunta"];
@@ -26,7 +26,7 @@ export function brainContext({ products = [], rhythm = new Map(), runway = null,
   const lib = (products || []).filter((p) => p && p.name).slice(0, 400)
     .map((p) => `${p.id}|${str(p.name, 60)}|${Number(p.price) || 0}|${/kg|kilo/i.test(String(p.unit || "")) ? "kg" : (p.unit || "u")}|${str(p.category, 30)}${liveVersions(p).length ? `|${liveVersions(p).slice(0, 8).map((v) => `${versionLabel(v)} ${Number(v.price) || 0}`).join("; ")}` : ""}`).join("\n");
   const due = [...(rhythm?.values?.() || [])].filter((s) => s.intervalDays).sort((a, b) => (a.dueInDays ?? 99) - (b.dueInDays ?? 99)).slice(0, 25)
-    .map((s) => `${s.name}: cada ~${s.intervalDays} días, última hace ${s.daysSince} días${s.dueInDays <= 0 ? " (ya toca)" : ""}`).join("\n");
+    .map((s) => `${s.name}: cada ~${s.intervalDays} días, última hace ${s.daysSince} días${s.home ? " (dijo que ya tiene en casa: no hace falta)" : s.dueInDays <= 0 ? " (ya toca)" : ""}`).join("\n");
   const rw = runway
     ? `Caja ${money(runway.cash)}; próximo cobro ${runway.payday?.label} (faltan ${runway.payday?.daysLeft} días); pagos antes del cobro ${money(runway.pending)}; libre ${money(runway.free)}; comida de casa hasta el cobro ~${money(runway.homeFoodNeed)}; rutinas apartadas ${money(runway.routine?.total)}; extra para lo demás ${money(runway.extra)}.`
     : "Sin datos de Finanzas.";
