@@ -129,6 +129,7 @@ import { applyChatNote, applyPersonNew } from "./chat/chatNotes.js";
 import { renderTrackerVitalClosetWidget, wireTrackerVitalClosetWidget } from "./services/closetUi.js";
 import { renderDailyScalesCard, wireDailyScalesCard } from "./scales/dailyScales-ui.js";
 import { setDayScales } from "./scales/dailyScalesStore.js";
+import { lastNights, renderSleepMoons, wireSleepMoons, resetSleepMoons } from "./sleep/sleepMoons.js?v=2154";
 import {
   MEAL_SLOTS,
   DAYS_OF_WEEK,
@@ -5180,7 +5181,7 @@ const btnExport = root.querySelector("#btnExport");
   if(syncLbl) syncLbl.textContent = syncCfgLabelText();
 
   wireActions(root);
-  if(state.tab==="home") wireHome(root);
+  if(state.tab==="home") wireHome(root); else resetSleepMoons();
   if(state.tab==="house") wireHouse(root);
 	  if(state.tab==="calendar") wireCalendar(root);
   if(state.tab==="insights") wireInsights(root);
@@ -7503,96 +7504,6 @@ function getSleepSeries(days=7){
 }
 
 
-function getSleepWeekSeries(){
-  // Current week view (Sunday..Saturday) so bars match D L M M J V S
-  const today = new Date();
-  const start = new Date(today);
-  // JS getDay(): 0=Sun..6=Sat
-  start.setDate(today.getDate() - today.getDay());
-
-  const dates = Array.from({length:7}, (_,i)=>{
-    const d = new Date(start);
-    d.setDate(start.getDate()+i);
-    return isoDate(d);
-  });
-
-  const map = new Map();
-  const log = (state.sleepLog || []).map(normalizeSleepEntry).filter(Boolean);
-  for(const e of log){
-    map.set(e.date, (map.get(e.date)||0) + e.totalMinutes);
-  }
-
-  const items = dates.map(date => ({ date, minutes: map.get(date)||0 }));
-  // Keep chart readable vs an 8h baseline
-  const maxMinutes = Math.max(60, ...items.map(x=>x.minutes), 8*60);
-
-  // Average only over recorded nights in this 7-day window (ignore zeros)
-  const recorded = items.filter(x=>x.minutes > 0);
-  const avgMinutes = recorded.length ? (recorded.reduce((s,x)=>s+x.minutes,0) / recorded.length) : 0;
-
-  // "Última noche" = yesterday if present, else most recent recorded night up to today
-  const todayIso = isoDate(today);
-  const y = new Date(today); y.setDate(today.getDate()-1);
-  const yIso = isoDate(y);
-  let lastMinutes = map.get(yIso) || 0;
-
-  if(!lastMinutes){
-    // find latest recorded entry within the window up to today
-    for(let i=items.length-1;i>=0;i--){
-      if(items[i].date <= todayIso && items[i].minutes > 0){
-        lastMinutes = items[i].minutes;
-        break;
-      }
-    }
-  }
-
-  return { items, maxMinutes, avgMinutes, lastMinutes };
-}
-
-
-
-
-function renderSleepBars(series){
-  const items = series?.items || [];
-  const maxM = series?.maxMinutes || 480;
-  const avgH = (series?.avgMinutes || 0) / 60;
-  const lastH = (series?.lastMinutes || 0) / 60;
-
-  const qualityIcon = avgH >= 7 ? "✦" : (avgH >= 5.5 ? "◈" : "◇");
-  const qualityLabel = avgH >= 7 ? "Bien" : (avgH >= 5.5 ? "Regular" : "Bajo");
-
-  const dayLetters = ["D","L","M","M","J","V","S"];
-
-  const maxBarH = 52, minBarH = 4;
-
-  const cols = items.map((x) => {
-    const ratio = maxM > 0 ? Math.max(0, Math.min(1, x.minutes / maxM)) : 0;
-    const barH = x.minutes > 0 ? Math.round(minBarH + ratio * (maxBarH - minBarH)) : minBarH;
-    const hrs = (x.minutes / 60).toFixed(1);
-    const d = new Date(x.date + "T00:00:00");
-    const ch = dayLetters[d.getDay()] || "·";
-    const isEmpty = x.minutes === 0;
-    const isGood = x.minutes >= 7 * 60;
-    return `
-      <div class="djp-sc-col" title="${escapeHtml(x.date)} · ${escapeHtml(hrs)}h">
-        <div class="djp-sc-bar ${isEmpty ? "empty" : isGood ? "good" : ""}" style="--bh:${barH}px"></div>
-        <div class="djp-sc-lbl">${escapeHtml(ch)}</div>
-      </div>
-    `;
-  }).join("");
-
-  return `
-    <div class="djp-sc-meta">
-      <div class="djp-sc-big">${escapeHtml(lastH > 0 ? lastH.toFixed(1) : "0.0")}<span class="djp-sc-unit">h</span></div>
-      <div class="djp-sc-meta-right">
-        <div class="djp-sc-badge ${avgH >= 7 ? "good" : avgH >= 5.5 ? "mid" : "low"}">${qualityIcon} ${qualityLabel}</div>
-        <div class="djp-sc-avg">Prom ${escapeHtml(avgH.toFixed(1))}h / noche</div>
-      </div>
-    </div>
-    <div class="djp-sc-chart">${cols || `<div class="djp-sc-empty">Sin datos esta semana</div>`}</div>
-  `;
-}
-
 function getMusicDisplay(){
   const playerState = musicEngine ? musicEngine.getState() : null;
   if (playerState && playerState.currentTrack) {
@@ -8908,9 +8819,6 @@ function viewHome(){
 
 
 
-const sleepSeries = getSleepWeekSeries();
-const sleepBars = renderSleepBars(sleepSeries);
-
   // Daily Flow Context & Briefing Cache
   const dailyFlowCtx = buildDailyFlowContext(state, now);
   const cachedBriefing = (function(){
@@ -8995,17 +8903,7 @@ const sleepBars = renderSleepBars(sleepSeries);
     ${renderDailyScalesCard(dailyScalesCtx())}
 
     <div class="homeGrid">
-      <section class="card homeCard" id="homeSleepCard">
-        <div class="cardTop">
-          <div>
-            <h2 class="cardTitle">🌙 Sueño</h2>
-            <div class="small">7 días</div>
-          </div>
-          <button class="iconBtn" id="btnAddSleep" title="Registrar sueño">＋</button>
-        </div>
-        <div class="hr"></div>
-        ${sleepBars}
-      </section>
+      ${renderSleepMoons(lastNights((state.sleepLog || []).map(normalizeSleepEntry).filter(Boolean), isoDate))}
       ${renderTarotWidget()}
 
       <section class="card homeCard homeMoodCard" id="homeMoodCard">
@@ -10382,7 +10280,12 @@ function wireHome(root){
   const btnSleep = root.querySelector("#btnAddSleep");
   if(btnSleep) btnSleep.addEventListener("click", ()=>openSleepEntryModal());
   const sleepCard = root.querySelector("#homeSleepCard");
-  if(sleepCard) sleepCard.addEventListener("click", (e)=>{ if(e.target && e.target.closest("#btnAddSleep")) return; openSleepHistory(); });
+  if(sleepCard) sleepCard.addEventListener("click", (e)=>{ 
+    if(e.target?.closest("#btnAddSleep")) return;
+    if(e.target?.closest("[data-slm-add]")){ openSleepEntryModal(); return; }
+    openSleepHistory();
+  });
+  wireSleepMoons(root);
 
   // Navegar a la página de Tarot al tocar la card del Home
   const tarotCard = root.querySelector("#homeTarotCard");
