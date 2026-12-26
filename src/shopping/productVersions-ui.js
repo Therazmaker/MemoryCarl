@@ -3,9 +3,9 @@
  * MemoryCarl · Compras
  */
 
-import { liveVersions, versionLabel, sizeLabel, typedSize, usualVersion, comparePrice, bestValue, upsertVersion, editVersion, removeVersion, syncUsual, joinProducts, splitVersion, canJoin, repeatedProducts, versionFromName, generalName } from "./productVersions.js?v=2148";
-import { keyWords } from "./productMatch.js?v=2148";
-import { VERSION_CSS } from "./versionPicker.js?v=2148";
+import { liveVersions, versionLabel, sizeLabel, typedSize, usualVersion, comparePrice, bestValue, upsertVersion, editVersion, removeVersion, syncUsual, joinProducts, splitVersion, canJoin, repeatedProducts, versionFromName, generalName } from "./productVersions.js?v=2149";
+import { keyWords } from "./productMatch.js?v=2149";
+import { VERSION_CSS } from "./versionPicker.js?v=2149";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (n) => `S/ ${(Number(n) || 0).toFixed(2)}`;
