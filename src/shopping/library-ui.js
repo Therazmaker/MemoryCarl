@@ -6,16 +6,19 @@
  * ctx = { state, persist, toast, uid, onChange }
  */
 
-import { PICS, UI } from "./productIconData.js?v=2149";
+import { PICS, UI } from "./productIconData.js?v=2150";
 import {
   pictureOf, groupPicture, groupTint, libraryStats, lastPriceChange, wentUp, pricePoints, chartsPaid, reviewReasons, selectProducts, groupSections,
   agoText, priceUnit, formValues, applyForm, purchasesWithoutKg, fixPurchases, solesAsKilos, noBrand, fold,
-} from "./libraryView.js?v=2149";
+} from "./libraryView.js?v=2150";
 import { PRODUCT_GROUPS, classifyProductName } from "./productGroups.js";
-import { isWeighed } from "./productMatch.js?v=2149";
-import { liveVersions, usualVersion, versionLabel, comparePrice, bestValue, typedSize, storeKey } from "./productVersions.js?v=2149";
-import { openVersions, openJoin, openJoinPicker, repeatedCardHtml, repeatedGroups, handleLibraryClick } from "./productVersions-ui.js?v=2149";
-import { MISSING_KEY, normalizeMissing } from "./missingList.js?v=2149";
+import { isWeighed, isLoose } from "./productMatch.js?v=2150";
+import { liveVersions, usualVersion, versionLabel, comparePrice, bestValue, sizeLabel, typedSize, storeKey, piecesIn, piecePrice } from "./productVersions.js?v=2150";
+import { openVersions, openJoin, openJoinPicker, repeatedCardHtml, repeatedGroups, handleLibraryClick } from "./productVersions-ui.js?v=2150";
+import { loadEaten, saveEaten, allPurchases } from "./eatenLog.js?v=2150";
+import { lastGrams } from "./portions.js?v=2150";
+import { stockBook, setLeft, leftText } from "./stock.js?v=2150";
+import { MISSING_KEY, normalizeMissing } from "./missingList.js?v=2150";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (n) => `S/ ${(Number(n) || 0).toFixed(2)}`;
@@ -124,11 +127,16 @@ const kindText = (p) => {
   return vs.length > 1 ? `${vs.length} tipos` : vs.length ? versionLabel(vs[0]) : "";
 };
 
+const localDay = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const purchasesOf = (state) => allPurchases({ history: state.shoppingHistory || [], movements: state.financeLedger || [], products: state.products || [] });
+const bookOf = (state) => stockBook({ log: loadEaten(), products: state.products || [], purchases: purchasesOf(state), today: localDay() });
+
 /** El estante de productos. Devuelve { render }. */
 export function mountShelf(host, ctx) {
   const ui = { q: "", cat: "", focus: "", sort: "group", layout: "grid", ...loadView(), picked: null };
   const keep = () => { try { localStorage.setItem(VIEW_KEY, JSON.stringify({ sort: ui.sort, layout: ui.layout })); } catch (_e) { /* solo se pierde la vista */ } };
   let stats = new Map();
+  let pieces = new Map(); // piezas que quedan, solo de lo que se está contando
   let first = true;
   const products = () => ctx.state.products || [];
   const find = (id) => products().find((p) => p.id === id);
@@ -163,7 +171,7 @@ export function mountShelf(host, ctx) {
     const on = ui.picked?.has(p.id);
     const up = wentUp(p, { totals: s.totals });
     // En el estante cabe un dato: la marca o el tamaño y, si no tiene, cuándo se compró
-    const bits = [kindText(p), s.daysSince != null ? agoText(s.daysSince) : ""].filter(Boolean).slice(0, ui.layout === "grid" ? 1 : 2);
+    const bits = [pieces.get(p.id) || "", kindText(p), s.daysSince != null ? agoText(s.daysSince) : ""].filter(Boolean).slice(0, ui.layout === "grid" ? 1 : 2);
     return `<button class="libCard ${on ? "on" : ""}" data-p="${esc(p.id)}" style="${tint(p.category)}" ${ui.picked ? `aria-pressed="${Boolean(on)}"` : ""}>
       <span class="libTile">${pic(pictureOf(p))}${ui.picked ? `<i class="libTick">${on ? ico("check") : ""}</i>` : ""}</span>
       <span class="libName">${esc(p.name)}</span>
@@ -189,7 +197,11 @@ export function mountShelf(host, ctx) {
 
   function render({ recount = true } = {}) {
     const all = products();
-    if (recount) stats = libraryStats(all, ctx.state.shoppingHistory || []);
+    if (recount) {
+      stats = libraryStats(all, ctx.state.shoppingHistory || []);
+      const book = bookOf(ctx.state);
+      pieces = new Map(all.map((p) => [p.id, book.of(p)]).filter(([, s]) => s?.sure && (s.byHand || s.left < s.from)).map(([id, s]) => [id, leftText(s).replace(/^./, (c) => c.toUpperCase())]));
+    }
     if (ui.picked) for (const id of ui.picked) if (!find(id)) ui.picked.delete(id);
     const repeated = new Set(repeatedGroups(all).flatMap((g) => g.products.map((p) => p.id)));
     const count = (focus) => selectProducts(all, { focus, stats, repeated }).length;
@@ -312,6 +324,25 @@ export function openProduct(id, ctx) {
   const clear = () => { charts.forEach((c) => c.destroy()); charts = []; };
   const panel = openPanel("", { label: get().name, onClose: clear });
   const { body } = panel;
+  // Cuántas piezas quedan: sale de las compras y de lo que se le cuenta al Chef; aquí se corrige
+  const stockHtml = (p) => {
+    const s = bookOf(ctx.state).of(p);
+    if (!s) {
+      // Se compró pero no se sabe cuántas trae: se ofrece donde se suele contar
+      if (piecesIn(p) || isLoose(p) || !["Carnes", "Pollo", "Pescados y mariscos", "Lácteos y huevos", "Embutidos", "Panadería"].includes(p.category) || !purchasesOf(ctx.state).some((e) => e.items.some((it) => it.productId === p.id))) return "";
+      return `<button class="libPieces" data-do="pieces">${ico("puzzle")}<span><b>¿Trae varias piezas?</b><small>Dime cuántas y te digo cuántas van quedando</small></span></button>`;
+    }
+    const each = piecePrice(p);
+    const days = Math.round((new Date(`${localDay()}T12:00:00`) - new Date(`${s.since}T12:00:00`)) / 86400000);
+    const note = s.over ? "Anotaste más de las que había. Si quedan, corrígelo aquí."
+      : !s.sure ? `${s.byHand ? "Lo contaste" : "Lo compraste"} ${agoText(days)} y no has anotado que lo usaran. ¿Cuántas quedan?`
+        : `${s.byHand ? "Lo contaste" : "Última compra"} ${agoText(days)}${each ? ` · ${money(each)} cada una` : ""}`;
+    return `<section class="libBox libStock ${s.sure ? "" : "maybe"}"><h3>${ico("package-open")}Cuántas quedan</h3>
+      <div class="libCount2"><button type="button" class="libRound" data-left="-1" aria-label="Queda una menos" ${s.left > 0 ? "" : "disabled"}>−</button>
+        <output aria-live="polite"><b>${s.sure ? "" : "¿"}${s.left}${s.sure ? "" : "?"}</b>${s.from > s.left ? `<small>de ${s.from}</small>` : ""}</output>
+        <button type="button" class="libRound" data-left="1" aria-label="Queda una más">＋</button></div>
+      <p class="libSoft">${note}</p>${s.sure ? "" : `<div class="libMini"><button class="btn ghost" data-left="0">Sí, ${leftText({ left: s.left })}</button></div>`}</section>`;
+  };
   const draw = () => {
     const p = get();
     if (!p) { panel.close(); return; }
@@ -334,6 +365,7 @@ export function openProduct(id, ctx) {
       <div class="libBig">${priceHtml(p)}${change ? `<span class="libChange ${change.to > change.from ? "up" : "down"}">${ico(change.to > change.from ? "trending-up" : "trending-down")}${change.to > change.from ? "Subió" : "Bajó"} ${Math.abs(change.percent)}%<small>antes ${money(change.from)}</small></span>` : ""}</div>
       ${why.length ? `<p class="libNote">${ico("sparkles")}<span><b>${why.map(esc).join(" · ")}.</b> Complétalo en Editar.</span></p>` : ""}
       <div class="libActs"><button class="btn primary" data-do="edit">${ico("pencil")}Editar</button><button class="btn" data-do="miss">${ico("shopping-basket")}Hace falta</button><button class="btn" data-do="join">${ico("link")}Unir</button></div>
+      ${stockHtml(p)}
       <dl class="libFacts">
         <div><dt>Última compra</dt><dd>${s.daysSince == null ? "Ninguna" : agoText(s.daysSince)}</dd><small>${plural(s.buys || 0, "compra", "compras")}</small></div>
         <div><dt>Dura más o menos</dt><dd>${s.intervalDays ? plural(s.intervalDays, "día", "días") : "Aún no sé"}</dd><small>${next || "con 3 compras lo sé"}</small></div>
@@ -353,10 +385,24 @@ export function openProduct(id, ctx) {
   const inner = { ...ctx, refresh: () => { ctx.refresh?.(); draw(); } };
   body.addEventListener("click", (e) => {
     const p = get();
+    const step = e.target.closest("[data-left]");
+    if (step && p) {
+      const book = bookOf(ctx.state);
+      const now = book.of(p);
+      if (!now) return;
+      // 2.5 menos una es 1.5, pero nunca menos de cero
+      saveEaten(setLeft(loadEaten(), p, Math.max(0, now.left + Number(step.dataset.left)), { book, today: localDay() }));
+      ctx.persist();
+      const again = step.dataset.left;
+      inner.refresh();
+      body.querySelector(`[data-left="${again}"]:not([disabled])`)?.focus({ preventScroll: true });
+      return;
+    }
     const what = e.target.closest("[data-do]")?.dataset.do;
     if (!what || !p) return;
     if (what === "edit") openForm(p, inner);
     else if (what === "brand") openForm(p, { ...inner, focus: "brand" });
+    else if (what === "pieces") { if (liveVersions(p).length > 1) openVersions(id, inner); else openForm(p, { ...inner, focus: "pieces" }); }
     else if (what === "versions") openVersions(id, inner);
     else if (what === "join") openJoinPicker(id, inner);
     else if (what === "miss") noteMissing([p.name], ctx);
@@ -393,7 +439,9 @@ const options = (key, list, value) => `<div class="libSeg" role="group" data-seg
 
 /** Crear (product = null) o editar un producto. ctx.focus = campo donde empezar; ctx.name y ctx.category = con qué empezar. */
 export function openForm(product, ctx) {
-  const val = formValues(product);
+  // Por kilo no trae siempre las mismas: se pregunta por la última compra
+  const grams = isWeighed(product) ? lastGrams(product, purchasesOf(ctx.state)) : 0;
+  const val = formValues(product, { grams });
   if (!product) { val.name = ctx.name || ""; val.category = ctx.category || classifyProductName(val.name) || ""; }
   const many = liveVersions(product).length > 1;
   let chosen = Boolean(product?.category || ctx.category); // el grupo ya lo eligió alguien: no se adivina más
@@ -404,6 +452,7 @@ export function openForm(product, ctx) {
       <p class="libNote" data-twin hidden></p>
       ${many ? `<div class="libField">Marca y tamaño<button type="button" class="btn ghost" data-versions>${ico("tags")}Tiene ${liveVersions(product).length} tipos: verlos</button></div>`
     : `<div class="libTwo" data-brand-row><label>Marca<input class="input" name="brand" value="${esc(val.brand)}" placeholder="Laive" autocomplete="off"/></label><label>Tamaño<input class="input" name="size" value="${esc(val.size)}" placeholder="200 g, 1 L, 12 u" autocomplete="off"/></label></div>`}
+      ${many ? "" : `<label data-pieces-row><span data-pieces-label></span><input class="input" name="pieces" type="number" inputmode="numeric" step="1" min="0" value="${esc(val.pieces)}" placeholder="5" autocomplete="off"/><small data-pieces-help></small></label>`}
       <div class="libField">Cómo se compra${options("kind", KINDS, val.kind)}<small data-kind-help></small></div>
       <label><span data-price-label></span><span class="libSoles"><i>S/</i><input class="input" name="price" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(val.price)}" placeholder="0.00"/></span></label>
       <div data-kilo hidden></div>
@@ -450,6 +499,17 @@ export function openForm(product, ctx) {
     if (list) list.hidden = !fixing();
     form.querySelector("[data-save]").textContent = fixing() ? `Guardar y corregir ${old.length}` : product ? "Guardar" : "Agregar";
   };
+  const paintPieces = () => {
+    const row = form.querySelector("[data-pieces-row]");
+    if (!row) return;
+    const kg = val.kind === "kg";
+    // Suelto ya va por unidad, y «12 u» ya dice cuántas trae
+    row.hidden = val.kind === "loose" || (kg ? !grams : typedSize(f.size?.value)?.u === "u");
+    row.querySelector("[data-pieces-label]").textContent = kg ? `Piezas de la última compra (${sizeLabel({ n: grams, u: "g" })})` : "Piezas que trae, si trae varias";
+    const n = Number(f.pieces.value) || 0;
+    const each = n > 0 ? (Number(f.price.value) || 0) * (kg ? grams / 1000 : 1) / n : 0;
+    row.querySelector("[data-pieces-help]").textContent = each ? `${money(each)} cada una` : "Como el pescado que viene en 5 filetes.";
+  };
   const paint = () => {
     const hero = form.querySelector(".libHero");
     hero.style.cssText = tint(val.category);
@@ -462,6 +522,7 @@ export function openForm(product, ctx) {
     // Una fruta o verdura no pide marca, salvo que ya tenga una escrita
     const brandRow = form.querySelector("[data-brand-row]");
     if (brandRow) brandRow.hidden = noBrand({ ...product, category: val.category }) && !f.brand.value && !f.size.value;
+    paintPieces();
     paintKilo();
     const twin = (ctx.state.products || []).find((p) => p.id !== product?.id && f.name.value.trim() && fold(p.name) === fold(f.name.value));
     const box = form.querySelector("[data-twin]");
@@ -470,7 +531,7 @@ export function openForm(product, ctx) {
   };
   form.addEventListener("input", (e) => {
     if (e.target.name === "name" && !chosen) val.category = classifyProductName(f.name.value) || "";
-    if (e.target.name === "name") paint(); else paintKilo();
+    if (e.target.name === "name") paint(); else { paintPieces(); paintKilo(); }
   });
   form.addEventListener("click", (e) => {
     const hit = (s) => e.target.closest(s);
@@ -496,7 +557,7 @@ export function openForm(product, ctx) {
     if (fixing() && !(Number(f.price.value) > 0)) { ctx.toast?.("Pon el precio del kilo para calcular el peso."); f.price.focus(); return; }
     const storePrices = [...kilo.querySelectorAll("[data-other]:not([hidden]) [data-store-price]")].map((i) => ({ store: i.dataset.storePrice, price: Number(i.value) || 0 }));
     const buys = product ? libraryStats(ctx.state.products, ctx.state.shoppingHistory || []).get(product.id)?.buys || 0 : 0;
-    applyForm(target, { ...val, name: f.name.value, price: f.price.value, store: f.store.value, essential: f.essential.checked, brand: many ? undefined : f.brand.value, size, storePrices }, { buys, inventory: ctx.state.inventory });
+    applyForm(target, { ...val, name: f.name.value, price: f.price.value, store: f.store.value, essential: f.essential.checked, brand: many ? undefined : f.brand.value, size, pieces: many || form.querySelector("[data-pieces-row]").hidden ? undefined : f.pieces.value, storePrices }, { buys, grams, inventory: ctx.state.inventory });
     let fixed = 0;
     if (fixing()) {
       const kilos = new Map([...kilo.querySelectorAll("[data-kg]")].map((i) => [i.dataset.kg, Number(i.value) || 0]));

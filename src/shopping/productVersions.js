@@ -15,7 +15,7 @@
  * `gone` para que la nube no la devuelva. `product.mergedFrom` recuerda los productos que se unieron.
  */
 
-import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2149";
+import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2150";
 import { classifyProductName } from "./productGroups.js";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -85,6 +85,70 @@ export function splitSize(name) {
   const size = normalizeSize(`${m[1]} ${m[2]}`);
   const text = `${s.slice(0, m.index)} ${s.slice(m.index + m[0].length)}`.replace(/\s+/g, " ").replace(/\s+(?:de|x)\s*$/i, "").trim();
   return { text, size };
+}
+
+// ─── Piezas: el paquete de 500 g que trae 5 filetes ───────────────────────────
+
+// «5 piezas» siempre es lo que trae; «filetes» o «presas» solo con el verbo: «3 filetes de pollo» es el nombre
+const PIECES_RE = /[\s,(·-]*(?:(?:\b(?:con|de)\s+|\bx\s*)?(?<!\d)(\d{1,3})\s*(?:piezas?|pzas?|pzs?)\b|\b(?:que\s+)?(?:trae|trajo|traen|trajeron|vienen|vinieron)\s+(\d{1,3})\s*(?:piezas?|pzas?|filetes?|presas?|postas?|unidades|u)?(?![a-zñ\d]))\.?\)?/i;
+
+/** Saca del texto cuántas piezas trae: "Pescado 500 g (5 piezas)" → { text: "Pescado 500 g", pieces: 5 }. */
+export function takePieces(text) {
+  const s = String(text || "");
+  const m = s.match(PIECES_RE);
+  const n = m ? Number(m[1] || m[2]) : 0;
+  if (!(n > 0)) return { text: s, pieces: 0 };
+  const text2 = `${s.slice(0, m.index)} ${s.slice(m.index + m[0].length)}`.replace(/\s+/g, " ").trim().replace(/^de\s+/i, "");
+  // «5 filetes» solo: ahí es el nombre, no lo que trae
+  return /[a-zñáéíóú]{3}/i.test(text2.replace(/\b(?:soles|sol)\b/gi, "")) ? { text: text2, pieces: n } : { text: s, pieces: 0 };
+}
+
+/** «Pescado, trae 5 piezas, 15 soles» es un solo producto: esas comas no separan. */
+export const joinDetails = (text) => String(text || "")
+  .replace(/,\s*(?=(?:que\s+)?(?:trae|trajo|traen|vienen|con)?\s*\d{1,3}\s*(?:piezas?|pzas?|filetes?|presas?|postas?)\b(?!\s+de\b))/gi, " ")
+  .replace(/,\s*(?=(?:a\s+|por\s+)?(?:s\/\.?\s*)?\d+(?:[.,]\d+)?\s*sol(?:es)?\s*(?:,|;|\n|$))/gi, " ");
+
+/** Cuántas piezas trae un paquete; 0 si no se sabe o si va por kilo o suelto (ahí cambia en cada compra). */
+export function piecesIn(product, version = usualVersion(product)) {
+  if (!product || isWeighed(product) || isLoose(product)) return 0;
+  const s = normalizeSize(version?.size);
+  if (s?.u === "u") return s.n;
+  return Number(version?.pieces) || (liveVersions(product).length < 2 && Number(product.pieces)) || 0;
+}
+
+/** Lo que pesa una pieza (g); 0 si no se sabe. */
+export function pieceGrams(product, version = usualVersion(product)) {
+  if (isWeighed(product)) return Number(product.pieceG) || 0;
+  const s = normalizeSize(version?.size);
+  const n = piecesIn(product, version);
+  return n && s && s.u !== "u" ? s.n / n : 0;
+}
+
+/** Lo que cuesta una pieza; 0 si no se sabe. */
+export function piecePrice(product, version = usualVersion(product)) {
+  if (isLoose(product)) return Number(version?.price) || Number(product.price) || 0;
+  if (isWeighed(product)) return (pieceGrams(product) / 1000) * (Number(version?.price) || Number(product.price) || 0);
+  const n = piecesIn(product, version);
+  return n ? (Number(version?.price) || Number(product.price) || 0) / n : 0;
+}
+
+/**
+ * Recuerda cuántas piezas trae (0 lo olvida). Lo que va por kilo no trae siempre las mismas:
+ * con los gramos de esa compra se guarda lo que pesa una.
+ */
+export function setPieces(product, pieces, { versionId: vid = "", grams = 0, now = new Date().toISOString() } = {}) {
+  const n = Math.max(0, Math.round(Number(pieces) || 0));
+  if (!product || isLoose(product)) return;
+  if (isWeighed(product)) {
+    if (!n) delete product.pieceG;
+    else if (Number(grams) > 0) product.pieceG = round2(Number(grams) / n);
+    return;
+  }
+  const v = findVersion(product, vid) || usualVersion(product);
+  if (normalizeSize(v?.size)?.u === "u") return;
+  const o = v || product;
+  if (n) o.pieces = n; else delete o.pieces;
+  if (v) { v.at = now; if (!n) delete product.pieces; }
 }
 
 // ─── Marcas y tipos que no cambian el producto ────────────────────────────────
@@ -478,7 +542,7 @@ export function joinProducts(state, keepId, dropId, { name = "", keep = {}, drop
     const brand = str(data?.brand);
     const size = normalizeSize(data?.size);
     // Sin marca ni tamaño se distingue por su precio
-    const v = { id: "", brand: brand || (size ? "" : `De S/ ${(Number(p.price) || 0).toFixed(2)}`), size, price: Number(p.price) || 0, history: [...(p.history || [])], bought: buys.length, lastDate: buys.map((e) => String(e.date || "").slice(0, 10)).sort().pop() || "", at: now, aka: [p.name] };
+    const v = { id: "", brand: brand || (size ? "" : `De S/ ${(Number(p.price) || 0).toFixed(2)}`), size, price: Number(p.price) || 0, history: [...(p.history || [])], ...(Number(p.pieces) > 0 ? { pieces: Number(p.pieces) } : {}), bought: buys.length, lastDate: buys.map((e) => String(e.date || "").slice(0, 10)).sort().pop() || "", at: now, aka: [p.name] };
     v.id = versionId(v.brand, v.size);
     for (const e of [...buys].sort((x, y) => String(x.date || "").localeCompare(String(y.date || "")))) {
       for (const it of e.items) if (it.productId === p.id) rememberStore(v, { store: e.store, price: unitPriceOf(it), date: String(e.date || "").slice(0, 10) });
@@ -522,6 +586,8 @@ export function joinProducts(state, keepId, dropId, { name = "", keep = {}, drop
   if (str(name)) a.name = str(name, 80);
   // Si después escribe el nombre viejo, sigue siendo este
   a.aka = [...new Set(names)].filter((n) => norm(n) !== norm(a.name));
+  if (!a.pieceG && b.pieceG) a.pieceG = b.pieceG;
+  if (plain && !a.pieces && b.pieces) a.pieces = b.pieces;
   a.essential = Boolean(a.essential || b.essential);
   if (!a.category && b.category) a.category = b.category;
   if (!a.routine && b.routine) a.routine = b.routine;
@@ -537,10 +603,10 @@ export function splitVersion(state, productId, id, newId, now = new Date().toISO
   const p = (state.products || []).find((x) => x.id === productId);
   const v = findVersion(p, id);
   if (!v) return null;
-  const { versions: _v, mergedFrom: _m, routine: _r, aka: _a, ...base } = p;
+  const { versions: _v, mergedFrom: _m, routine: _r, aka: _a, pieces: _p, ...base } = p;
   const taken = new Set(state.products.map((x) => norm(x.name)));
   const old = (v.aka || []).find((n) => !taken.has(norm(n)));
-  const out = { ...base, id: newId, name: old || fullName(p, v), price: v.price, history: [...(v.history || [])], updatedAt: now };
+  const out = { ...base, id: newId, name: old || fullName(p, v), price: v.price, history: [...(v.history || [])], ...(v.pieces ? { pieces: v.pieces } : {}), updatedAt: now };
   state.products.push(out);
   if (p.aka) p.aka = p.aka.filter((n) => norm(n) !== norm(out.name) && !(v.aka || []).some((x) => norm(x) === norm(n)));
   for (const e of state.shoppingHistory || []) for (const it of e.items || []) {

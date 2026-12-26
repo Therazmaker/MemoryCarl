@@ -11,7 +11,7 @@
  * del renglón entero o el de cada uno, y para avisar si algo no cuadra.
  */
 
-import { normalizeSize } from "./productVersions.js?v=2149";
+import { normalizeSize, takePieces } from "./productVersions.js?v=2150";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const PRICE_RE = /[\s\-–—:=.]*(?:s\/\.?|soles|pen)\s*(\d{1,3}(?:[,.]\d{3})+[.,]\d{1,2}|\d+(?:[.,]\d{1,2})?)\s*(c\/u|cada un[oa])?\s*$/i;
@@ -45,6 +45,8 @@ function readLine(raw, bare) {
   const m = raw.match(PRICE_RE) || (bare ? raw.match(BARE_RE) : null);
   if (!m) return null;
   let s = raw.slice(0, m.index).replace(/^\s*(?:[-*•·▪◦✓✔☐☑✅⬜]|\[\s?[xX]?\s?\]|\d+[.)]\s)\s*/, "").trim();
+  const pz = takePieces(s);
+  s = pz.text;
   let qty = 1;
   // «(x2)» o «2 x» = cuántos llevó. «Vasos x4» sin paréntesis es lo que trae el paquete
   const q = s.match(/\(\s*x\s*(\d+)\s*\)|\(\s*(\d+)\s*(?:u|und|unid|unidades)?\.?\s*\)/i);
@@ -68,7 +70,7 @@ function readLine(raw, bare) {
   const name = s.replace(/\s+/g, " ").replace(/[\s\-–—:=,.]+$/, "").trim().slice(0, 80);
   if (!/[a-zñáéíóú]/i.test(name)) return null;
   const each = Boolean(m[2]);
-  return { raw, name: name.charAt(0).toUpperCase() + name.slice(1), qty, ...(size ? { size } : {}), written: money(m[1]), each };
+  return { raw, name: name.charAt(0).toUpperCase() + name.slice(1), qty, ...(size ? { size } : {}), ...(pz.pieces ? { piecesIn: pz.pieces } : {}), written: money(m[1]), each };
 }
 
 /**

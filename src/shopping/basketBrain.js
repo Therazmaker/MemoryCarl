@@ -10,7 +10,7 @@
  */
 
 import { DEFAULT_GEMINI_MODEL, resolveGeminiModel, geminiThinkingConfig } from "../ai/geminiModels.js";
-import { liveVersions, versionLabel, normalizeSize } from "./productVersions.js?v=2149";
+import { liveVersions, versionLabel, normalizeSize } from "./productVersions.js?v=2150";
 import { GROUP_IDS, classifyProductName } from "./productGroups.js";
 
 export const BRAIN_INTENTS = ["compra", "lista", "me_alcanza", "rutina", "pregunta"];
@@ -48,7 +48,7 @@ export const BRAIN_SYSTEM = `Eres Carl, el asistente de compras de una familia e
 
 {
   "intent": "compra" | "lista" | "me_alcanza" | "rutina" | "pregunta",
-  "items": [{ "name": "texto", "productId": "id de la biblioteca o null", "brand": "marca o null", "size": "tamaño o null", "qty": número, "unit": "u" | "kg" | "g" | "l" | "ml" | "paq", "price": número o null, "paid": número o null, "group": "grupo" }],
+  "items": [{ "name": "texto", "productId": "id de la biblioteca o null", "brand": "marca o null", "size": "tamaño o null", "pieces": número o null, "qty": número, "unit": "u" | "kg" | "g" | "l" | "ml" | "paq", "price": número o null, "paid": número o null, "group": "grupo" }],
   "buyer": "yo" | "fergis" | null,
   "store": "texto" | null,
   "spend": { "amount": número, "desc": "texto", "mealType": "desayuno" | "almuerzo" | "cena" | "snack_trabajo" | "merienda_ninos" | "otro", "who": "yo" | "fergis" } | null,
@@ -68,6 +68,7 @@ Reglas para items:
 - "price" es el precio por unidad (o por kg si es por peso). "paid" es lo que se pagó por toda la línea.
 - "1 sol de pan" = paid 1. "2 leches a 4.20" = qty 2, price 4.20.
 - Si el producto está en la biblioteca, pon su productId (busca por significado: "coca" puede ser "Coca-Cola 3L", "palta" = "aguacate") y usa como name el nombre de la biblioteca.
+- pieces: cuántas piezas trae cada paquete, solo si lo dijo («pescado 500 g, trae 5 piezas, 15 soles» = name "Pescado", size "500 g", pieces 5, qty 1, price 15). No es la cantidad de paquetes.
 - Marca y tamaño del empaque van en brand y size, no en name: "mantequilla laive 200g a 9.50" = name "Mantequilla", brand "Laive", size "200 g", qty 1, price 9.50. Solo si los dijo; si no, null (la app deduce cuál fue por la tienda y el precio). Otra marca u otro tamaño es el MISMO producto; pero leche condensada no es leche.
 - Para productos que en la biblioteca son por kg y solo dicen cuánto se pagó, pon paid y deja qty en null.
 - NUNCA inventes precios: si no se dijo y no está en la biblioteca, price null.
@@ -98,6 +99,7 @@ export function parseBrainReply(raw) {
     paid: num(it?.paid),
     ...(it?.brand ? { brand: str(it.brand, 40) } : {}),
     ...(normalizeSize(it?.size) ? { size: normalizeSize(it.size) } : {}),
+    ...(Number(it?.pieces) > 0 && Number(it.pieces) < 200 ? { piecesIn: Math.round(Number(it.pieces)) } : {}),
     group: GROUP_IDS.includes(it?.group) ? it.group : null,
   })).filter((it) => it.name);
   const sp = j.spend && typeof j.spend === "object" ? j.spend : null;
@@ -144,7 +146,7 @@ export function brainItemsToParsed(items = [], products = []) {
       price = it.price || (it.paid ? Math.round((it.paid / n) * 100) / 100 : null);
     }
     const category = prod?.category || it.group || classifyProductName(name) || "";
-    return { raw: it.name, name, qty: qty || null, unit: unit || "", ...(prod ? { productId: prod.id } : {}), ...(it.brand ? { brand: it.brand } : {}), ...(it.size ? { size: it.size } : {}), ...(price ? { price } : {}), ...(category ? { category } : {}) };
+    return { raw: it.name, name, qty: qty || null, unit: unit || "", ...(prod ? { productId: prod.id } : {}), ...(it.brand ? { brand: it.brand } : {}), ...(it.size ? { size: it.size } : {}), ...(it.piecesIn ? { piecesIn: it.piecesIn } : {}), ...(price ? { price } : {}), ...(category ? { category } : {}) };
   });
 }
 

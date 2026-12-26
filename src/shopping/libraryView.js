@@ -9,9 +9,9 @@
  */
 
 import { PRODUCT_GROUPS, isGroup } from "./productGroups.js";
-import { isWeighed, isLoose } from "./productMatch.js?v=2149";
-import { learnRhythm, itemKey, weighedLine, weighedHistoryFields } from "./basketEngine.js?v=2149";
-import { liveVersions, usualVersion, upsertVersion, editVersion, removeVersion, sizeLabel, storeKey, setStorePrice, unitPriceAt, withMergedIds } from "./productVersions.js?v=2149";
+import { isWeighed, isLoose } from "./productMatch.js?v=2150";
+import { learnRhythm, itemKey, weighedLine, weighedHistoryFields } from "./basketEngine.js?v=2150";
+import { liveVersions, usualVersion, upsertVersion, editVersion, removeVersion, sizeLabel, storeKey, setStorePrice, unitPriceAt, withMergedIds, piecesIn, pieceGrams, setPieces } from "./productVersions.js?v=2150";
 
 export const fold = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
 const DAY = 86_400_000;
@@ -353,7 +353,7 @@ export const priceUnit = (p) => (isWeighed(p) ? "/kg" : isLoose(p) ? "c/u" : "")
 
 
 /** Lo que muestra el formulario de un producto. */
-export function formValues(product) {
+export function formValues(product, { grams = 0 } = {}) {
   const v = usualVersion(product);
   return {
     name: product?.name || "",
@@ -361,6 +361,7 @@ export function formValues(product) {
     kind: isWeighed(product) ? "kg" : isLoose(product) ? "loose" : "u",
     brand: v?.brand || "",
     size: sizeLabel(v?.size),
+    pieces: isWeighed(product) ? (grams && pieceGrams(product) ? Math.round(grams / pieceGrams(product)) : "") : v?.size?.u === "u" ? "" : piecesIn(product) || "",
     category: product?.category || "",
     store: product?.store || "",
     essential: product ? Boolean(product.essential) : true,
@@ -428,10 +429,11 @@ export function fixPurchases(product, rows, kilos = new Map()) {
  * Guarda lo escrito en el formulario. La marca, el tamaño y el precio van a la versión de siempre;
  * si el producto aún no tiene ninguna, se crea la primera. Modifica el producto.
  * @param {object} vals los de formValues; size ya leído con typedSize (o null)
+ *   pieces = cuántas piezas trae (por kilo: las de la última compra, que pesó `grams`); undefined no lo toca
  *   storePrices = precio del kilo en otras tiendas: [{ store, price }]
  * @param {{ buys?: number, inventory?: object[], now?: string }} opts buys = compras que ya tiene
  */
-export function applyForm(product, vals, { buys = 0, inventory = [], now = new Date().toISOString() } = {}) {
+export function applyForm(product, vals, { buys = 0, inventory = [], grams = 0, now = new Date().toISOString() } = {}) {
   const p = product;
   const name = String(vals.name || "").trim();
   if (!name) return null;
@@ -473,6 +475,8 @@ export function applyForm(product, vals, { buys = 0, inventory = [], now = new D
     if (Number(p.price) > 0 && !changedKind) p.history.push({ price: Number(p.price), date: now });
     p.price = price;
   }
+  if (vals.kind !== "kg") delete p.pieceG;
+  if (vals.pieces !== undefined && (vals.kind !== "kg" || grams)) setPieces(p, vals.pieces, { grams, now });
   if (vals.kind === "kg") for (const s of [{ store: p.store, price }, ...(vals.storePrices || [])]) setStorePrice(p, { ...s, date: now.slice(0, 10) });
   else delete p.stores;
   for (const inv of inventory || []) {

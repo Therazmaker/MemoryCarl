@@ -9,26 +9,27 @@
  * - Preguntas libres van a Claude con el contexto de lo aprendido.
  */
 
-import { parseListText, learnRhythm, weeklyMinimum, analyzeList, weeklySpend, categorySpend, matchProduct, isWeighed, weighedLine, weighedHistoryFields, isLoose, looseLine, looseHistoryFields } from "./basketEngine.js?v=2149";
-import { readReceipt } from "./receiptReader.js?v=2149";
-import { storeFromText } from "../finance/purchaseChat.js?v=2149";
-import { learnPurchase, editVersion, findVersion, liveVersions, identify, priceAt, unitPriceAt, setStorePrice, versionLabel } from "./productVersions.js?v=2149";
-import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./versionPicker.js?v=2149";
+import { parseListText, learnRhythm, weeklyMinimum, analyzeList, weeklySpend, categorySpend, matchProduct, isWeighed, weighedLine, weighedHistoryFields, isLoose, looseLine, looseHistoryFields } from "./basketEngine.js?v=2150";
+import { readReceipt } from "./receiptReader.js?v=2150";
+import { storeFromText } from "../finance/purchaseChat.js?v=2150";
+import { learnPurchase, editVersion, findVersion, liveVersions, identify, priceAt, unitPriceAt, setStorePrice, setPieces, versionLabel } from "./productVersions.js?v=2150";
+import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./versionPicker.js?v=2150";
 import { enrichProductData } from "./productIntelligence.js";
 import { callClaude } from "./shoppingAi.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
-import { askBrain, brainContext, brainItemsToParsed, classifyWithAi, nameReceipt, aiFailReason } from "./basketBrain.js?v=2149";
+import { askBrain, brainContext, brainItemsToParsed, classifyWithAi, nameReceipt, aiFailReason } from "./basketBrain.js?v=2150";
 import { SPLIT_MAIN, SPLIT_SKIP, initialChoices, rememberChoices, buildFinanceGroups, namesNote } from "./purchaseSplit.js";
 import { classifyProductName, proposeGroups, groupEmoji, isGroup, GROUP_IDS } from "./productGroups.js";
 import { MEAL_TYPES, mealLabel, mealEmoji, guessMealType, runway, impact, streetPatterns, streetEntries, parseSpendIntent } from "../finance/streetFood.js";
 import { looksLikeRoutine, parseRoutineText, routinesOf, daysLabel, WEEKDAYS, ALL_DAYS } from "../finance/routines.js";
 import { loadAgenda, updateAgenda } from "../agenda/agendaStore.js";
 import { pendingPurchases, visitPrefill, linkPurchase, dismissVisit, movementsForVisit, linkedMovementIds, linkMovements, hmOf } from "../places/placesEngine.js?v=2126";
-import { productOf, allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js?v=2149";
-import { loadRecipes } from "./homeRecipes.js?v=2149";
+import { productOf, allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js?v=2150";
+import { stockBook, leftText } from "./stock.js?v=2150";
+import { loadRecipes } from "./homeRecipes.js?v=2150";
 import { loadMealSchedule } from "./mealSchedule.js";
-import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js?v=2149";
+import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js?v=2150";
 
 const SKIPS_KEY = "memorycarl_street_skips_v1";
 // Datos de Finanzas que pasa main.js (caja real y obligaciones del mes)
@@ -387,6 +388,12 @@ export function pushWeeklyList(state) {
   if (!rows.length) {
     say({ role: "carl", type: "text", text: "Todavía no tengo con qué armar la semana. Cuéntale al Chef lo que van comiendo y guarda tus compras aquí." });
     return false;
+  }
+  // Lo que se cuenta por piezas: saber cuántas quedan ayuda a decidir si hace falta
+  const book = stockBook({ log: loadEaten(), products: L.products, purchases: L.purchases, today: todayISO() });
+  for (const r of rows) {
+    const s = book.of(L.products.find((p) => p.id === r.productId));
+    if (s?.sure && (s.byHand || s.left < s.from)) r.why += ` · ${leftText(s)}`;
   }
   const a = analyzeList(rows.map((r) => ({ raw: r.name, name: r.name, qty: r.qty, unit: r.unit })), { products: L.products, rhythm: L.rhythm });
   const weekly = {};
@@ -961,7 +968,9 @@ export function wireBasket(root, ctx) {
           } else { it.price = paid; it.qty = 1; }
           return;
         }
-        it.qty = Math.max(0.01, Number(row.querySelector('[data-f="qty"]').value) || 1);
+        const packs = Math.max(0.01, Number(row.querySelector('[data-f="qty"]').value) || 1);
+        if (Number(it.units) > 0) it.units = Math.round((it.units / (Number(it.qty) || 1)) * packs * 100) / 100;
+        it.qty = packs;
         it.price = Math.max(0, Number(row.querySelector('[data-f="price"]').value) || 0);
       });
       box.querySelectorAll("[data-bk-rmitem]").forEach((x) => x.addEventListener("click", () => {
@@ -1541,7 +1550,7 @@ export function wireBasket(root, ctx) {
     const L = learn(state);
     update(b.dataset.bkAddmissing, (m) => {
       const parsed = [...m.data.items.map((it) => ({ raw: it.written, name: it.written, qty: it.qty, unit: it.unit,
-          ...(it.productId ? { productId: it.productId } : {}), ...(it.versionId ? { versionId: it.versionId } : {}), ...(it.brand ? { brand: it.brand } : {}), ...(it.size ? { size: it.size } : {}),
+          ...(it.productId ? { productId: it.productId } : {}), ...(it.versionId ? { versionId: it.versionId } : {}), ...(it.brand ? { brand: it.brand } : {}), ...(it.size ? { size: it.size } : {}), ...(it.piecesIn ? { piecesIn: it.piecesIn } : {}),
           // Por peso, lo escrito es lo pagado (no el precio por kg)
           ...(it.loose ? { qty: it.pieces && !it.piecesEstimated ? it.pieces : null } : {}),
           ...((it.weighed || it.loose) && it.paid ? { price: it.paid } : it.writtenPrice && !it.weighed ? { price: it.price } : {}) })),
@@ -1607,6 +1616,7 @@ export function wireBasket(root, ctx) {
       const w = wireVersionPicker(verBox, {
         products: () => state.products || [],
         getStore: () => box.querySelector('[data-f="store"]')?.value || "",
+        getPack: () => (it.weighed ? val("paid") : val("price")),
         getPrice: () => (it.weighed ? (val("kg") ? val("paid") / val("kg") : 0) : it.loose ? (val("count") ? val("paid") / val("count") : 0) : written ? val("price") : 0),
         onPick: (v) => {
           const price = priceAt(v, box.querySelector('[data-f="store"]')?.value || "");
@@ -1703,10 +1713,17 @@ export function wireBasket(root, ctx) {
       });
       return v ? { versionId: v.id, versionLabel: versionLabel(v) } : {};
     };
+    // «Trae 5 piezas»: se recuerda en el producto y cuántas entraron queda en la compra
+    const learnPieces = (product, chosen, ver, { packs = 1, grams = 0 } = {}) => {
+      if (!product || chosen.piecesIn === undefined) return {};
+      if (chosen.piecesIn || !grams) setPieces(product, chosen.piecesIn, { versionId: ver.versionId, grams });
+      return chosen.piecesIn ? { units: Math.round(chosen.piecesIn * packs * 100) / 100 } : {};
+    };
     const productFor = (it, pick) => (state.products || []).find((p) => p.id === (pick.productId || it.productId)) || null;
     for (const it of msg.data.items.filter((x) => !off.has(x.id))) {
       const row = box.querySelector(`.bkFormItem[data-item="${CSS.escape(it.id)}"]`);
       let pick = readVersionPicker(row?.querySelector("[data-ver]"));
+      const chosen = pick;
       if (it.loose) {
         // Suelto: lo pagado es el total; con cuántos también aprende el precio real de uno
         const product = productFor(it, pick) || matchProduct(it.name, state.products || []);
@@ -1752,7 +1769,7 @@ export function wireBasket(root, ctx) {
         }
         const ver = product ? learnBuy(product, pick, line.estimated ? 0 : line.pricePerKg) : {};
         items.push({
-          id: ctx.uid("i"), srcId: it.id, name: product?.name || it.name, ...ver, bought: true, ...weighedHistoryFields(line),
+          id: ctx.uid("i"), srcId: it.id, name: product?.name || it.name, ...ver, ...learnPieces(product, chosen, ver, { grams: line.kg * 1000 }), bought: true, ...weighedHistoryFields(line),
           productId: product?.id || "", category: groupOfItem({ productId: product?.id, name: product?.name || it.name, category: it.category }, state.products || []), essential: Boolean(product?.essential), sourceListId,
         });
         continue;
@@ -1782,7 +1799,7 @@ export function wireBasket(root, ctx) {
       }
       const ver = product ? learnBuy(product, pick, price) : {};
       items.push({
-        id: ctx.uid("i"), srcId: it.id, name: product?.name || typedName, ...ver, price, qty, bought: true,
+        id: ctx.uid("i"), srcId: it.id, name: product?.name || typedName, ...ver, ...learnPieces(product, chosen, ver, { packs: qty }), price, qty, bought: true,
         productId: product?.id || "", category: groupOfItem({ productId: product?.id, name: product?.name || typedName, category: it.category }, state.products || []), essential: Boolean(product?.essential), unit: it.unit || "", sourceListId,
       });
     }

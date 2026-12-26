@@ -11,7 +11,7 @@
  * La receta guardada manda: si vuelve a decir el mismo plato, se usa su versión.
  */
 
-import { usualVersion, normalizeSize, sizeLabel } from "./productVersions.js?v=2149";
+import { usualVersion, normalizeSize, sizeLabel, piecesIn, piecePrice } from "./productVersions.js?v=2150";
 import { claudeCallParams, claudeReplyText } from "../services/claudeModels.js";
 
 export const RECIPE_MODEL = "claude-haiku-5-5";
@@ -150,10 +150,14 @@ export function looksLikeMealPlan(text = "") {
 
 /** «S/ 6.8 el paquete de 12 u (S/ 0.57 cada uno)»: sin eso la IA toma el paquete por un solo huevo. */
 function packPrice(p) {
-  if (/kg|kilo/i.test(String(p.unit || "")) || p.loose) return "";
+  const each = piecePrice(p) > 0 ? `S/ ${round2(piecePrice(p))} cada pieza` : "";
+  if (/kg|kilo/i.test(String(p.unit || ""))) return each ? `S/ ${round2(p.price)} por kg (${each})` : "";
+  if (p.loose) return "";
   const v = usualVersion(p);
   const s = normalizeSize(v?.size);
+  if (!s && piecesIn(p)) return `S/ ${round2(p.price)} el paquete de ${piecesIn(p)} piezas (${each})`;
   if (!s || !(Number(v.price) > 0)) return "";
+  if (s.u !== "u" && piecesIn(p)) return `S/ ${round2(v.price)} el paquete de ${sizeLabel(s)} con ${piecesIn(p)} piezas (${each})`;
   const one = s.u === "u" ? `S/ ${round2(v.price / s.n)} cada uno` : `S/ ${round2((v.price / s.n) * 100)} por 100 ${s.u}`;
   return `S/ ${round2(v.price)} el paquete de ${sizeLabel(s)} (${one})`;
 }
@@ -186,6 +190,7 @@ Reglas:
 - Si "modo" es "ya_comido", el usuario cuenta lo que YA comieron. "dia" es "hoy", "ayer", "anteayer" o el día pasado que diga ("anoche" → ayer); si escribe una fecha AAAA-MM-DD, devuelve esa fecha. Puede contar varias comidas juntas: agrega a CADA plato "comida": "desayuno"|"almuerzo"|"merienda"|"cena". Agrega también "lugar": "calle" si lo compraron hecho (menú, delivery, restaurante, puesto) o "casa" si lo cocinaron, y "sobras": true si dice que era lo que quedó de otra comida. Para "calle" deja "ingredientes" vacío.
 - En "ya_comido", si dice quién comió qué ("yo dos panes, Fergis dos, ambos con mantequilla y queso; Luis un pan con ketchup"), haz un plato por cada preparación distinta ("Pan con mantequilla y queso", "Pan con ketchup") y agrégale "unidad": "pan"|"vaso"|"plato"|… y "comen": [{"persona": "yo", "cantidad": 2}, {"persona": "Fergis", "cantidad": 2}]. "Ambos" o "los dos" son las personas que nombró justo antes. "porciones" es la suma. Si no dice quién ni cuántos, no pongas "comen".
 - En platos con "comen", a lo que lleva CADA unidad (mantequilla, queso, ketchup, el azúcar del café) ponle "cada_uno": true y "gramos": los gramos de UNA sola unidad; a lo que es la unidad misma (el pan, el huevo) ponle "cada_uno": true y "entero": 1. Lo que se cocina en olla va normal. "costo" siempre es el total de todas.
+- Si cuenta lo que usaron por piezas ("usamos una pieza de pescado", "dos filetes de pollo", "3 huevos"), "cantidad" es ese número con "u" ("1 u", "2 u"), no gramos, y "costo" el de esas piezas. No repitas el número por las porciones. Si ese producto está en "biblioteca" con otro nombre ("Filete de tilapia" para el pescado), usa el de la biblioteca.
 - Si dice que alguien comió "lo de siempre", sus platos están en "lo_de_siempre".`;
 
 const EATEN_MEAL_RE = /^(desayuno|almuerzo|merienda|cena)$/;

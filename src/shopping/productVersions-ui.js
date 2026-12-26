@@ -3,9 +3,9 @@
  * MemoryCarl · Compras
  */
 
-import { liveVersions, versionLabel, sizeLabel, typedSize, usualVersion, comparePrice, bestValue, upsertVersion, editVersion, removeVersion, syncUsual, joinProducts, splitVersion, canJoin, repeatedProducts, versionFromName, generalName } from "./productVersions.js?v=2149";
-import { keyWords } from "./productMatch.js?v=2149";
-import { VERSION_CSS } from "./versionPicker.js?v=2149";
+import { liveVersions, versionLabel, sizeLabel, typedSize, usualVersion, comparePrice, bestValue, upsertVersion, editVersion, removeVersion, syncUsual, joinProducts, splitVersion, canJoin, repeatedProducts, versionFromName, generalName, setPieces } from "./productVersions.js?v=2150";
+import { keyWords } from "./productMatch.js?v=2150";
+import { VERSION_CSS } from "./versionPicker.js?v=2150";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (n) => `S/ ${(Number(n) || 0).toFixed(2)}`;
@@ -52,11 +52,12 @@ export function versionCardHtml(product, v) {
     <div class="verCard" data-v="${esc(v.id)}">
       <div class="verHead"><b>${esc(versionLabel(v))}</b><span>${money(v.price)}</span></div>
       <div>${usual ? `<span class="verTag">La de siempre</span> ` : ""}${best ? `<span class="verTag">Rinde más por tu dinero</span>` : ""}</div>
-      <div class="verMeta">${[cmp ? `${money(cmp.value)} ${cmp.per}` : "Sin tamaño: no se puede comparar", `${Number(v.bought) || 0} compra${Number(v.bought) === 1 ? "" : "s"}`].join(" · ")}</div>
+      <div class="verMeta">${[cmp ? `${money(cmp.value)} ${cmp.per}` : "Sin tamaño: no se puede comparar", ...(v.pieces > 1 && v.price ? [`${v.pieces} piezas, ${money(v.price / v.pieces)} cada una`] : []), `${Number(v.bought) || 0} compra${Number(v.bought) === 1 ? "" : "s"}`].join(" · ")}</div>
       ${stores.length ? `<div class="verMeta">${stores.map((s) => `📍 ${esc(s.name)} ${money(s.price)}`).join(" · ")}</div>` : ""}
       <div class="verFields">
         <input class="verIn" data-v-brand placeholder="Marca" value="${esc(v.brand)}" aria-label="Marca"/>
         <input class="verIn" data-v-size placeholder="200 g, 1 L, 12 u" value="${esc(sizeLabel(v.size))}" aria-label="Tamaño"/>
+        ${v.size?.u === "u" ? "" : `<input class="verIn" data-v-pieces type="number" inputmode="numeric" step="1" min="0" placeholder="Piezas" value="${esc(v.pieces || "")}" aria-label="Cuántas piezas trae"/>`}
         <input class="verIn" data-v-price type="number" step="0.01" min="0" placeholder="S/" value="${esc(v.price || "")}" aria-label="Precio"/>
       </div>
       <div class="verBtns">
@@ -114,6 +115,8 @@ export function openVersions(productId, ctx) {
       const brand = card.querySelector("[data-v-brand]").value.trim();
       if (!brand && !size) { ctx.toast?.("Pon la marca o el tamaño."); return; }
       editVersion(p, id, { brand, size, price: Number(card.querySelector("[data-v-price]").value) || 0 });
+      const pieces = card.querySelector("[data-v-pieces]");
+      if (pieces) setPieces(p, pieces.value, { versionId: id });
       saved("Guardado");
     } else if (e.target.closest("[data-v-del]")) {
       const v = liveVersions(p).find((x) => x.id === id);
