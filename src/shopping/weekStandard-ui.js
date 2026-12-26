@@ -10,8 +10,9 @@
 import {
   loadEaten, saveEaten, removeEaten, setIngredientSource, setDishPerWeek, weekCalendar, dishEmoji, allPurchases, crossEntry, unusedPurchases,
   daysBetween, EATEN_MEALS, MEAL_EMOJI, MIN_DAYS,
-} from "./eatenLog.js?v=2143";
-import { loadRecipes } from "./homeRecipes.js?v=2143";
+} from "./eatenLog.js?v=2144";
+import { eatersText } from "./portions.js?v=2144";
+import { loadRecipes } from "./homeRecipes.js?v=2144";
 import { loadMealSchedule } from "./mealSchedule.js";
 
 const UI_KEY = "memorycarl_week_standard_ui_v1";
@@ -34,7 +35,7 @@ function entryHtml(e, ctx) {
   const ok = cross.filter((c) => c.bought);
   const told = cross.filter((c) => !c.bought && c.why);
   const no = cross.filter((c) => !c.bought && !c.why);
-  const names = e.dishes.map((d) => `${esc(d.name)}${d.place === "calle" ? " (calle)" : d.leftover ? " (sobras)" : ""}`).join(", ");
+  const names = e.dishes.map((d) => `${esc(d.name)}${d.place === "calle" ? " (calle)" : d.leftover ? " (sobras)" : ""}${d.eaters?.length ? ` <span style="${dim}">(${esc(eatersText(d))})</span>` : ""}`).join(", ");
   return `
     <div style="padding:7px 0;border-top:1px solid rgba(255,255,255,0.07);">
       <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">

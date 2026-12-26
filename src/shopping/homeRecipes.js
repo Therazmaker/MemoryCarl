@@ -148,14 +148,14 @@ export function looksLikeMealPlan(text = "") {
 // ─── IA ───────────────────────────────────────────────────────────────────────
 
 /** Contexto corto para la IA: precios de la Biblioteca, recetas guardadas y costumbres. */
-export function buildBreakdownContext({ text, products = [], recipes = loadRecipes(), habits = loadHabits(), today = "", eaten = false } = {}) {
+export function buildBreakdownContext({ text, products = [], recipes = loadRecipes(), habits = loadHabits(), today = "", eaten = false, usual = null } = {}) {
   const lib = (products || []).filter((p) => p && p.name && Number(p.price) > 0).slice(0, 220)
     .map((p) => `${p.name}: S/ ${round2(p.price)}${p.unit ? ` por ${p.unit}` : ""}`);
   const guardadas = recipes.slice(0, 25).map((r) => ({
     plato: r.name, porciones: r.portions,
     ingredientes: r.ingredients.map((i) => `${i.name}${i.qty ? ` ${i.qty}` : ""} (S/ ${i.cost})`),
   }));
-  return { hoy: today, ...(eaten ? { modo: "ya_comido" } : {}), pedido: text, recetas_de_la_casa: guardadas, costumbres: kitchenHabits(recipes, habits), biblioteca: lib };
+  return { hoy: today, ...(eaten ? { modo: "ya_comido" } : {}), ...(usual ? { lo_de_siempre: usual } : {}), pedido: text, recetas_de_la_casa: guardadas, costumbres: kitchenHabits(recipes, habits), biblioteca: lib };
 }
 
 const SYSTEM = `Eres el Chef de una casa en Lima (soles, S/). El usuario te dice qué van a comer y tú desglosas cada plato en lo que de verdad lleva al cocinarlo en su casa.
@@ -172,7 +172,10 @@ Reglas:
 - Si algo no está claro (¿va empanizado?), elige lo más probable según sus costumbres y dilo en "supuestos".
 - "costo" = lo que cuesta la cantidad usada, con los precios de "biblioteca" (precio por unidad o por kg). Para sal, condimentos y aceite pon la fracción que se gasta (céntimos). Si no está en la biblioteca, estima un precio normal de Lima.
 - "porciones": si el usuario no dice, 2. "dia" y "comida" salen del pedido ("mañana almorzamos" → manana, almuerzo).
-- Si "modo" es "ya_comido", el usuario cuenta lo que YA comieron. "dia" es "hoy", "ayer", "anteayer" o el día pasado que diga ("anoche" → ayer); si escribe una fecha AAAA-MM-DD, devuelve esa fecha. Puede contar varias comidas juntas: agrega a CADA plato "comida": "desayuno"|"almuerzo"|"merienda"|"cena". Agrega también "lugar": "calle" si lo compraron hecho (menú, delivery, restaurante, puesto) o "casa" si lo cocinaron, y "sobras": true si dice que era lo que quedó de otra comida. Para "calle" deja "ingredientes" vacío.`;
+- Si "modo" es "ya_comido", el usuario cuenta lo que YA comieron. "dia" es "hoy", "ayer", "anteayer" o el día pasado que diga ("anoche" → ayer); si escribe una fecha AAAA-MM-DD, devuelve esa fecha. Puede contar varias comidas juntas: agrega a CADA plato "comida": "desayuno"|"almuerzo"|"merienda"|"cena". Agrega también "lugar": "calle" si lo compraron hecho (menú, delivery, restaurante, puesto) o "casa" si lo cocinaron, y "sobras": true si dice que era lo que quedó de otra comida. Para "calle" deja "ingredientes" vacío.
+- En "ya_comido", si dice quién comió qué ("yo dos panes, Fergis dos, ambos con mantequilla y queso; Luis un pan con ketchup"), haz un plato por cada preparación distinta ("Pan con mantequilla y queso", "Pan con ketchup") y agrégale "unidad": "pan"|"vaso"|"plato"|… y "comen": [{"persona": "yo", "cantidad": 2}, {"persona": "Fergis", "cantidad": 2}]. "Ambos" o "los dos" son las personas que nombró justo antes. "porciones" es la suma. Si no dice quién ni cuántos, no pongas "comen".
+- En platos con "comen", a lo que lleva CADA unidad (mantequilla, queso, ketchup, el azúcar del café) ponle "cada_uno": true y "gramos": los gramos de UNA sola unidad; a lo que es la unidad misma (el pan, el huevo) ponle "cada_uno": true y "entero": 1. Lo que se cocina en olla va normal. "costo" siempre es el total de todas.
+- Si dice que alguien comió "lo de siempre", sus platos están en "lo_de_siempre".`;
 
 const EATEN_MEAL_RE = /^(desayuno|almuerzo|merienda|cena)$/;
 
@@ -189,7 +192,8 @@ export function parseBreakdown(text = "") {
       const name = String(typeof i === "string" ? i : i?.nombre || "").trim().slice(0, 60);
       if (!name) return null;
       const kind = String(i?.tipo || "").toLowerCase();
-      return { name, qty: String(i?.cantidad || "").trim().slice(0, 30), cost: Math.max(0, round2(i?.costo)), kind: ING_KINDS[kind] ? kind : "base" };
+      return { name, qty: String(i?.cantidad || "").trim().slice(0, 30), cost: Math.max(0, round2(i?.costo)), kind: ING_KINDS[kind] ? kind : "base",
+        ...(i?.cada_uno === true ? { each: true, ...(Number(i.entero) > 0 ? { whole: true, base: Number(i.entero) } : { aiGrams: Math.max(0, Math.min(1000, Number(i.gramos) || 0)) }) } : {}) };
     }).filter(Boolean).slice(0, 25);
     return {
       name: nombre,
@@ -199,6 +203,7 @@ export function parseBreakdown(text = "") {
       ...(EATEN_MEAL_RE.test(normName(p.comida)) ? { mealType: normName(p.comida) } : {}),
       ...(normName(p.lugar) === "calle" ? { place: "calle" } : {}),
       ...(p.sobras === true ? { leftover: true } : {}),
+      ...(Array.isArray(p.comen) && p.comen.length ? { eaters: p.comen, unit: String(p.unidad || "").trim().slice(0, 20) } : {}),
       assumptions: (Array.isArray(p.supuestos) ? p.supuestos : []).map((s) => String(s).trim()).filter(Boolean).slice(0, 4),
     };
   }).filter(Boolean).slice(0, 10);

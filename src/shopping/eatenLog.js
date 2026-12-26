@@ -11,8 +11,8 @@
  */
 
 import { matchProduct, itemKey, isWeighed } from "./basketEngine.js?v=2143";
-import { resolveProduct, defaultVersion, findVersion, withMergedIds } from "./productVersions.js?v=2143";
-import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js?v=2143";
+import { resolveProduct, defaultVersion, findVersion, usualVersion, normalizeSize, withMergedIds } from "./productVersions.js?v=2143";
+import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js?v=2144";
 
 export const EATEN_KEY = "memorycarl_eaten_log_v1";
 export const EATEN_MEALS = ["desayuno", "almuerzo", "merienda", "cena"];
@@ -33,11 +33,11 @@ export const daysBetween = (a, b) => Math.round((noon(b) - noon(a)) / DAY);
 const ls = () => (typeof localStorage !== "undefined" ? localStorage : null);
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 
-/** entries: comidas; deleted: ids borrados; dishes: veces por semana puestas a mano; items: lo aprendido de la lista */
+/** entries: comidas; deleted: ids borrados; dishes: veces por semana puestas a mano; items: lo aprendido de la lista; portions: gramos por pan corregidos a mano (portions.js) */
 export function normalizeLog(v) {
   return {
     entries: (Array.isArray(v?.entries) ? v.entries : []).filter((e) => e && e.id && isIso(e.date) && Array.isArray(e.dishes)),
-    deleted: { ...obj(v?.deleted) }, dishes: { ...obj(v?.dishes) }, items: { ...obj(v?.items) },
+    deleted: { ...obj(v?.deleted) }, dishes: { ...obj(v?.dishes) }, items: { ...obj(v?.items) }, portions: { ...obj(v?.portions) },
   };
 }
 export function loadEaten() {
@@ -98,9 +98,11 @@ export function addEaten(log, { date, text = "", dishes = [] }, { now = Date.now
       portions: Math.max(1, Math.round(Number(d.portions) || 1)),
       place: d.place === "calle" ? "calle" : "casa",
       ...(d.leftover ? { leftover: true } : {}),
+      ...(d.eaters?.length ? { eaters: d.eaters.map((x) => ({ who: String(x.who), n: Number(x.n) || 1 })), unit: String(d.unit || "") } : {}),
       // Lo de la calle y las sobras no gastan ingredientes ese día
       ingredients: d.place === "calle" || d.leftover ? [] : (d.ingredients || []).filter((i) => String(i?.name || "").trim())
-        .map((i) => ({ name: String(i.name).trim(), qty: String(i.qty || "").trim(), cost: round2(i.cost), kind: i.kind || "base" })),
+        .map((i) => ({ name: String(i.name).trim(), qty: String(i.qty || "").trim(), cost: round2(i.cost), kind: i.kind || "base",
+          ...(i.each ? { each: true, ...(i.whole ? { whole: true } : {}), base: Number(i.base) || 0, per: Number(i.per) || 0, unitCost: Number(i.unitCost) || 0 } : {}) })),
     });
   }
   const saved = [];
@@ -348,6 +350,7 @@ function addNeeds(needs, dishes, products) {
     n.cost += (Number(i.cost) || 0) * times;
     if (q?.kg) n.kg += q.kg * times;
     if (q?.u) n.u += q.u * times;
+    if (!q?.kg) n.loosely = true; // "1 taza": los gramos no cuentan todo
     if (i.kind === "base") n.kind = "base";
     n.dishes.add(d.name);
     needs.set(k, n);
@@ -359,6 +362,9 @@ function buyQty(n) {
   const price = Number(n.product?.price) || 0;
   if (n.product && isWeighed(n.product)) return round2(n.kg || (price ? n.cost / price : 0)) || 1;
   if (n.product?.loose && n.u) return Math.ceil(n.u);
+  // Se sabe de cuánto es el paquete y cuántos gramos van: 120 g de una de 200 g es una
+  const size = normalizeSize(usualVersion(n.product)?.size);
+  if (size && size.u !== "u" && n.kg && !n.loosely) return Math.max(1, Math.ceil((n.kg * 1000) / size.n - 0.15));
   // Se tolera un pequeño exceso: 1.1 paquetes no obliga a comprar dos
   if (price && n.cost) return Math.max(1, Math.ceil(n.cost / price - 0.15));
   return 1;
@@ -452,7 +458,7 @@ export function learnFromList(log, rows = [], { now = Date.now() } = {}) {
 export function kitchenPayload() {
   const eaten = loadEaten();
   const recipes = loadRecipes();
-  const touched = Object.keys(eaten.deleted).length + Object.keys(eaten.dishes).length + Object.keys(eaten.items).length;
+  const touched = Object.keys(eaten.deleted).length + Object.keys(eaten.dishes).length + Object.keys(eaten.items).length + Object.keys(eaten.portions).length;
   if (!eaten.entries.length && !recipes.length && !touched) return null; // nunca pisa la copia buena
   return { eaten, recipes, habits: loadHabits() };
 }
@@ -477,7 +483,8 @@ export function mergeEaten(local, cloud) {
     .sort((x, y) => y.date.localeCompare(x.date) || EATEN_MEALS.indexOf(y.mealType) - EATEN_MEALS.indexOf(x.mealType));
   const dishes = mergeMap(a.dishes, b.dishes, "at");
   const items = mergeMap(a.items, b.items, "at");
-  return { entries, deleted, dishes: dishes.out, items: items.out, changed: changed || dishes.changed || items.changed };
+  const portions = mergeMap(a.portions, b.portions, "at");
+  return { entries, deleted, dishes: dishes.out, items: items.out, portions: portions.out, changed: changed || dishes.changed || items.changed || portions.changed };
 }
 
 export function mergeKitchenFromCloud(p) {

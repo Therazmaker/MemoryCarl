@@ -23,8 +23,8 @@ import { MEAL_TYPES, mealLabel, mealEmoji, guessMealType, runway, impact, street
 import { looksLikeRoutine, parseRoutineText, routinesOf, daysLabel, WEEKDAYS, ALL_DAYS } from "../finance/routines.js";
 import { loadAgenda, updateAgenda } from "../agenda/agendaStore.js";
 import { pendingPurchases, visitPrefill, linkPurchase, dismissVisit, movementsForVisit, linkedMovementIds, linkMovements, hmOf } from "../places/placesEngine.js?v=2126";
-import { productOf, allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js?v=2143";
-import { loadRecipes } from "./homeRecipes.js?v=2143";
+import { productOf, allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js?v=2144";
+import { loadRecipes } from "./homeRecipes.js?v=2144";
 import { loadMealSchedule } from "./mealSchedule.js";
 import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js?v=2143";
 
