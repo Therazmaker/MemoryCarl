@@ -15,7 +15,7 @@
  * `gone` para que la nube no la devuelva. `product.mergedFrom` recuerda los productos que se unieron.
  */
 
-import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2147";
+import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2148";
 import { classifyProductName } from "./productGroups.js";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -161,6 +161,17 @@ export const storeKey = (store) => keyWords(store).join(" ") || norm(store);
 
 /** Lo que cuesta esa versión en esa tienda; si ahí no se ha comprado, su último precio conocido. */
 export const priceAt = (v, store = "") => Number(v?.stores?.[storeKey(store)]?.price) || Number(v?.price) || 0;
+
+/**
+ * Precio de un producto en una tienda: el de esa versión o, si no tiene marcas ni tamaños (el limón
+ * por kilo), el que se guardó para esa tienda. product.stores tiene la misma forma que el de una versión.
+ */
+export const unitPriceAt = (product, v = null, store = "") => priceAt(v || (liveVersions(product).length ? { price: product?.price } : product), store);
+
+/** Guarda el precio del kilo en una tienda, para lo que no tiene marcas ni tamaños. */
+export function setStorePrice(product, { store = "", price = 0, date = "" } = {}) {
+  if (isWeighed(product) && !liveVersions(product).length) rememberStore(product, { store, price, date });
+}
 
 // Los precios se mueven un poco, y más hacia arriba: la de S/ 5.50 ahora cuesta S/ 6
 const UP = 0.2;
@@ -364,7 +375,7 @@ export function learnPurchase(product, { versionId: vid = "", brand = "", size =
     v = upsertVersion(product, { brand, size, now });
   }
   if (!v) {
-    if (!liveVersions(product).length) setPrice(product, price, now);
+    if (!liveVersions(product).length) { setPrice(product, price, now); setStorePrice(product, { store, price, date }); }
     return null;
   }
   // Una compra vieja que se anota tarde no pisa el precio de una más nueva

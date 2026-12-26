@@ -90,31 +90,31 @@ import { viewNeuroChat, wireNeuroChat, initNeuroChat } from "./chat/neurochat-ui
 import { viewDayCalendar, wireDayCalendar, viewDayDetail, wireDayDetail, dayUiState } from "./day/day-calendar-ui.js";
 import { getAllDays as getDaysForEngine } from "./day/dayStore.js";
 import { viewSemana, wireSemana, seedSemana } from "./semana/semana.js";
-import { readReceipt } from "./shopping/receiptReader.js?v=2147";
+import { readReceipt } from "./shopping/receiptReader.js?v=2148";
 import { sendShoppingAiMessage, generateDaySummary, formatDayLabel, todayISO, getChefAiSettings, saveChefAiSettings, callClaude, explainAiError } from "./shopping/shoppingAi.js";
 import { createMealBundle, consumeMealPortion, getActiveMealInventory, loadMealBundles, updateMealBundle, deleteMealBundle, saveMealBundles } from "./shopping/mealBundles.js";
 import { generateDailyBriefing, buildDailyFlowContext, computeDailyLiquidity, getLimaDate, getLimaDateString } from "./services/dailyFlowEngine.js";
 import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
-import { renderBasket, wireBasket, pushWeeklyList, pushForgottenPurchase } from "./shopping/basket-ui.js?v=2147";
-import { applyPortions, editPortion, editCost, rememberPortions, learnedUse, cleanEaters, personName, eatersText, missingSizes, saysUsual, onlyUsual, usualMeal, usualByPerson } from "./shopping/portions.js?v=2147";
-import { MISSING_KEY } from "./shopping/missingList.js?v=2147";
-import { allPurchases, looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2147";
-import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2147";
+import { renderBasket, wireBasket, pushWeeklyList, pushForgottenPurchase } from "./shopping/basket-ui.js?v=2148";
+import { applyPortions, editPortion, editCost, rememberPortions, learnedUse, cleanEaters, personName, eatersText, missingSizes, saysUsual, onlyUsual, usualMeal, usualByPerson } from "./shopping/portions.js?v=2148";
+import { MISSING_KEY } from "./shopping/missingList.js?v=2148";
+import { allPurchases, looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2148";
+import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2148";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
 import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
 import { uploadStatsToday, fmtBytes } from "./services/syncTransfer.js";
 import { renderAgenda, wireAgenda, agendaWidgetTasks, agendaWidgetInfo, applyAgendaFromWidget } from "./agenda/agenda-ui.js";
-import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js?v=2147";
-import { liveVersions, usualVersion, editVersion, upsertVersion, typedSize, versionLabel } from "./shopping/productVersions.js?v=2147";
-import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./shopping/versionPicker.js?v=2147";
+import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js?v=2148";
+import { liveVersions, usualVersion, editVersion, upsertVersion, typedSize, versionLabel } from "./shopping/productVersions.js?v=2148";
+import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./shopping/versionPicker.js?v=2148";
 import { proposeGroups, groupEmoji, classifyProductName } from "./shopping/productGroups.js";
-import { classifyWithAi } from "./shopping/basketBrain.js?v=2147";
+import { classifyWithAi } from "./shopping/basketBrain.js?v=2148";
 import { getClaudeSettings } from "./services/claudeClient.js";
 import {
   PURCHASE_MODEL, PURCHASE_CATS_KEY, buildPurchasePrompt, parsePurchaseReply, localParsePurchase, resolveMoment, fillPricesFromLibrary, tagVersions, learnFromChat,
   splitByCategory, splitByItem, itemsSummary, itemsTotal, allPriced, itemLabel, learnCategory, localParts,
-} from "./finance/purchaseChat.js?v=2147";
+} from "./finance/purchaseChat.js?v=2148";
 import { loadAgenda, updateAgenda } from "./agenda/agendaStore.js";
 import { findPurchaseVisit, linkMovements } from "./places/placesEngine.js?v=2126";
 import { getNeuroChatSettings } from "./settings/neurochatSettings.js";
@@ -145,7 +145,7 @@ import {
 import {
   RECIPE_MODEL, ING_KINDS, loadRecipes, saveRecipes, loadHabits, saveHabits, findRecipe, deleteRecipe, recipeTotals, saveRecipeFromDish,
   looksLikeMealPlan, buildBreakdownContext, breakdownMeal, scheduleDishes, pruneExpiredDishes, resolvePlanDay,
-} from "./shopping/homeRecipes.js?v=2147";
+} from "./shopping/homeRecipes.js?v=2148";
 import { recordUsage } from "./services/tokenUsage.js";
 
 try {
@@ -14431,7 +14431,7 @@ function addProductToShoppingList(listId, productId){
 }
 async function openProductLibrary(){
   let lib;
-  try{ lib = await import("./shopping/library-ui.js?v=2147"); }
+  try{ lib = await import("./shopping/library-ui.js?v=2148"); }
   catch(_e){ toast("No pude abrir la biblioteca. Revisa tu conexión y vuelve a tocar."); return; }
   document.querySelector(".libRoot")?.remove();
   const sheet = document.createElement("div");
@@ -16004,7 +16004,7 @@ window.markInventoryChecked = markInventoryChecked;
 
 async function openProductForm(product){
   try{
-    const lib = await import("./shopping/library-ui.js?v=2147");
+    const lib = await import("./shopping/library-ui.js?v=2148");
     lib.openForm(product, { state, persist, toast, uid, refresh: view });
   }catch(_e){ toast("No pude abrir el formulario. Revisa tu conexión y vuelve a tocar."); }
 }

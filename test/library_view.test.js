@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pictureOf, libraryStats, lastPriceChange, wentUp, oddName, reviewReasons, selectProducts, groupSections, applyForm, formValues, agoText } from "../src/shopping/libraryView.js";
+import { pictureOf, libraryStats, lastPriceChange, wentUp, oddName, reviewReasons, selectProducts, groupSections, applyForm, formValues, agoText, purchasesWithoutKg, fixPurchases, maybeByKilo, pricePoints } from "../src/shopping/libraryView.js";
 import { PICS } from "../src/shopping/productIconData.js";
 import { PRODUCT_GROUPS } from "../src/shopping/productGroups.js";
-import { liveVersions, versionLabel, usualVersion } from "../src/shopping/productVersions.js";
+import { analyzeList, parseListText, learnRhythm } from "../src/shopping/basketEngine.js";
+import { liveVersions, versionLabel, usualVersion, unitPriceAt, learnPurchase, storeKey } from "../src/shopping/productVersions.js";
 import { readFileSync } from "node:fs";
 
 const now = new Date("2026-12-26T12:00:00");
@@ -12,6 +13,9 @@ const buy = (date, items, store = "Mass") => ({ date, store, items });
 test("dibujos: por el nombre, y si no lo reconoce por el grupo", () => {
   assert.equal(pictureOf({ name: "Jugo de maracuyá" }), "beverage-box");
   assert.equal(pictureOf({ name: "Limón" }), "lemon");
+  assert.equal(pictureOf({ name: "Tomate" }), "tomato");
+  assert.equal(pictureOf({ name: "Salchichas" }), "hot-dog");
+  assert.equal(pictureOf({ name: "Doña Gusta" }), "salt");
   assert.equal(pictureOf({ name: "Piña" }), "pineapple");
   assert.equal(pictureOf({ name: "Harina Pan" }), "ear-of-corn");
   assert.equal(pictureOf({ name: "Crema dental" }), "toothbrush");
@@ -105,4 +109,48 @@ test("formulario: recuerda el nombre de la boleta y pasa los cambios al inventar
 
 test("hace cuánto", () => {
   assert.deepEqual([0, 1, 5, 21, 90].map(agoText), ["hoy", "ayer", "hace 5 días", "hace 3 semanas", "hace 3 meses"]);
+});
+
+test("por kilo: el limón anotado con el total queda con su precio por kilo y sus pesos", () => {
+  const p = { id: "l", name: "Limón", price: 1.55, category: "Frutas", unit: null, history: [{ price: 2.36, date: "2026-12-13" }] };
+  assert.equal(maybeByKilo(p), true);
+  applyForm(p, { ...formValues(p), kind: "kg", price: "5", store: "Frutería", storePrices: [{ store: "Mass", price: 6.2 }, { store: "Tambo", price: 0 }] });
+  assert.equal(p.price, 5);
+  assert.equal(unitPriceAt(p, null, "fruteria"), 5);
+  assert.equal(unitPriceAt(p, null, "Mass"), 6.2);
+  assert.equal(unitPriceAt(p, null, "Tambo"), 5);
+  assert.equal(maybeByKilo(p), false);
+  // El total de antes no se compara con el kilo de ahora
+  assert.equal(lastPriceChange(p), null);
+  assert.equal(pricePoints(p).length, 1);
+  const history = [
+    { id: "a", date: "2026-12-26", store: "Frutería", items: [{ productId: "z", name: "Otro", price: 9, qty: 1 }, { productId: "l", name: "Limón", price: 1.55, qty: 1 }] },
+    { id: "b", date: "2026-12-13", store: "Mass", items: [{ productId: "l", name: "Limón", price: 1.24, qty: 1 }] },
+    { id: "c", date: "2026-12-01", store: "", items: [{ productId: "l", name: "Limón", price: 1, qty: 2 }] },
+  ];
+  const rows = purchasesWithoutKg(p, history);
+  assert.deepEqual(rows.map((r) => [r.key, r.paid]), [["a|1", 1.55], ["b|0", 1.24], ["c|0", 2]]);
+  assert.equal(fixPurchases(p, rows, new Map([["c|0", 0.5]])), 3);
+  const [a, b, c] = [history[0].items[1], history[1].items[0], history[2].items[0]];
+  assert.deepEqual([a.price, a.qty, a.weight_g, a.weightEstimated], [1.55, 1, 310, true]);
+  assert.equal(b.weight_g, 200);
+  assert.deepEqual([c.price, c.qty, c.weight_g, c.pricePerKg, c.weightEstimated], [2, 1, 500, 4, undefined]);
+  assert.equal(purchasesWithoutKg(p, history).length, 0);
+  assert.equal(history[0].items[0].weight_g, undefined);
+});
+
+test("por kilo: La Canasta calcula el peso con el precio de esa tienda y aprende el nuevo", () => {
+  const p = { id: "l", name: "Limón", price: 5, unit: "kg", history: [], stores: { [storeKey("Mass")]: { name: "Mass", price: 6.2, date: "2026-12-01" } } };
+  const at = (store) => analyzeList(parseListText("limón 1.55"), { products: [p], store }).items[0];
+  assert.equal(at("Mass").qty, 0.25);
+  assert.equal(at("Frutería").qty, 0.31);
+  learnPurchase(p, { price: 5.5, store: "Mass", date: "2026-12-27" });
+  assert.equal(unitPriceAt(p, null, "Mass"), 5.5);
+  assert.equal(p.price, 5.5);
+});
+
+test("por kilo: el ritmo cuenta kilos aunque la compra vieja solo tenga el total", () => {
+  const p = { id: "l", name: "Limón", price: 5, unit: "kg" };
+  const r = learnRhythm([{ date: "2026-12-26", items: [{ productId: "l", name: "Limón", price: 1.55, qty: 1 }] }], { products: [p], now });
+  assert.equal(r.get("p:l").avgQty, 0.31);
 });

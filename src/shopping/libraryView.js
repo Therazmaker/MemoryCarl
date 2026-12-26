@@ -9,9 +9,9 @@
  */
 
 import { PRODUCT_GROUPS, isGroup } from "./productGroups.js";
-import { isWeighed, isLoose } from "./productMatch.js?v=2147";
-import { learnRhythm, itemKey } from "./basketEngine.js?v=2147";
-import { liveVersions, usualVersion, upsertVersion, editVersion, removeVersion, sizeLabel, storeKey, withMergedIds } from "./productVersions.js?v=2147";
+import { isWeighed, isLoose } from "./productMatch.js?v=2148";
+import { learnRhythm, itemKey, weighedLine, weighedHistoryFields } from "./basketEngine.js?v=2148";
+import { liveVersions, usualVersion, upsertVersion, editVersion, removeVersion, sizeLabel, storeKey, setStorePrice, unitPriceAt, withMergedIds } from "./productVersions.js?v=2148";
 
 export const fold = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
 const DAY = 86_400_000;
@@ -55,13 +55,13 @@ const PICTURES = [
   ["shopping-bags", /bolsa(s)?$|bolsas? de basura/],
   ["cup-with-straw", /vaso|gaseosa|pepsi|coca|inca ?kola|inka|fanta|sprite|seven|7up|guarana/],
   ["high-voltage", /\bvolt\b|monster|red ?bull|energizante|score/],
-  ["tumbler-glass", /sporade|gatorade|powerade|cifrut|refresco|chicha/],
+  ["tumbler-glass", /sporade|gatorade|powerade|cifrut|refresco|\bchicha\b/],
   ["droplet", /\bagua\b/],
   ["ice", /hielo/],
   ["beverage-box", /jugo|nectar|frugos|pulp|chocolatada/],
   ["beer-mug", /cerveza|pilsen|cristal|cusquena/],
   ["wine-glass", /\bvino\b|pisco/],
-  ["hot-beverage", /cafe|nescafe|altomayo|\bte\b|infusion|mate\b|emoliente/],
+  ["hot-beverage", /cafe|nescafe|altomayo|\bte\b|infusion|\bmate\b|emoliente/],
   ["ice-cream", /helado/],
   ["honey-pot", /miel|mermelada|manjar/],
   ["chocolate-bar", /nutel|chocolate|sublime|triangulo|cocoa/],
@@ -88,7 +88,7 @@ const PICTURES = [
   ["cookie", /galleta|oreo|ritz|casino|picaras|soda field/],
   ["candy", /caramelo|gomita|chicle/],
   ["shortcake", /torta|keke|queque|bizcocho|pastel/],
-  ["doughnut", /dona\b|rosquilla/],
+  ["doughnut", /\bdonas?\b(?! gusta)|rosquilla/],
   ["bowl-with-spoon", /avena|cereal|granola|quinua/],
   ["ear-of-corn", /maiz|choclo|maicena|harina pan/],
   ["sheaf-of-rice", /harina|trigo/],
@@ -143,6 +143,9 @@ const PICTURES = [
   ["light-bulb", /\bfoco\b|bombilla/],
 ];
 
+/** Frutas y verduras: normalmente no tienen marca ni tamaño que poner. */
+export const noBrand = (product) => ["Frutas", "Verduras"].includes(product?.category) && !liveVersions(product).length;
+
 /** Nombre del dibujo de un producto. */
 export function pictureOf(product) {
   const name = fold(product?.name);
@@ -181,7 +184,7 @@ export function libraryStats(products = [], history = [], { now = new Date() } =
       if (!extra.has(p.id)) extra.set(p.id, { spent: 0, stores: new Map() });
       const x = extra.get(p.id);
       x.spent += (Number(it.price) || 0) * (Number(it.qty) || 1);
-      const unit = unitPriceOf(it, p);
+      const unit = it.weightEstimated ? 0 : unitPriceOf(it, p); // un peso calculado no dice nada nuevo del precio
       const store = String(entry.store || "").trim();
       const key = storeKey(store);
       if (!unit || !key || key === "otro") continue;
@@ -194,6 +197,9 @@ export function libraryStats(products = [], history = [], { now = new Date() } =
   for (const p of byId.values()) {
     const r = rhythm.get(`p:${p.id}`) || (byName.get(itemKey({ name: p.name })) === p ? rhythm.get(itemKey({ name: p.name })) : null);
     const x = extra.get(p.id);
+    // El precio del kilo que se guardó para cada tienda
+    const known = isWeighed(p) && !liveVersions(p).length ? Object.entries(p.stores || {}).filter(([, s]) => s?.price > 0).map(([k, s]) => [k, { name: s.name, price: s.price, date: s.date || "" }]) : [];
+    const stores = new Map([...(x?.stores || []), ...known]);
     // Con dos compras todavía no hay costumbre; y si pasó muchísimo, ya la dejaron
     const habit = Boolean(r && r.purchases >= 3 && r.intervalDays && r.daysSince <= Math.max(21, r.intervalDays * 4));
     out.set(p.id, {
@@ -205,16 +211,19 @@ export function libraryStats(products = [], history = [], { now = new Date() } =
       dueInDays: habit ? r.dueInDays : null,
       due: habit && r.dueInDays <= 0,
       // Con varias marcas o tamaños, cada versión guarda sus tiendas: aquí se mezclarían
-      stores: liveVersions(p).length > 1 ? [] : [...(x?.stores.values() || [])].sort((a, b) => a.price - b.price),
+      stores: liveVersions(p).length > 1 ? [] : [...stores.values()].sort((a, b) => a.price - b.price),
     });
   }
   return out;
 }
 
+// Al pasar de total a precio por kilo, los precios de antes ya no se comparan con el de ahora
+const comparable = (product) => (product?.history || []).filter((h) => Number(h?.price) > 0 && (!product.kindSince || String(h.date || "") > product.kindSince));
+
 /** Último cambio de precio: { from, to, percent, days } o null. */
 export function lastPriceChange(product, { now = new Date() } = {}) {
   const to = Number(product?.price) || 0;
-  const list = (product?.history || []).filter((h) => Number(h?.price) > 0).sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+  const list = comparable(product).sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
   // Entre dos tamaños distintos el precio cambia sin que nada haya subido
   if (!to || !list.length || liveVersions(product).length > 1) return null;
   const last = list[list.length - 1];
@@ -231,7 +240,7 @@ export const wentUp = (product, opts) => {
 
 /** Puntos del gráfico: precio que tuvo y hasta cuándo, y el de hoy al final. */
 export function pricePoints(product) {
-  const pts = (product?.history || []).filter((h) => Number(h?.price) > 0 && !Number.isNaN(new Date(h.date).getTime()))
+  const pts = comparable(product).filter((h) => !Number.isNaN(new Date(h.date).getTime()))
     .sort((a, b) => String(a.date).localeCompare(String(b.date)))
     .map((h) => ({ price: Number(h.price), date: h.date }));
   if (Number(product?.price) > 0) pts.push({ price: Number(product.price), date: "" });
@@ -245,12 +254,21 @@ export function oddName(name) {
   return /[A-ZÑ]{4,}\d+/.test(s) || (s.match(/(^|\s)\S(?=\s|$)/g) || []).length >= 3;
 }
 
+const BY_KILO = ["Frutas", "Verduras", "Carnes", "Pescados y mariscos"];
+/** ¿Parece que se vende por kilo y solo se anotó el total? S/ 1.55 o precios que cambian en cada compra. */
+export function maybeByKilo(product) {
+  if (!product || product.kindSet || isWeighed(product) || isLoose(product) || liveVersions(product).length || !BY_KILO.includes(product.category)) return false;
+  const cents = Math.round((Number(product.price) || 0) * 100);
+  return cents > 0 && (cents % 10 !== 0 || (product.history || []).length > 0);
+}
+
 /** Qué falta para que el producto quede ordenado. */
 export function reviewReasons(product) {
   const out = [];
   if (oddName(product?.name)) out.push("Nombre de boleta");
   if (!(Number(product?.price) > 0)) out.push("Sin precio");
   if (!isGroup(product?.category)) out.push("Sin grupo");
+  if (maybeByKilo(product)) out.push("¿Va por kilo?");
   return out;
 }
 
@@ -327,9 +345,45 @@ export function formValues(product) {
 }
 
 /**
+ * Compras de un producto anotadas solo con el total, de la más nueva a la más vieja.
+ * @returns {Array<{ key, item, date, store, paid }>} key = compra y renglón
+ */
+export function purchasesWithoutKg(product, history = []) {
+  const ids = new Set([product?.id, ...(product?.mergedFrom || []).map((m) => m?.id)].filter(Boolean).map(String));
+  const out = [];
+  for (const e of history || []) {
+    (e?.items || []).forEach((item, i) => {
+      const paid = Math.round((Number(item?.price) || 0) * (Number(item?.qty) || 1) * 100) / 100;
+      if (!item || !ids.has(String(item.productId)) || Number(item.weight_g) > 0 || !(paid > 0)) return;
+      out.push({ key: `${e.id}|${i}`, item, date: String(e.date || ""), store: String(e.store || ""), paid });
+    });
+  }
+  return out.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+/**
+ * Les pone el peso: los kg escritos o, si no, lo pagado entre el precio del kilo en esa tienda.
+ * Lo pagado no cambia.
+ * @param {Map<string, number>} kilos kg escritos a mano, por key
+ * @returns {number} cuántas se corrigieron
+ */
+export function fixPurchases(product, rows, kilos = new Map()) {
+  let n = 0;
+  for (const r of rows) {
+    const line = weighedLine({ pricePerKg: unitPriceAt(product, usualVersion(product), r.store), paid: r.paid, kg: kilos.get(r.key) });
+    if (!line) continue;
+    delete r.item.pieces; delete r.item.unitPrice; delete r.item.piecesEstimated;
+    Object.assign(r.item, weighedHistoryFields(line));
+    n++;
+  }
+  return n;
+}
+
+/**
  * Guarda lo escrito en el formulario. La marca, el tamaño y el precio van a la versión de siempre;
  * si el producto aún no tiene ninguna, se crea la primera. Modifica el producto.
  * @param {object} vals los de formValues; size ya leído con typedSize (o null)
+ *   storePrices = precio del kilo en otras tiendas: [{ store, price }]
  * @param {{ buys?: number, inventory?: object[], now?: string }} opts buys = compras que ya tiene
  */
 export function applyForm(product, vals, { buys = 0, inventory = [], now = new Date().toISOString() } = {}) {
@@ -345,10 +399,14 @@ export function applyForm(product, vals, { buys = 0, inventory = [], now = new D
   p.category = String(vals.category || "").trim();
   p.store = String(vals.store || "").trim();
   p.essential = Boolean(vals.essential);
+  const before = p.id && Number(p.price) > 0 ? formValues(p).kind : vals.kind;
+  p.kindSet = true;
   p.loose = vals.kind === "loose";
   if (vals.kind === "kg") p.unit = isWeighed(p) ? p.unit : "kg";
   else if (isWeighed(p) || !p.unit) p.unit = "u";
   p.history = p.history || [];
+  const changedKind = before !== vals.kind;
+  if (changedKind) p.kindSince = now;
 
   const price = Number(vals.price) || 0;
   const usual = usualVersion(p);
@@ -367,9 +425,11 @@ export function applyForm(product, vals, { buys = 0, inventory = [], now = new D
     if (v) v.bought = Math.max(Number(v.bought) || 0, buys);
   }
   if (Number(p.price || 0) !== price && (price || !liveVersions(p).length)) {
-    if (Number(p.price) > 0) p.history.push({ price: Number(p.price), date: now });
+    if (Number(p.price) > 0 && !changedKind) p.history.push({ price: Number(p.price), date: now });
     p.price = price;
   }
+  if (vals.kind === "kg") for (const s of [{ store: p.store, price }, ...(vals.storePrices || [])]) setStorePrice(p, { ...s, date: now.slice(0, 10) });
+  else delete p.stores;
   for (const inv of inventory || []) {
     if (inv?.productId !== p.id) continue;
     inv.name = p.name;
