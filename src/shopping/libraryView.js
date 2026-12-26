@@ -9,9 +9,10 @@
  */
 
 import { PRODUCT_GROUPS, isGroup } from "./productGroups.js";
-import { isWeighed, isLoose } from "./productMatch.js?v=2151";
-import { learnRhythm, itemKey, weighedLine, weighedHistoryFields } from "./basketEngine.js?v=2151";
-import { liveVersions, usualVersion, upsertVersion, editVersion, removeVersion, sizeLabel, storeKey, setStorePrice, unitPriceAt, versionOfPurchase, withMergedIds, piecesIn, pieceGrams, setPieces } from "./productVersions.js?v=2151";
+import { isWeighed, isLoose } from "./productMatch.js?v=2152";
+import { itemKey, weighedLine, weighedHistoryFields } from "./basketEngine.js?v=2152";
+import { rhythmAtHome } from "./atHome.js?v=2152";
+import { liveVersions, usualVersion, upsertVersion, editVersion, removeVersion, sizeLabel, storeKey, setStorePrice, unitPriceAt, versionOfPurchase, withMergedIds, piecesIn, pieceGrams, setPieces } from "./productVersions.js?v=2152";
 
 export const fold = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
 const DAY = 86_400_000;
@@ -177,8 +178,8 @@ export const hasSizes = (product) => liveVersions(product).length > 0 && !isWeig
  *   paid = lo pagado cada día: [{ date, paid, kg, estimated }], de lo más viejo a lo más nuevo
  *   totals = pagos (en céntimos) de algo por kilo o suelto que no dicen a cuánto estaba
  */
-export function libraryStats(products = [], history = [], { now = new Date() } = {}) {
-  const rhythm = learnRhythm(history, { now, products });
+export function libraryStats(products = [], history = [], { now = new Date(), log = null } = {}) {
+  const { rhythm, home } = rhythmAtHome(history, { log, products, now });
   const byId = new Map(products.filter((p) => p?.id).map((p) => [String(p.id), p]));
   // Compras anotadas sin producto: valen para el que se llama igual, si es uno solo
   const byName = new Map();
@@ -242,6 +243,7 @@ export function libraryStats(products = [], history = [], { now = new Date() } =
       intervalDays: habit ? r.intervalDays : null,
       dueInDays: habit ? r.dueInDays : null,
       due: habit && r.dueInDays <= 0,
+      home: home.get(p.id) || null,
       // Con varias marcas o tamaños, cada versión guarda sus tiendas: aquí se mezclarían
       paid: [...(x?.days.values() || [])].sort((a, b) => a.date.localeCompare(b.date)).map(({ noKg, kg, ...d }) => ({ ...d, kg: noKg ? 0 : Math.round(kg * 1000) / 1000 })),
       totals: x?.totals || new Set(),
