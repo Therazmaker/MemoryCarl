@@ -492,8 +492,8 @@ const untagged = (product, it) => String(it?.productId) === String(product?.id) 
 export const versionOfPurchase = (product, it, store = "") => findVersion(product, it?.versionId) || guessVersion(product, { price: unitPriceOf(it), store }).version;
 
 /**
- * Las compras sin marca ni tamaño, juntas por precio (y por tienda, si a ese precio hay más de una).
- * @returns {Array<{ key, price, stores: string[], from, to, rows: Array<{ item, date, store }>, guess }>} guess = id de la que parece
+ * Las compras sin marca ni tamaño, juntas por precio y tienda.
+ * @returns {Array<{ key, price, store, from, to, rows: Array<{ item, date, store }>, guess }>} guess = id de la que parece
  */
 export function untaggedGroups(product, history = []) {
   if (!product || isWeighed(product) || isLoose(product)) return [];
@@ -506,11 +506,11 @@ export function untaggedGroups(product, history = []) {
   }
   const out = [];
   for (const [price, all] of byPrice) {
-    const places = new Set(all.map((r) => storeKey(r.store)).filter(Boolean));
-    for (const k of places.size > 1 ? new Set(all.map((r) => storeKey(r.store))) : [null]) {
-      const rows = (k === null ? all : all.filter((r) => storeKey(r.store) === k)).sort((a, b) => a.date.localeCompare(b.date));
-      const stores = [...new Map(rows.filter((r) => r.store).map((r) => [storeKey(r.store), r.store])).values()];
-      out.push({ key: `${price}|${k ?? ""}`, price, stores, from: rows[0].date, to: rows[rows.length - 1].date, rows, guess: guessVersion(product, { price, store: stores[0] || "" }).version?.id || "" });
+    // Sin tienda anotada van aparte: al mismo precio pudo ser de otro sitio y de otro tamaño
+    for (const k of new Set(all.map((r) => storeKey(r.store)))) {
+      const rows = all.filter((r) => storeKey(r.store) === k).sort((a, b) => a.date.localeCompare(b.date));
+      const { store } = rows[rows.length - 1];
+      out.push({ key: `${price}|${k}`, price, store, from: rows[0].date, to: rows[rows.length - 1].date, rows, guess: guessVersion(product, { price, store }).version?.id || "" });
     }
   }
   return out.sort((a, b) => b.rows.length - a.rows.length || b.price - a.price);

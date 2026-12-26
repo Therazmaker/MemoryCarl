@@ -207,9 +207,9 @@ test("tamaños: la de otro tamaño no sale como más barata y las compras viejas
   assert.equal(lastPriceChange(p), null);
 
   const groups = untaggedGroups(p, history);
-  assert.deepEqual(groups.map((g) => [g.price, g.rows.length, g.guess]), [[5.5, 2, "v_2l"], [3.8, 2, ""], [6, 1, "v_2l"], [4, 1, ""]]);
+  assert.deepEqual(groups.map((g) => [g.price, g.store, g.rows.length, g.guess]), [[6, "Frutería", 1, "v_2l"], [5.5, "Frutería", 1, "v_2l"], [5.5, "", 1, "v_2l"], [4, "Oficina", 1, ""], [3.8, "Oficina", 1, ""], [3.8, "", 1, ""]]);
   const small = { brand: "Marca", size: { n: 500, u: "ml" } };
-  assert.equal(assignPurchases(p, [{ rows: groups[1].rows, ...small }, { rows: groups[3].rows, ...small }, { rows: groups[0].rows, versionId: "v_2l" }], history), 5);
+  assert.equal(assignPurchases(p, groups.slice(1).map((g) => ({ rows: g.rows, ...(g.guess ? { versionId: g.guess } : small) })), history), 5);
   const v = p.versions[1];
   assert.deepEqual([p.versions.length, v.price, v.bought, v.lastDate, v.stores.oficina.price, v.history.map((h) => h.price)], [2, 4, 3, "2026-12-20", 4, [3.8]]);
   assert.deepEqual([p.versions[0].price, p.versions[0].bought], [5.5, 3]);

@@ -332,8 +332,8 @@ function openSizeSort(id, ctx) {
   const draw = () => {
     const n = groups.reduce((sum, g) => sum + (picks.get(g.key) ? g.rows.length : 0), 0);
     panel.body.innerHTML = `<h2>¿De qué tamaño fue cada ${esc(p.name)}?</h2>
-      <p class="libSoft">Junté tus compras por precio. Lo que pagaste no cambia.</p>
-      <div class="libSortList">${groups.map((g) => `<div class="libSortRow" data-g-key="${esc(g.key)}"><span><b>${money(g.price)}</b><small>${esc([plural(g.rows.length, "compra", "compras"), ...g.stores].join(" · "))}</small><small>${esc(when(g))}</small></span>
+      <p class="libSoft">Junté tus compras por precio y tienda. Lo que pagaste no cambia.</p>
+      <div class="libSortList">${groups.map((g) => `<div class="libSortRow" data-g-key="${esc(g.key)}"><span><b>${money(g.price)}</b><small>${esc([plural(g.rows.length, "compra", "compras"), g.store || "sin tienda"].join(" · "))}</small><small>${esc(when(g))}</small></span>
         ${typing === g.key ? `<form class="libNewSize"><input class="input" placeholder="500 ml" aria-label="Tamaño" autocomplete="off"/><button class="btn primary">Listo</button></form>`
     : `<select class="input" aria-label="Tamaño de las de ${money(g.price)}">${opt("", "No sé", picks.get(g.key))}${liveVersions(p).map((v) => opt(`v:${v.id}`, versionLabel(v), picks.get(g.key))).join("")}${added.map((a, i) => opt(`n:${i}`, versionLabel(a), picks.get(g.key))).join("")}<option value="new">＋ Otro tamaño</option></select>`}</div>`).join("")}</div>
       <div class="libSave"><button type="button" class="btn ghost" data-close>Cancelar</button><button type="button" class="btn primary" data-sort-save ${n ? "" : "disabled"}>${n ? `Guardar ${plural(n, "compra", "compras")}` : "Guardar"}</button></div>`;
