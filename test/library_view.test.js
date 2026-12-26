@@ -4,7 +4,7 @@ import { pictureOf, libraryStats, lastPriceChange, wentUp, oddName, reviewReason
 import { PICS } from "../src/shopping/productIconData.js";
 import { PRODUCT_GROUPS } from "../src/shopping/productGroups.js";
 import { analyzeList, parseListText, learnRhythm } from "../src/shopping/basketEngine.js";
-import { liveVersions, versionLabel, usualVersion, unitPriceAt, learnPurchase, storeKey } from "../src/shopping/productVersions.js";
+import { liveVersions, versionLabel, usualVersion, unitPriceAt, learnPurchase, storeKey, untaggedGroups, assignPurchases, versionOfPurchase } from "../src/shopping/productVersions.js";
 import { readFileSync } from "node:fs";
 
 const now = new Date("2026-12-26T12:00:00");
@@ -194,4 +194,30 @@ test("por kilo: los soles escritos en el lugar de los kilos se reconocen y se co
   // Y si en el formulario se vuelve a escribir lo pagado, no se toma como peso
   fixPurchases(p, purchasesWithoutKg(p, history), new Map([["c|0", 1.4]]));
   assert.equal(history[2].items[0].weight_g, 100);
+});
+
+test("tamaños: la de otro tamaño no sale como más barata y las compras viejas se reparten", () => {
+  const p = { id: "g", name: "Gaseosa", price: 5.5, unit: "u", history: [{ price: 3.8, date: "2026-11-17T00:00:00Z" }], versions: [{ id: "v_2l", brand: "Marca", size: { n: 2000, u: "ml" }, price: 5.5, bought: 6, history: [], lastDate: "" }] };
+  const buy = (id, date, store, price) => ({ id, date, store, items: [{ productId: "g", name: "Gaseosa", price, qty: 1 }] });
+  const history = [buy("1", "2026-11-13", "Frutería", 5.5), buy("2", "2026-11-14", "", 5.5), buy("3", "2026-11-17", "Oficina", 3.8), buy("4", "2026-11-18", "", 3.8), buy("5", "2026-12-20", "Oficina", 4), buy("6", "2026-12-26", "Frutería", 6)];
+  let s = libraryStats([p], history).get("g");
+  assert.equal(s.unclear, 3);
+  assert.deepEqual(s.stores, []);
+  assert.deepEqual(s.byVersion.get("v_2l").stores.map((x) => [x.name, x.price]), [["Frutería", 6]]);
+  assert.equal(lastPriceChange(p), null);
+
+  const groups = untaggedGroups(p, history);
+  assert.deepEqual(groups.map((g) => [g.price, g.rows.length, g.guess]), [[5.5, 2, "v_2l"], [3.8, 2, ""], [6, 1, "v_2l"], [4, 1, ""]]);
+  const small = { brand: "Marca", size: { n: 500, u: "ml" } };
+  assert.equal(assignPurchases(p, [{ rows: groups[1].rows, ...small }, { rows: groups[3].rows, ...small }, { rows: groups[0].rows, versionId: "v_2l" }], history), 5);
+  const v = p.versions[1];
+  assert.deepEqual([p.versions.length, v.price, v.bought, v.lastDate, v.stores.oficina.price, v.history.map((h) => h.price)], [2, 4, 3, "2026-12-20", 4, [3.8]]);
+  assert.deepEqual([p.versions[0].price, p.versions[0].bought], [5.5, 3]);
+  assert.equal(history[2].items[0].price, 3.8);
+  s = libraryStats([p], history).get("g");
+  assert.equal(s.unclear, 0);
+  assert.deepEqual(s.byVersion.get(v.id).prices.map((x) => x.price), [3.8, 3.8, 4]);
+  assert.equal(untaggedGroups(p, history).length, 1);
+  // La próxima en la oficina ya se reconoce sola
+  assert.equal(versionOfPurchase(p, { productId: "g", price: 4, qty: 1 }, "Oficina").id, v.id);
 });

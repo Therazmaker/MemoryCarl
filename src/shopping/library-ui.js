@@ -6,19 +6,19 @@
  * ctx = { state, persist, toast, uid, onChange }
  */
 
-import { PICS, UI } from "./productIconData.js?v=2150";
+import { PICS, UI } from "./productIconData.js?v=2151";
 import {
-  pictureOf, groupPicture, groupTint, libraryStats, lastPriceChange, wentUp, pricePoints, chartsPaid, reviewReasons, selectProducts, groupSections,
+  pictureOf, groupPicture, groupTint, libraryStats, lastPriceChange, wentUp, pricePoints, chartsPaid, hasSizes, reviewReasons, selectProducts, groupSections,
   agoText, priceUnit, formValues, applyForm, purchasesWithoutKg, fixPurchases, solesAsKilos, noBrand, fold,
-} from "./libraryView.js?v=2150";
+} from "./libraryView.js?v=2151";
 import { PRODUCT_GROUPS, classifyProductName } from "./productGroups.js";
-import { isWeighed, isLoose } from "./productMatch.js?v=2150";
-import { liveVersions, usualVersion, versionLabel, comparePrice, bestValue, sizeLabel, typedSize, storeKey, piecesIn, piecePrice } from "./productVersions.js?v=2150";
-import { openVersions, openJoin, openJoinPicker, repeatedCardHtml, repeatedGroups, handleLibraryClick } from "./productVersions-ui.js?v=2150";
-import { loadEaten, saveEaten, allPurchases } from "./eatenLog.js?v=2150";
-import { lastGrams } from "./portions.js?v=2150";
-import { stockBook, setLeft, leftText } from "./stock.js?v=2150";
-import { MISSING_KEY, normalizeMissing } from "./missingList.js?v=2150";
+import { isWeighed, isLoose } from "./productMatch.js?v=2151";
+import { liveVersions, usualVersion, versionLabel, comparePrice, bestValue, sizeLabel, typedSize, storeKey, piecesIn, piecePrice, untaggedGroups, assignPurchases } from "./productVersions.js?v=2151";
+import { openVersions, openJoin, openJoinPicker, repeatedCardHtml, repeatedGroups, handleLibraryClick } from "./productVersions-ui.js?v=2151";
+import { loadEaten, saveEaten, allPurchases } from "./eatenLog.js?v=2151";
+import { lastGrams } from "./portions.js?v=2151";
+import { stockBook, setLeft, leftText } from "./stock.js?v=2151";
+import { MISSING_KEY, normalizeMissing } from "./missingList.js?v=2151";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (n) => `S/ ${(Number(n) || 0).toFixed(2)}`;
@@ -316,11 +316,74 @@ function openGroups(current, onPick) {
   p.body.addEventListener("click", (e) => { const b = e.target.closest("[data-g]"); if (b) { p.close(); onPick(b.dataset.g); } });
 }
 
+/** Decir de qué marca o tamaño fueron las compras viejas, juntas por precio. Nada cambia hasta guardar. */
+function openSizeSort(id, ctx) {
+  const p = (ctx.state.products || []).find((x) => x.id === id);
+  const groups = p ? untaggedGroups(p, ctx.state.shoppingHistory || []) : [];
+  if (!groups.length) return;
+  const added = []; // tamaños escritos aquí que aún no existen
+  const picks = new Map(groups.map((g) => [g.key, g.guess ? `v:${g.guess}` : ""]));
+  const brand = usualVersion(p)?.brand || "";
+  const day = (d) => (d ? dayMonth(`${d}T12:00:00`) : "sin fecha");
+  const when = (g) => (g.from === g.to ? day(g.from) : `${day(g.from)} a ${day(g.to)}`);
+  const opt = (value, text, now) => `<option value="${esc(value)}" ${value === now ? "selected" : ""}>${esc(text)}</option>`;
+  const panel = openPanel("", { label: `Tamaños de ${p.name}` });
+  let typing = "";
+  const draw = () => {
+    const n = groups.reduce((sum, g) => sum + (picks.get(g.key) ? g.rows.length : 0), 0);
+    panel.body.innerHTML = `<h2>¿De qué tamaño fue cada ${esc(p.name)}?</h2>
+      <p class="libSoft">Junté tus compras por precio. Lo que pagaste no cambia.</p>
+      <div class="libSortList">${groups.map((g) => `<div class="libSortRow" data-g-key="${esc(g.key)}"><span><b>${money(g.price)}</b><small>${esc([plural(g.rows.length, "compra", "compras"), ...g.stores].join(" · "))}</small><small>${esc(when(g))}</small></span>
+        ${typing === g.key ? `<form class="libNewSize"><input class="input" placeholder="500 ml" aria-label="Tamaño" autocomplete="off"/><button class="btn primary">Listo</button></form>`
+    : `<select class="input" aria-label="Tamaño de las de ${money(g.price)}">${opt("", "No sé", picks.get(g.key))}${liveVersions(p).map((v) => opt(`v:${v.id}`, versionLabel(v), picks.get(g.key))).join("")}${added.map((a, i) => opt(`n:${i}`, versionLabel(a), picks.get(g.key))).join("")}<option value="new">＋ Otro tamaño</option></select>`}</div>`).join("")}</div>
+      <div class="libSave"><button type="button" class="btn ghost" data-close>Cancelar</button><button type="button" class="btn primary" data-sort-save ${n ? "" : "disabled"}>${n ? `Guardar ${plural(n, "compra", "compras")}` : "Guardar"}</button></div>`;
+    if (typing) panel.body.querySelector(".libNewSize input").focus();
+  };
+  panel.body.addEventListener("change", (e) => {
+    const key = e.target.closest("select") && e.target.closest("[data-g-key]")?.dataset.gKey;
+    if (!key) return;
+    if (e.target.value === "new") typing = key; else picks.set(key, e.target.value);
+    draw();
+  });
+  panel.body.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = e.target.querySelector("input");
+    const size = typedSize(input.value);
+    if (input.value.trim() && !size) { ctx.toast?.("Escribe el tamaño así: 200 g, 1 kg, 500 ml, 1 L o 12 u", 3000); input.focus(); return; }
+    if (size) {
+      const label = sizeLabel(size);
+      const have = liveVersions(p).find((v) => sizeLabel(v.size) === label && (v.brand || "") === brand);
+      let i = added.findIndex((a) => sizeLabel(a.size) === label);
+      if (!have && i < 0) i = added.push({ brand, size }) - 1;
+      picks.set(typing, have ? `v:${have.id}` : `n:${i}`);
+    }
+    typing = "";
+    draw();
+  });
+  panel.body.addEventListener("click", (e) => {
+    if (!e.target.closest("[data-sort-save]")) return;
+    // Si se bajó algo de la nube mientras tanto, las compras de ahora son otros objetos
+    const target = (ctx.state.products || []).find((x) => x.id === id);
+    const history = ctx.state.shoppingHistory || [];
+    const chosen = target ? untaggedGroups(target, history).filter((g) => picks.get(g.key)).map((g) => {
+      const v = picks.get(g.key);
+      return { rows: g.rows, ...(v.startsWith("v:") ? { versionId: v.slice(2) } : added[Number(v.slice(2))]) };
+    }) : [];
+    const n = assignPurchases(target, chosen, history);
+    ctx.persist();
+    panel.close();
+    ctx.refresh?.();
+    ctx.toast?.(`${plural(n, "compra anotada", "compras anotadas")} con su tamaño`);
+  });
+  draw();
+}
+
 /** Ficha de un producto. */
 export function openProduct(id, ctx) {
   const get = () => (ctx.state.products || []).find((p) => p.id === id);
   if (!get()) return;
   let charts = [];
+  let shown = ""; // de qué versión es la curva
   const clear = () => { charts.forEach((c) => c.destroy()); charts = []; };
   const panel = openPanel("", { label: get().name, onClose: clear });
   const { body } = panel;
@@ -351,7 +414,14 @@ export function openProduct(id, ctx) {
     const vs = liveVersions(p).sort((a, b) => (Number(b.bought) || 0) - (Number(a.bought) || 0));
     const why = reviewReasons(p);
     const pts = pricePoints(p, { totals: s.totals });
-    const showChart = pts.length > 2 && vs.length < 2 && Boolean(window.Chart);
+    const sizes = hasSizes(p);
+    const own = (v) => s.byVersion?.get(v.id) || { stores: [], prices: [] };
+    const curves = sizes ? vs.filter((v) => own(v).prices.length > 1) : [];
+    const curve = curves.find((v) => v.id === shown) || curves[0];
+    const curvePts = curve ? own(curve).prices.map((x) => ({ label: dayMonth(`${x.date}T12:00:00`), value: x.price })) : [];
+    const showCurve = Boolean(curve && window.Chart);
+    const showChart = !sizes && pts.length > 2 && vs.length < 2 && Boolean(window.Chart);
+    const stores = sizes && vs.length === 1 ? own(vs[0]).stores : s.stores || [];
     const paid = chartsPaid(p) ? s.paid || [] : [];
     const showPaid = paid.length > 1 && Boolean(window.Chart);
     const next = s.dueInDays == null ? "" : s.dueInDays <= 0 ? "ya suele tocar" : `toca en ${plural(s.dueInDays, "día", "días")}`;
@@ -372,19 +442,24 @@ export function openProduct(id, ctx) {
         <div><dt>Has gastado</dt><dd>${money(s.spent)}</dd><small>en total</small></div>
       </dl>
       ${noBrand(p) ? "" : `<section class="libBox"><h3>${ico("tags")}Marca y tamaño</h3>
-        ${vs.map((v) => { const c = comparePrice(v); const tags = [vs.length > 1 && usualVersion(p)?.id === v.id ? "La de siempre" : "", vs.length > 1 && bestValue(p)?.id === v.id ? "Rinde más" : ""].filter(Boolean); return `<div class="libRow"><span><b>${esc(versionLabel(v))}</b>${tags.map((t) => `<i class="libTag">${t}</i>`).join("")}${c ? `<small>${money(c.value)} ${c.per}</small>` : ""}</span><b>${money(v.price)}</b></div>`; }).join("")
+        ${vs.map((v) => { const c = comparePrice(v); const tags = [vs.length > 1 && usualVersion(p)?.id === v.id ? "La de siempre" : "", vs.length > 1 && bestValue(p)?.id === v.id ? "Rinde más" : ""].filter(Boolean); return `<div class="libRow"><span><b>${esc(versionLabel(v))}</b>${tags.map((t) => `<i class="libTag">${t}</i>`).join("")}${c ? `<small>${money(c.value)} ${c.per}</small>` : ""}${sizes && vs.length > 1 && own(v).stores.length ? `<small>${own(v).stores.map((x) => `${esc(x.name)} ${money(x.price)}`).join(" · ")}</small>` : ""}</span><b>${money(v.price)}</b></div>`; }).join("")
         || `<p class="libSoft">Aún no dice de qué marca ni de qué tamaño es.</p>`}
+        ${s.unclear ? `<button class="libPieces" data-do="sort">${ico("tags")}<span><b>${plural(s.unclear, "compra parece", "compras parecen")} de otro tamaño</b><small>Por su precio. Dime de cuál, para no mezclarlas</small></span></button>` : ""}
         <div class="libMini">${vs.length ? `<button class="btn ghost" data-do="versions">${ico("pencil")}Cambiar o agregar otra</button>` : `<button class="btn ghost" data-do="brand">${ico("plus")}Poner marca y tamaño</button>`}</div></section>`}
-      ${s.stores?.length ? `<section class="libBox"><h3>${ico("store")}En cada tienda</h3>${s.stores.map((x, i) => `<div class="libRow"><span><b>${esc(x.name)}</b>${s.stores.length > 1 && i === 0 && x.price < s.stores[1].price ? `<i class="libTag">Más barato</i>` : ""}</span><b>${money(x.price)}</b></div>`).join("")}</section>` : ""}
+      ${stores.length ? `<section class="libBox"><h3>${ico("store")}En cada tienda</h3>${stores.map((x, i) => `<div class="libRow"><span><b>${esc(x.name)}</b>${stores.length > 1 && i === 0 && x.price < stores[1].price ? `<i class="libTag">Más barato</i>` : ""}</span><b>${money(x.price)}</b></div>`).join("")}</section>` : ""}
       ${showPaid ? `<section class="libBox"><h3>${ico("receipt")}Lo que pagaste cada vez</h3><div class="libChart" data-chart="paid"><canvas role="img" aria-label="Pagado: ${esc(paid.map((x) => `${dayMonth(`${x.date}T12:00:00`)} ${money(x.paid)}`).join(", "))}"></canvas></div>${paid.some((x) => x.kg) ? `<p class="libSoft">Toca un punto para ver cuántos kilos fueron.</p>` : ""}</section>` : ""}
+      ${showCurve ? `<section class="libBox"><h3>${ico("trending-up")}Cómo ha cambiado el precio</h3><div class="libPickSize" role="group" aria-label="De cuál">${curves.map((v) => `<button type="button" class="libChip ${v === curve ? "on" : ""}" data-curve="${esc(v.id)}" aria-pressed="${v === curve}">${esc(versionLabel(v))}</button>`).join("")}</div><div class="libChart" data-chart="size"><canvas role="img" aria-label="Precios: ${esc(curvePts.map((x) => `${x.label} ${money(x.value)}`).join(", "))}"></canvas></div></section>` : ""}
       ${showChart ? `<section class="libBox"><h3>${ico("trending-up")}Cómo ha cambiado el precio${isWeighed(p) ? " del kilo" : ""}</h3><div class="libChart" data-chart="price"><canvas role="img" aria-label="Precios: ${esc(pts.map((x) => money(x.price)).join(", "))}"></canvas></div></section>` : ""}`;
     clear();
     if (showPaid) charts.push(drawChart(body.querySelector("[data-chart=paid] canvas"), paid.map((x) => ({ label: dayMonth(`${x.date}T12:00:00`), value: x.paid, note: x.kg ? `${x.estimated ? "≈ " : ""}${x.kg} kg` : "" })), { dots: true }));
+    if (showCurve) charts.push(drawChart(body.querySelector("[data-chart=size] canvas"), curvePts, { dots: true }));
     if (showChart) charts.push(drawChart(body.querySelector("[data-chart=price] canvas"), pts.map((x) => ({ label: x.date ? dayMonth(x.date) : "Hoy", title: x.date ? `Hasta el ${dayMonth(x.date)}` : "Hoy", value: x.price }))));
   };
   const inner = { ...ctx, refresh: () => { ctx.refresh?.(); draw(); } };
   body.addEventListener("click", (e) => {
     const p = get();
+    const size = e.target.closest("[data-curve]");
+    if (size) { shown = size.dataset.curve; draw(); return; }
     const step = e.target.closest("[data-left]");
     if (step && p) {
       const book = bookOf(ctx.state);
@@ -404,6 +479,7 @@ export function openProduct(id, ctx) {
     else if (what === "brand") openForm(p, { ...inner, focus: "brand" });
     else if (what === "pieces") { if (liveVersions(p).length > 1) openVersions(id, inner); else openForm(p, { ...inner, focus: "pieces" }); }
     else if (what === "versions") openVersions(id, inner);
+    else if (what === "sort") openSizeSort(id, inner);
     else if (what === "join") openJoinPicker(id, inner);
     else if (what === "miss") noteMissing([p.name], ctx);
     else if (what === "group") openGroups(p.category, (g) => { p.category = g; ctx.persist(); inner.refresh(); ctx.toast?.(`${p.name} va en ${g}`); });

@@ -186,3 +186,7 @@
 .libStock .libSoft, .libStock .libMini { text-align:center; } .libStock.maybe b { color:var(--soft); }
 .libPieces { display:flex; align-items:center; gap:12px; width:100%; min-height:52px; padding:10px 14px; border:1px dashed rgba(255,255,255,.2); border-radius:16px; background:none; color:inherit; font:inherit; text-align:left; cursor:pointer; }
 .libPieces b { display:block; font-weight:600; font-size:14px; } .libPieces small { color:var(--soft); font-size:12.5px; }
+.libSortList { margin:14px 0 4px; } .libSortRow { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:12px 0; border-top:1px solid var(--edge); } .libSortRow b { font-size:16px; } .libSortRow small { display:block; font-size:12.5px; color:var(--soft); }
+.libSortRow select.input { width:150px; height:44px; margin:0; flex:none; } .libNewSize { display:flex; gap:8px; flex:none; } .libNewSize .input { width:104px; height:44px; margin:0; }
+.libPickSize { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; } .libPickSize .libChip { min-height:40px; margin:0; padding:0 14px; border-radius:20px; } .libPickSize .libChip.on { background:rgba(124,92,255,.3); border-color:#8b6dff; }
+.libRow:has(small) { padding:6px 0; } .libRow + .libPieces { margin-top:6px; }
