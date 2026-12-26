@@ -10,9 +10,9 @@
  * La lista la corrige el usuario; lo que quita o cambia se recuerda para la próxima.
  */
 
-import { matchProduct, itemKey, isWeighed } from "./basketEngine.js?v=2147";
-import { resolveProduct, defaultVersion, findVersion, usualVersion, normalizeSize, withMergedIds } from "./productVersions.js?v=2147";
-import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js?v=2147";
+import { matchProduct, itemKey, isWeighed } from "./basketEngine.js?v=2148";
+import { resolveProduct, unitPriceAt, defaultVersion, findVersion, usualVersion, normalizeSize, withMergedIds } from "./productVersions.js?v=2148";
+import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js?v=2148";
 
 export const EATEN_KEY = "memorycarl_eaten_log_v1";
 export const EATEN_MEALS = ["desayuno", "almuerzo", "merienda", "cena"];
@@ -164,7 +164,7 @@ export function allPurchases({ history = [], movements = [], products = [] } = {
       const paid = Number(it.amount) || Number(it.price) || 0;
       const base = { name: p.name, productId: p.id, category: p.category || "", qty: 1, price: paid };
       if (isWeighed(p)) {
-        const kg = it.unit === "kg" ? Number(it.qty) : it.unit === "g" ? Number(it.qty) / 1000 : Number(p.price) > 0 ? paid / Number(p.price) : 0;
+        const kg = it.unit === "kg" ? Number(it.qty) : it.unit === "g" ? Number(it.qty) / 1000 : unitPriceAt(p, null, m.store) > 0 ? paid / unitPriceAt(p, null, m.store) : 0;
         return kg > 0 ? { ...base, weight_g: Math.round(kg * 1000) } : base;
       }
       const qty = Math.max(1, Number(it.qty) || 1);

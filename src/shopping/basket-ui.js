@@ -9,26 +9,26 @@
  * - Preguntas libres van a Claude con el contexto de lo aprendido.
  */
 
-import { parseListText, learnRhythm, weeklyMinimum, analyzeList, weeklySpend, categorySpend, matchProduct, isWeighed, weighedLine, weighedHistoryFields, isLoose, looseLine, looseHistoryFields } from "./basketEngine.js?v=2147";
-import { readReceipt } from "./receiptReader.js?v=2147";
-import { storeFromText } from "../finance/purchaseChat.js?v=2147";
-import { learnPurchase, editVersion, findVersion, liveVersions, identify, priceAt, versionLabel } from "./productVersions.js?v=2147";
-import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./versionPicker.js?v=2147";
+import { parseListText, learnRhythm, weeklyMinimum, analyzeList, weeklySpend, categorySpend, matchProduct, isWeighed, weighedLine, weighedHistoryFields, isLoose, looseLine, looseHistoryFields } from "./basketEngine.js?v=2148";
+import { readReceipt } from "./receiptReader.js?v=2148";
+import { storeFromText } from "../finance/purchaseChat.js?v=2148";
+import { learnPurchase, editVersion, findVersion, liveVersions, identify, priceAt, unitPriceAt, setStorePrice, versionLabel } from "./productVersions.js?v=2148";
+import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./versionPicker.js?v=2148";
 import { enrichProductData } from "./productIntelligence.js";
 import { callClaude } from "./shoppingAi.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
-import { askBrain, brainContext, brainItemsToParsed, classifyWithAi, nameReceipt, aiFailReason } from "./basketBrain.js?v=2147";
+import { askBrain, brainContext, brainItemsToParsed, classifyWithAi, nameReceipt, aiFailReason } from "./basketBrain.js?v=2148";
 import { SPLIT_MAIN, SPLIT_SKIP, initialChoices, rememberChoices, buildFinanceGroups, namesNote } from "./purchaseSplit.js";
 import { classifyProductName, proposeGroups, groupEmoji, isGroup, GROUP_IDS } from "./productGroups.js";
 import { MEAL_TYPES, mealLabel, mealEmoji, guessMealType, runway, impact, streetPatterns, streetEntries, parseSpendIntent } from "../finance/streetFood.js";
 import { looksLikeRoutine, parseRoutineText, routinesOf, daysLabel, WEEKDAYS, ALL_DAYS } from "../finance/routines.js";
 import { loadAgenda, updateAgenda } from "../agenda/agendaStore.js";
 import { pendingPurchases, visitPrefill, linkPurchase, dismissVisit, movementsForVisit, linkedMovementIds, linkMovements, hmOf } from "../places/placesEngine.js?v=2126";
-import { productOf, allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js?v=2147";
-import { loadRecipes } from "./homeRecipes.js?v=2147";
+import { productOf, allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js?v=2148";
+import { loadRecipes } from "./homeRecipes.js?v=2148";
 import { loadMealSchedule } from "./mealSchedule.js";
-import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js?v=2147";
+import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js?v=2148";
 
 const SKIPS_KEY = "memorycarl_street_skips_v1";
 // Datos de Finanzas que pasa main.js (caja real y obligaciones del mes)
@@ -702,13 +702,22 @@ const DOW = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
 const buyerLabel = (b) => (b === "fergis" ? "Fergis" : b === "yo" ? "Tú" : "¿Quién?");
 const entryTotal = (e) => Number(e?.totals?.total) || (e?.items || []).reduce((s, it) => s + (Number(it.price) || 0) * (Number(it.qty) || 1), 0);
 
+// Anotada solo con el total cuando todavía no iba por kilo: aquí se le puede poner el peso
+const missingKg = (it) => !(Number(it.weight_g) > 0) && it.productId && isWeighed((ENV.state?.products || []).find((p) => p.id === it.productId));
+const linePaid = (it) => Math.round((Number(it.price) || 0) * (Number(it.qty) || 1) * 100) / 100;
+
 function purchaseEditor(e) {
   return `
     <div class="bkFormRow"><span>¿Quién compró?</span>
       ${BUYERS.map((b) => `<label class="bkChip"><input type="radio" name="bkEdBuyer_${esc(e.id)}" value="${b.id}" ${e.buyer === b.id ? "checked" : ""}/> ${b.label}</label>`).join("")}
     </div>
     <div class="bkFormRow"><input class="bkInput" data-f="store" placeholder="Tienda" value="${esc(e.store || "")}"/><input class="bkInput" type="date" data-f="date" value="${esc(e.date || todayISO())}"/></div>
-    ${(e.items || []).map((it, i) => Number(it.weight_g) > 0 ? `
+    ${(e.items || []).map((it, i) => missingKg(it) ? `
+      <div class="bkFormItem bkEdItem" data-idx="${i}" data-weighed="1">
+        <span class="bkFormName">${esc(it.name)} ${esc(it.versionLabel || "")} <span class="bkQty">kg · pagado</span></span>
+        <input class="bkInput bkNum" type="number" step="0.001" min="0" data-f="kg" placeholder="kg" aria-label="Kilos"/>
+        <span class="bkPriceCell"><input class="bkInput bkNum" type="number" step="0.01" min="0" data-f="price" value="${esc(linePaid(it))}" aria-label="Pagado"/><button class="bkX" data-bk-rmitem="${i}" title="Quitar">✕</button></span>
+      </div>` : Number(it.weight_g) > 0 ? `
       <div class="bkFormItem bkEdItem" data-idx="${i}" data-weighed="1">
         <span class="bkFormName">${esc(it.name)} ${esc(it.versionLabel || "")} <span class="bkQty">${it.weightEstimated ? "≈" : ""}kg · pagado</span></span>
         <input class="bkInput bkNum" type="number" step="0.001" min="0" data-f="kg" value="${it.weightEstimated ? "" : esc(Number(it.weight_g) / 1000)}" placeholder="${esc(Math.round(Number(it.weight_g)) / 1000)}" aria-label="Kilos"/>
@@ -942,6 +951,8 @@ export function wireBasket(root, ctx) {
           // Por peso: precio = lo pagado; los kg escritos son reales, si no se estiman
           const paid = Math.max(0, Number(row.querySelector('[data-f="price"]').value) || 0);
           const product = (state.products || []).find((p) => p.id === it.productId);
+          // Si no se tocó, una compra vieja se queda como estaba
+          if (missingKg(it) && !(Number(row.querySelector('[data-f="kg"]').value) > 0) && paid === linePaid(it)) return;
           const line = weighedLine({ pricePerKg: Number(it.pricePerKg) || Number(product?.price) || 0, paid, kg: row.querySelector('[data-f="kg"]').value });
           if (line) {
             const { weightEstimated: _drop, ...rest } = it;
@@ -997,6 +1008,7 @@ export function wireBasket(root, ctx) {
             if (!it.productId || it.weightEstimated || !(it.pricePerKg > 0)) continue;
             const newerW = (state.shoppingHistory || []).some((h) => h.id !== target.id && String(h.date) > String(target.date) && (h.items || []).some((x) => x.productId === it.productId));
             const prodW = (state.products || []).find((p) => p.id === it.productId);
+            setStorePrice(prodW, { store: target.store, price: it.pricePerKg, date: target.date });
             if (fixVersionPrice(prodW, it, it.pricePerKg, target)) continue;
             if (newerW || !prodW || Math.abs(Number(prodW.price || 0) - it.pricePerKg) < 0.01) continue;
             prodW.history = Array.isArray(prodW.history) ? prodW.history : [];
@@ -1571,6 +1583,17 @@ export function wireBasket(root, ctx) {
           : `${l.kg} kg · S/ ${l.paid} · S/ ${l.pricePerKg}/kg${Math.abs(l.pricePerKg - (Number(row.dataset.ppk) || 0)) > 0.009 ? " (lo aprendo)" : ""}`;
       };
       row.querySelectorAll("input").forEach((x) => x.addEventListener("input", upd));
+      // Sin marcas ni tamaños, el precio del kilo cambia con la tienda
+      const storeEl = box.querySelector('[data-f="store"]');
+      const follow = () => {
+        const it = msg.data.items.find((x) => x.id === row.dataset.item);
+        const p = it?.productId ? (state.products || []).find((x) => x.id === it.productId) : null;
+        if (!p || liveVersions(p).length || !(unitPriceAt(p, null, storeEl?.value || "") > 0)) return;
+        row.dataset.ppk = unitPriceAt(p, null, storeEl?.value || "");
+        upd();
+      };
+      storeEl?.addEventListener("change", follow);
+      follow();
     });
     // Cuál versión es: sigue a la tienda y al precio hasta que se elige a mano
     const pickers = msg.data.items.map((it) => {
@@ -1716,7 +1739,7 @@ export function wireBasket(root, ctx) {
         // Por peso: basta con lo pagado; con los kg también aprende el precio real por kg
         const product = productFor(it, pick) || matchProduct(it.name, state.products || []);
         const line = weighedLine({
-          pricePerKg: priceAt(findVersion(product, pick.versionId), store) || Number(product?.price) || it.price,
+          pricePerKg: unitPriceAt(product, findVersion(product, pick.versionId), store) || it.price,
           paid: row?.querySelector('[data-f="paid"]')?.value,
           kg: row?.querySelector('[data-f="kg"]')?.value,
         });

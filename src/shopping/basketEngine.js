@@ -11,9 +11,9 @@
  * No toca localStorage ni la red.
  */
 
-import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2147";
-import { cleanPasted } from "./receiptReader.js?v=2147";
-import { withMergedIds, identify, priceAt, normalizeSize } from "./productVersions.js?v=2147";
+import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2148";
+import { cleanPasted } from "./receiptReader.js?v=2148";
+import { withMergedIds, identify, unitPriceAt, normalizeSize } from "./productVersions.js?v=2148";
 
 export { norm, matchProduct, isWeighed, isLoose };
 
@@ -242,11 +242,15 @@ export function learnRhythm(history = [], { now = new Date(), products = [] } = 
       const loosePrice = Number(it.unitPrice) || (isLoose(prod) ? Number(prod.price) || 0 : 0);
       const pieces = Number(it.pieces) > 0 ? Number(it.pieces)
         : (!wkg && isLoose(prod) && loosePrice > 0 && paidAll >= loosePrice * 3 ? paidAll / loosePrice : 0);
-      const buy = wkg
-        ? { qty: Math.max(0.01, wkg * (Number(it.qty) || 1)), price: Number(it.pricePerKg) || (Number(it.price) || 0) / wkg }
-        : pieces
-          ? { qty: Math.max(0.01, pieces), price: loosePrice || paidAll / pieces }
-          : { qty: Math.max(0.01, Number(it.qty) || 1), price: Number(it.price) || 0 };
+      // Compras viejas de algo que va por kilo, anotadas solo con el total: los kg salen de su precio
+      const oldKg = !wkg && isWeighed(prod) && Number(prod.price) > 0 ? paidAll / Number(prod.price) : 0;
+      const buy = oldKg
+        ? { qty: Math.max(0.01, oldKg), price: Number(prod.price) }
+        : wkg
+          ? { qty: Math.max(0.01, wkg * (Number(it.qty) || 1)), price: Number(it.pricePerKg) || (Number(it.price) || 0) / wkg }
+          : pieces
+            ? { qty: Math.max(0.01, pieces), price: loosePrice || paidAll / pieces }
+            : { qty: Math.max(0.01, Number(it.qty) || 1), price: Number(it.price) || 0 };
       byKey.get(k).buys.push({ t: day.getTime(), ...buy, buyer: entry.buyer || "" });
     }
   }
@@ -351,7 +355,7 @@ export function analyzeList(parsed = [], { products = [], rhythm = new Map(), st
     const each = linePaid ? linePaid / (Number(p.qty) || 1) : 0; // el de cada uno, si se sabe el del renglón
     const written = linePaid ? (isWeighed(product) ? linePaid : each) : Number(p.price) > 0 ? Number(p.price) : 0;
     // Una versión que no se conocía no tiene precio todavía: el del producto es de otra
-    const ppk = version ? priceAt(version, store) : told && product?.versions?.length ? 0 : Number(product?.price) || 0;
+    const ppk = !version && told && product?.versions?.length ? 0 : unitPriceAt(product, version, store);
     const weighed = isWeighed(product);
     const paidWritten = weighed && written ? written : 0;
     let price;

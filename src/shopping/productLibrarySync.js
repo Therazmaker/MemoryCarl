@@ -10,7 +10,7 @@
  * Lógica pura.
  */
 
-import { mergeVersions, absorbedIds } from "./productVersions.js?v=2147";
+import { mergeVersions, absorbedIds } from "./productVersions.js?v=2148";
 
 const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
 const stamp = (p) => String(p?.updatedAt || p?.history?.[p.history.length - 1]?.date || "");
