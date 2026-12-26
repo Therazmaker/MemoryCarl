@@ -23,14 +23,14 @@ export function isThinkingClaudeModel(model = "") {
 /**
  * Parámetros de la llamada según el modelo.
  * @param {string} model
- * @param {{ maxTokens?: number, effort?: "low"|"medium"|"high" }} [opts]
+ * @param {{ maxTokens?: number, effort?: "low"|"medium"|"high", timeoutMs?: number }} [opts]
  * @returns {{ body: object, timeoutMs: number }}
  */
 export function claudeCallParams(model, opts = {}) {
-  if (!isThinkingClaudeModel(model)) return { body: { max_tokens: opts.maxTokens || 2048 }, timeoutMs: 30_000 };
+  if (!isThinkingClaudeModel(model)) return { body: { max_tokens: opts.maxTokens || 2048 }, timeoutMs: opts.timeoutMs || 30_000 };
   return {
     body: { max_tokens: Math.max(opts.maxTokens || 2048, 16_000), ...(opts.effort ? { output_config: { effort: opts.effort } } : {}) },
-    timeoutMs: 120_000,
+    timeoutMs: opts.timeoutMs || 120_000,
   };
 }
 

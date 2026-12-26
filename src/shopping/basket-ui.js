@@ -9,14 +9,16 @@
  * - Preguntas libres van a Claude con el contexto de lo aprendido.
  */
 
-import { parseListText, learnRhythm, weeklyMinimum, analyzeList, weeklySpend, categorySpend, matchProduct, isWeighed, weighedLine, weighedHistoryFields, isLoose, looseLine, looseHistoryFields } from "./basketEngine.js?v=2143";
+import { parseListText, learnRhythm, weeklyMinimum, analyzeList, weeklySpend, categorySpend, matchProduct, isWeighed, weighedLine, weighedHistoryFields, isLoose, looseLine, looseHistoryFields } from "./basketEngine.js?v=2144";
+import { readReceipt } from "./receiptReader.js?v=2144";
+import { storeFromText } from "../finance/purchaseChat.js?v=2144";
 import { learnPurchase, editVersion, findVersion, liveVersions, identify, priceAt, versionLabel } from "./productVersions.js?v=2143";
 import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./versionPicker.js?v=2143";
 import { enrichProductData } from "./productIntelligence.js";
 import { callClaude } from "./shoppingAi.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
-import { askBrain, brainContext, brainItemsToParsed, classifyWithAi } from "./basketBrain.js?v=2143";
+import { askBrain, brainContext, brainItemsToParsed, classifyWithAi, nameReceipt, aiFailReason } from "./basketBrain.js?v=2144";
 import { SPLIT_MAIN, SPLIT_SKIP, initialChoices, rememberChoices, buildFinanceGroups, namesNote } from "./purchaseSplit.js";
 import { classifyProductName, proposeGroups, groupEmoji, isGroup, GROUP_IDS } from "./productGroups.js";
 import { MEAL_TYPES, mealLabel, mealEmoji, guessMealType, runway, impact, streetPatterns, streetEntries, parseSpendIntent } from "../finance/streetFood.js";
@@ -26,7 +28,7 @@ import { pendingPurchases, visitPrefill, linkPurchase, dismissVisit, movementsFo
 import { productOf, allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js?v=2144";
 import { loadRecipes } from "./homeRecipes.js?v=2144";
 import { loadMealSchedule } from "./mealSchedule.js";
-import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js?v=2143";
+import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js?v=2144";
 
 const SKIPS_KEY = "memorycarl_street_skips_v1";
 // Datos de Finanzas que pasa main.js (caja real y obligaciones del mes)
@@ -884,11 +886,11 @@ export function wireBasket(root, ctx) {
   setTimeout(scrollDown, 30);
 
   const rerender = () => { ctx.view(); };
-  const aiFellBackRef = { v: false };
+  const aiFellBackRef = { v: "" }; // por qué no ayudó la IA
   const push = (msg) => {
     const c = loadChat();
     // Si la IA no respondió, lo que contestan las reglas lo dice
-    const m = aiFellBackRef.v && msg.role === "carl" && typeof msg.text === "string" ? { ...msg, text: `${msg.text} · ⚙️ sin IA (no respondió)` } : msg;
+    const m = aiFellBackRef.v && msg.role === "carl" && typeof msg.text === "string" ? { ...msg, text: `${msg.text} · ⚙️ sin IA (${aiFellBackRef.v})` } : msg;
     c.push({ id: mid(), ts: Date.now(), ...m });
     saveChat(c);
   };
@@ -1083,8 +1085,35 @@ export function wireBasket(root, ctx) {
     });
   });
 
+  // 🧾 Boleta o lista larga con precios: los números se leen aquí, la IA solo ayuda con los nombres
+  const readPastedReceipt = async (t, L) => {
+    const r = readReceipt(t);
+    if (!r) return false;
+    rerender();
+    const n = r.items.length;
+    const typing = document.getElementById("bkTyping");
+    if (typing) { typing.hidden = false; typing.textContent = `🧾 Leí ${n} productos. Reconociendo cuáles son…`; }
+    const keys = aiKeys();
+    const named = await nameReceipt({ items: r.items, products: L.products, claude: keys.claude, gemini: keys.gemini, callClaude });
+    if (named.error) console.warn("[La Canasta] Nombres sin IA:", named.error);
+    const store = storeFromText(t) || "";
+    const a = analyzeList(named.items, { products: L.products, rhythm: L.rhythm, store });
+    const check = r.matches ? " Coincide con el total que pegaste."
+      : r.matches === false ? ` ⚠️ El total que pegaste dice ${soles(r.total)}: hay ${soles(Math.abs(r.total - r.sum))} de diferencia, revisa los precios.` : "";
+    const lost = r.unread.length ? ` No pude leer: ${r.unread.slice(0, 5).join("; ")}.` : "";
+    const ai = named.done ? ` · 🧠 ${named.provider}${named.done < n ? ` (reconoció ${named.done} de ${n})` : ""}`
+      : ` Los nombres quedaron como los pegaste: sin IA (${aiFailReason(named.error)}).`;
+    push({
+      role: "carl", type: "analysis",
+      text: `Leí ${n} productos, ${soles(r.sum)}.${check}${lost}${ai}`,
+      data: { ...a, off: [], prefill: { buyer: "", store }, autoBuy: r.total != null, brain: named.provider },
+    });
+    rerender();
+    return true;
+  };
+
   const understandWithAi = async (t, L) => {
-    aiFellBackRef.v = false;
+    aiFellBackRef.v = "";
     const keys = aiKeys();
     if (!keys.claude.apiKey && !keys.gemini.apiKey) return false;
     rerender();
@@ -1102,7 +1131,7 @@ export function wireBasket(root, ctx) {
     const { result: r, provider, error } = await askBrain({ text: t, context, claude: keys.claude, gemini: keys.gemini, callClaude });
     if (!r) {
       console.warn("[La Canasta] IA no disponible, uso reglas:", error);
-      aiFellBackRef.v = true;
+      aiFellBackRef.v = aiFailReason(error);
       return false;
     }
     const tag = provider ? ` · 🧠 ${provider}` : "";
@@ -1130,7 +1159,7 @@ export function wireBasket(root, ctx) {
   const send = async (text) => {
     const t = String(text || "").trim();
     if (!t) return;
-    aiFellBackRef.v = false;
+    aiFellBackRef.v = "";
     const L = learn(state);
     push({ role: "user", text: t });
     const lower = t.toLowerCase();
@@ -1143,6 +1172,7 @@ export function wireBasket(root, ctx) {
       rerender();
       return;
     }
+    if (await readPastedReceipt(t, L)) return;
     // 🧠 Primero la IA (Claude y, si falla, Gemini) con el contexto real; las reglas quedan de respaldo
     if (await understandWithAi(t, L)) return;
     // "Voy a comprar almuerzo… cuesta 12.10 más una Pepsi a 2.90" → ¿Me alcanza? con el total

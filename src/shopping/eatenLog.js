@@ -10,7 +10,7 @@
  * La lista la corrige el usuario; lo que quita o cambia se recuerda para la próxima.
  */
 
-import { matchProduct, itemKey, isWeighed } from "./basketEngine.js?v=2143";
+import { matchProduct, itemKey, isWeighed } from "./basketEngine.js?v=2144";
 import { resolveProduct, defaultVersion, findVersion, usualVersion, normalizeSize, withMergedIds } from "./productVersions.js?v=2143";
 import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js?v=2144";
 

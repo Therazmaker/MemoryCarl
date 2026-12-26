@@ -149,10 +149,10 @@ export function brainItemsToParsed(items = [], products = []) {
 }
 
 /** Llama a Gemini pidiendo JSON. */
-export async function geminiJson({ system, user, apiKey, model = DEFAULT_GEMINI_MODEL, fetchImpl = fetch, timeoutMs = 30000 }) {
+export async function geminiJson({ system, user, apiKey, model = DEFAULT_GEMINI_MODEL, fetchImpl = fetch, timeoutMs = 30000, maxTokens = 4096 }) {
   model = resolveGeminiModel(model);
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${String(apiKey).trim()}`;
-  const generationConfig = { temperature: 0.2, maxOutputTokens: 4096, responseMimeType: "application/json" };
+  const generationConfig = { temperature: 0.2, maxOutputTokens: maxTokens, responseMimeType: "application/json" };
   const thinkingConfig = geminiThinkingConfig(model, { budget: 512, proBudget: 1024 });
   if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
   const controller = new AbortController();
@@ -178,11 +178,14 @@ export async function geminiJson({ system, user, apiKey, model = DEFAULT_GEMINI_
 export async function askBrain({ text, context, claude = {}, gemini = {}, callClaude, fetchImpl }) {
   const system = `${BRAIN_SYSTEM}\n\n=== CONTEXTO ===\n${context}`;
   const tries = [];
+  // Una lista larga pide una respuesta larga: con el límite de siempre llegaba cortada y no servía
+  const long = String(text || "").split("\n").filter((l) => l.trim()).length > 12 || String(text || "").length > 500;
+  const room = long ? { maxTokens: 8000, timeoutMs: 90_000 } : {};
   if (claude.apiKey && typeof callClaude === "function") {
-    tries.push(["Claude", async () => callClaude([{ role: "system", content: system }, { role: "user", content: text }], claude.apiKey, claude.model)]);
+    tries.push(["Claude", async () => callClaude([{ role: "system", content: system }, { role: "user", content: text }], claude.apiKey, claude.model, room)]);
   }
   if (gemini.apiKey) {
-    tries.push(["Gemini", async () => geminiJson({ system, user: text, apiKey: gemini.apiKey, model: gemini.model || DEFAULT_GEMINI_MODEL, fetchImpl: fetchImpl || fetch })]);
+    tries.push(["Gemini", async () => geminiJson({ system, user: text, apiKey: gemini.apiKey, model: gemini.model || DEFAULT_GEMINI_MODEL, fetchImpl: fetchImpl || fetch, ...room })]);
   }
   if (!tries.length) return { result: null, provider: null, error: "sin clave de IA" };
   let lastErr = null;
@@ -191,7 +194,9 @@ export async function askBrain({ text, context, claude = {}, gemini = {}, callCl
       const out = await run();
       const parsed = parseBrainReply(out);
       if (parsed) return { result: parsed, provider: name, error: null };
-      lastErr = `${name} no devolvió un JSON válido`;
+      // Empieza el JSON y no lo cierra: se quedó sin espacio a la mitad
+      const cut = /\{/.test(String(out || "")) && !/\}\s*(?:```)?\s*$/.test(String(out || ""));
+      lastErr = `${name} no devolvió un JSON válido${cut ? " (respuesta cortada)" : ""}`;
     } catch (e) {
       lastErr = `${name}: ${e?.message || e}`;
     }
@@ -223,4 +228,71 @@ export async function classifyWithAi({ products = [], claude = {}, gemini = {}, 
     } catch (_e) { /* siguiente */ }
   }
   return {};
+}
+
+/** Por qué no contestó la IA, en pocas palabras y para mostrarlo en el chat. */
+export function aiFailReason(error) {
+  const e = String(error || "").toLowerCase();
+  if (/sin clave/.test(e)) return "falta la clave";
+  if (/cortada/.test(e)) return "la respuesta llegó cortada";
+  if (/credit balance|saldo|billing/.test(e)) return "la cuenta no tiene saldo";
+  if (/429|cuota|quota|l[ií]mite de llamadas|rate limit/.test(e)) return "se acabaron las llamadas por ahora";
+  if (/error de autenticaci|401|403/.test(e)) return "la clave no funciona";
+  if (/tiempo de espera|timeout|abort/.test(e)) return "tardó demasiado";
+  if (/error de red|failed to fetch|network|load failed/.test(e)) return "falló la conexión";
+  if (/overloaded|\b5\d\d\b/.test(e)) return "está saturada";
+  if (/404|modelo no encontrado/.test(e)) return "ese modelo ya no existe";
+  if (/json/.test(e)) return "no contestó claro";
+  return "no respondió";
+}
+
+const NAMES_SYSTEM = `Reconoces productos de una boleta de Perú. Te paso la biblioteca de la casa y unos renglones numerados. Devuelve SOLO JSON: {"items":[{"i":número,"name":"texto","productId":"id o null","brand":"marca o null","group":"grupo"}]}
+- Un elemento por renglón, con su mismo número.
+- name: nombre corto y general, sin marca ni tamaño ("Desodorante Rexona Men" → "Desodorante", brand "Rexona Men"). Si es un código que no reconoces, déjalo igual y no inventes.
+- productId: el de la biblioteca solo si es el mismo tipo de producto (otra marca u otro tamaño sigue siendo el mismo; "Lavavajillas en pasta" no es "Pasta", "Agua bidón" sí es "Agua"). Con duda, null.
+- group: uno de: `;
+
+/**
+ * Mejora los nombres de una boleta ya leída: producto de la biblioteca, marca y grupo. Los números
+ * (cuántos, tamaño, lo pagado) no se tocan. Va por tandas cortas a la vez; la que falle o tarde
+ * se queda como se leyó, así una lista larga nunca se pierde entera.
+ * @returns {Promise<{ items: Array, provider: string|null, done: number, error: string|null }>}
+ */
+export async function nameReceipt({ items = [], products = [], claude = {}, gemini = {}, callClaude, fetchImpl, batch = 13, timeoutMs = 40_000 }) {
+  const library = (products || []).filter((p) => p && p.id && p.name).slice(0, 400);
+  const system = `${NAMES_SYSTEM}${GROUP_IDS.join(", ")}.\n\nBiblioteca (id|nombre|categoría):\n${library.map((p) => `${p.id}|${str(p.name, 60)}|${str(p.category, 30)}`).join("\n") || "(vacía)"}`;
+  const byId = new Map(library.map((p) => [String(p.id), p]));
+  const out = items.map((it) => ({ ...it }));
+  const chunks = [];
+  for (let i = 0; i < items.length; i += batch) chunks.push([i, items.slice(i, i + batch)]);
+  let provider = null;
+  let error = null;
+  const named = new Set();
+  const readReply = (raw, from, n) => {
+    const m = String(raw || "").match(/\{[\s\S]*\}/);
+    let list = null;
+    try { list = m ? JSON.parse(m[0]).items : null; } catch (_e) { list = null; }
+    if (!Array.isArray(list)) throw new Error("no devolvió un JSON válido");
+    for (const r of list) {
+      const k = Number(r?.i);
+      if (!Number.isInteger(k) || k < from || k >= from + n) continue;
+      const prod = r.productId ? byId.get(String(r.productId)) : null;
+      const name = prod ? prod.name : str(r.name, 80);
+      if (!name) continue;
+      const category = prod?.category || (GROUP_IDS.includes(r.group) ? r.group : "");
+      out[k] = { ...items[k], name, ...(prod ? { productId: prod.id } : {}), ...(r.brand ? { brand: str(r.brand, 40) } : {}), ...(category ? { category } : {}) };
+      named.add(k);
+    }
+  };
+  await Promise.all(chunks.map(async ([from, part]) => {
+    const user = part.map((it, k) => `${from + k}: ${it.raw}`).join("\n");
+    const tries = [];
+    if (claude.apiKey && typeof callClaude === "function") tries.push(["Claude", () => callClaude([{ role: "system", content: system }, { role: "user", content: user }], claude.apiKey, claude.model, { timeoutMs })]);
+    if (gemini.apiKey) tries.push(["Gemini", () => geminiJson({ system, user, apiKey: gemini.apiKey, model: gemini.model || DEFAULT_GEMINI_MODEL, fetchImpl: fetchImpl || fetch, timeoutMs })]);
+    if (!tries.length) error = "sin clave de IA";
+    for (const [who, run] of tries) {
+      try { readReply(await run(), from, part.length); provider = provider || who; return; } catch (e) { error = `${who}: ${e?.message || e}`; }
+    }
+  }));
+  return { items: out, provider, done: named.size, error };
 }

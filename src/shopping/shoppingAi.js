@@ -411,7 +411,7 @@ El navegador bloqueó la conexión directa.
   // 5. Tiempo de espera agotado (Timeout)
   if (err?.name === "AbortError" || msg.includes("timeout") || msg.includes("tiempo de espera")) {
     return `⏱️ TIEMPO DE ESPERA AGOTADO (${provider}):
-El servidor tardó más de 30 segundos en responder. Tu conexión a internet o el servidor de la IA están saturados.
+El servidor tardó demasiado en responder. Tu conexión a internet o el servidor de la IA están saturados.
 👉 Solución: Intenta enviar tu mensaje nuevamente en unos segundos.`;
   }
 
@@ -424,7 +424,7 @@ ${rawMessage || err?.message || "Ocurrió un error inesperado al procesar la res
 /**
  * Llama a Anthropic Claude API para responder.
  */
-export async function callClaude(messages, apiKey, model = "claude-haiku-4-5") {
+export async function callClaude(messages, apiKey, model = "claude-haiku-4-5", opts = {}) {
   if (!apiKey || apiKey.trim().length < 5) {
     throw new Error("Falta la API Key de Anthropic Claude. Pulsa el botón ⚙️ en Chef AI para configurarla.");
   }
@@ -444,7 +444,7 @@ export async function callClaude(messages, apiKey, model = "claude-haiku-4-5") {
 
   const useModel = model || "claude-haiku-4-5";
   // Los modelos 5.x piensan antes de responder: más tokens y más tiempo, con esfuerzo bajo (son tareas cortas)
-  const params = claudeCallParams(useModel, { maxTokens: 2048, effort: "low" });
+  const params = claudeCallParams(useModel, { maxTokens: 2048, effort: "low", ...opts });
   const payload = {
     model: useModel,
     ...params.body,

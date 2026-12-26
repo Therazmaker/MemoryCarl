@@ -90,6 +90,7 @@ import { viewNeuroChat, wireNeuroChat, initNeuroChat } from "./chat/neurochat-ui
 import { viewDayCalendar, wireDayCalendar, viewDayDetail, wireDayDetail, dayUiState } from "./day/day-calendar-ui.js";
 import { getAllDays as getDaysForEngine } from "./day/dayStore.js";
 import { viewSemana, wireSemana, seedSemana } from "./semana/semana.js";
+import { readReceipt } from "./shopping/receiptReader.js?v=2144";
 import { sendShoppingAiMessage, generateDaySummary, formatDayLabel, todayISO, getChefAiSettings, saveChefAiSettings, callClaude, explainAiError } from "./shopping/shoppingAi.js";
 import { createMealBundle, consumeMealPortion, getActiveMealInventory, loadMealBundles, updateMealBundle, deleteMealBundle, saveMealBundles } from "./shopping/mealBundles.js";
 import { generateDailyBriefing, buildDailyFlowContext, computeDailyLiquidity, getLimaDate, getLimaDateString } from "./services/dailyFlowEngine.js";
@@ -97,7 +98,7 @@ import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
 import { renderBasket, wireBasket, pushWeeklyList, pushForgottenPurchase } from "./shopping/basket-ui.js?v=2144";
 import { applyPortions, editPortion, editCost, rememberPortions, learnedUse, cleanEaters, personName, eatersText, missingSizes, saysUsual, onlyUsual, usualMeal, usualByPerson } from "./shopping/portions.js?v=2144";
-import { MISSING_KEY } from "./shopping/missingList.js?v=2143";
+import { MISSING_KEY } from "./shopping/missingList.js?v=2144";
 import { allPurchases, looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2144";
 import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2144";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
@@ -109,7 +110,7 @@ import { liveVersions, usualVersion, editVersion, upsertVersion, normalizeSize, 
 import { repeatedCardHtml, handleLibraryClick } from "./shopping/productVersions-ui.js?v=2143";
 import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./shopping/versionPicker.js?v=2143";
 import { proposeGroups, groupEmoji, classifyProductName } from "./shopping/productGroups.js";
-import { classifyWithAi } from "./shopping/basketBrain.js?v=2143";
+import { classifyWithAi } from "./shopping/basketBrain.js?v=2144";
 import { getClaudeSettings } from "./services/claudeClient.js";
 import {
   PURCHASE_MODEL, PURCHASE_CATS_KEY, buildPurchasePrompt, parsePurchaseReply, localParsePurchase, resolveMoment, fillPricesFromLibrary, tagVersions, learnFromChat,
@@ -21039,6 +21040,12 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
         const reply = await callClaude([{ role: 'system', content: p.system }, { role: 'user', content: p.user }], apiKey, PURCHASE_MODEL);
         parsed = parsePurchaseReply(reply, { categories: cats, journal, learned, now });
         if (!parsed) error = 'Haiku no respondió claro; lo ordené sin IA.';
+        // Boleta con total: si a la IA se le perdió algo y lo leído aquí sí cuadra, vale lo leído
+        const rc = parsed && readReceipt(text);
+        if (rc?.matches && Math.abs(parsed.items.reduce((s, x) => s + (x.price || 0), 0) - rc.sum) > 0.05) {
+          parsed = { ...parsed, items: localParsePurchase(text, cats, learned).items, total: rc.total };
+          error = 'A la IA no le cuadró el total; usé los precios de tu lista.';
+        }
       } catch(err) {
         error = `Sin Haiku (${String(err?.message || err).slice(0, 80)}); lo ordené sin IA.`;
       }

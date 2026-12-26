@@ -12,7 +12,8 @@
  */
 
 import { classifyProductName } from "../shopping/productGroups.js";
-import { matchProduct, isWeighed, isLoose } from "../shopping/basketEngine.js?v=2143";
+import { matchProduct, isWeighed, isLoose } from "../shopping/basketEngine.js?v=2144";
+import { readReceipt, cleanPasted } from "../shopping/receiptReader.js?v=2144";
 import { identify, priceAt, normalizeSize, learnPurchase, findVersion, liveVersions, versionLabel } from "../shopping/productVersions.js?v=2143";
 
 export const PURCHASE_MODEL = "claude-haiku-5-5";
@@ -112,6 +113,13 @@ export function parseItemLine(raw) {
 
 /** Sin IA: separa por comas, saltos de línea, «y» y «+». */
 export function localParsePurchase(text, categories = [], learned = {}) {
+  const rc = readReceipt(text);
+  if (rc) {
+    return {
+      items: rc.items.map((it) => ({ name: it.name, qty: it.qty, unit: "", price: it.paid, ...(it.size ? { size: it.size } : {}), category: localCategory(it.name, categories, learned) })),
+      total: rc.total, where: storeFromText(text), when: null, journalId: null, source: "local",
+    };
+  }
   const body = String(text || "")
     .replace(/(?<![\p{L}])(?:me\s+)?(?:compr[eé]|traje|llev[eé])(?![\p{L}])\s*/giu, "");
   const parts = body.split(/\s*(?:\n|;|,(?!\d)|\s\+\s|\sy\s(?=\D))\s*/i).map((x) => x.trim()).filter(Boolean)
@@ -289,7 +297,7 @@ Responde SOLO un JSON:
 ${learnedLines ? `Categorías que la persona ya corrigió (respétalas):\n${learnedLines}\n` : ""}Su bitácora de las últimas horas:
 ${cands.map((e) => `- ${e.id} · ${fmtTs(e.ts)} · ${String(e.text).slice(0, 140)}`).join("\n") || "(vacía)"}
 
-Lo que compró: "${String(text).slice(0, 1200)}"`,
+Lo que compró: "${cleanPasted(text).trim().slice(0, 6000)}"`,
   };
 }
 
