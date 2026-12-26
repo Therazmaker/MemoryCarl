@@ -12,9 +12,9 @@
  */
 
 import { classifyProductName } from "../shopping/productGroups.js";
-import { matchProduct, isWeighed, isLoose } from "../shopping/basketEngine.js?v=2149";
-import { readReceipt, cleanPasted } from "../shopping/receiptReader.js?v=2149";
-import { identify, priceAt, unitPriceAt, normalizeSize, learnPurchase, findVersion, liveVersions, versionLabel } from "../shopping/productVersions.js?v=2149";
+import { matchProduct, isWeighed, isLoose } from "../shopping/basketEngine.js?v=2150";
+import { readReceipt, cleanPasted } from "../shopping/receiptReader.js?v=2150";
+import { identify, priceAt, unitPriceAt, normalizeSize, learnPurchase, findVersion, liveVersions, versionLabel, takePieces, joinDetails, setPieces } from "../shopping/productVersions.js?v=2150";
 
 export const PURCHASE_MODEL = "claude-haiku-5-5";
 export const PURCHASE_CATS_KEY = "memorycarl_purchase_cats_v1";
@@ -73,6 +73,8 @@ const UNIT_RE = /^(kg|kilos?|kilogramos?|g|gr|gramos?|l|lt|litros?|ml|paquetes?|
 export function parseItemLine(raw) {
   let s = String(raw || "").trim().replace(/\s+/g, " ").replace(/^[-*•]\s*/, "");
   if (!s) return null;
+  const pz = takePieces(s);
+  s = pz.text;
   let price = null;
   let xQty = null;
   // «huevos x 15» = 15 huevos (no 15 soles)
@@ -108,7 +110,7 @@ export function parseItemLine(raw) {
   if (xQty && qty === 1) qty = xQty;
   const name = s.replace(/^de\s+/i, "").trim();
   if (!name) return null;
-  return { name: name[0].toUpperCase() + name.slice(1), qty, unit, price: price && price > 0 ? round2(price) : null };
+  return { name: name[0].toUpperCase() + name.slice(1), qty, unit, price: price && price > 0 ? round2(price) : null, ...(pz.pieces ? { piecesIn: pz.pieces } : {}) };
 }
 
 /** Sin IA: separa por comas, saltos de línea, «y» y «+». */
@@ -116,11 +118,11 @@ export function localParsePurchase(text, categories = [], learned = {}) {
   const rc = readReceipt(text);
   if (rc) {
     return {
-      items: rc.items.map((it) => ({ name: it.name, qty: it.qty, unit: "", price: it.paid, ...(it.size ? { size: it.size } : {}), category: localCategory(it.name, categories, learned) })),
+      items: rc.items.map((it) => ({ name: it.name, qty: it.qty, unit: "", price: it.paid, ...(it.size ? { size: it.size } : {}), ...(it.piecesIn ? { piecesIn: it.piecesIn } : {}), category: localCategory(it.name, categories, learned) })),
       total: rc.total, where: storeFromText(text), when: null, journalId: null, source: "local",
     };
   }
-  const body = String(text || "")
+  const body = joinDetails(text)
     .replace(/(?<![\p{L}])(?:me\s+)?(?:compr[eé]|traje|llev[eé])(?![\p{L}])\s*/giu, "");
   const parts = body.split(/\s*(?:\n|;|,(?!\d)|\s\+\s|\sy\s(?=\D))\s*/i).map((x) => x.trim()).filter(Boolean)
     // «… en Tottus» dice dónde, no es parte del producto
@@ -195,6 +197,8 @@ export function tagVersions(items = [], products = [], store = "") {
     const { productId: _p, versionId: _v, versionLabel: _l, askVersion: _a, ...clean } = it;
     const r = identify({ ...clean, price: it.libHint ? null : it.price }, products, { store, line: true });
     if (!r.product) return { ...clean, ...(r.label ? { versionLabel: r.label } : {}) };
+    // En lo suelto, las piezas son cuántas llevó
+    if (isLoose(r.product) && clean.piecesIn) { if (!(r.qty > 1)) r.qty = clean.piecesIn; delete clean.piecesIn; }
     return {
       ...clean, qty: r.qty || 1, unit: r.unit, productId: r.product.id,
       ...(r.version ? { versionId: r.version.id } : {}),
@@ -210,13 +214,16 @@ export function learnFromChat(items = [], products = [], { store = "", date = ""
   let n = 0;
   for (const it of items || []) {
     const p = it?.productId ? (products || []).find((x) => x.id === it.productId) : null;
-    if (!p || !(it.versionId || it.brand || normalizeSize(it.size))) continue;
+    if (!p) continue;
     const paid = Number(it.price) || 0;
     const qty = Number(it.qty) || 1;
     const kg = kgOf(it.qty, it.unit);
+    const pieces = () => { if (it.piecesIn) { setPieces(p, it.piecesIn, { versionId: it.versionId, grams: (kg || 0) * 1000 }); n++; } };
+    if (!(it.versionId || it.brand || normalizeSize(it.size))) { pieces(); continue; }
     const price = it.libHint ? 0 : isWeighed(p) ? (kg > 0 ? paid / kg : 0) : isLoose(p) ? (qty > 1 ? paid / qty : 0) : paid / qty;
     const v = learnPurchase(p, { versionId: it.versionId, brand: it.brand, size: it.size, price, store, date });
     if (v) { it.versionId = v.id; it.versionLabel = versionLabel(v); n++; }
+    pieces();
   }
   return n;
 }
@@ -284,8 +291,9 @@ export function buildPurchasePrompt({ text, categories = [], journal = [], learn
   return {
     system: `Ordenas compras para la app de finanzas de una persona en Lima (Perú, soles). Te escribe lo que compró en texto libre.
 Responde SOLO un JSON:
-{"items":[{"name":"...","qty":1,"unit":"","brand":null,"size":null,"price":null,"category":"..."}],"total":null,"where":null,"when":null,"journalId":null}
+{"items":[{"name":"...","qty":1,"unit":"","brand":null,"size":null,"pieces":null,"price":null,"category":"..."}],"total":null,"where":null,"when":null,"journalId":null}
 - items: un producto por elemento. name corto y claro en español sin marca ni tamaño ("Leche", "Pollo"), qty número, unit ("kg", "lata", "paquete"… o ""), price = lo que pagó por esa línea en soles (no el unitario) o null si no lo dijo.
+- pieces: cuántas piezas trae cada paquete, solo si lo dijo ("pescado 500 g, trae 5 piezas" → size "500 g", pieces 5, qty 1); si no, null.
 - brand y size: la marca y el tamaño del empaque SOLO si los dijo ("mantequilla Laive de 200 g" → name "Mantequilla", brand "Laive", size "200 g"; "pepsi 2L" → size "2 L"). Si no los dijo, null: no los adivines. "Pollo 1 kg" es cantidad (qty 1, unit "kg"), no size.
 - category: SOLO una de estas categorías de Finanzas: ${cats.join(", ")}. Comida y bebidas → la de alimentos; limpieza y cosas de casa → hogar; medicinas → salud. Si no encaja ninguna, "Otros".
 - total: el total si lo dijo, si no null.
@@ -315,7 +323,7 @@ export function parsePurchaseReply(raw, { categories = [], journal = [], learned
     const price = Number(it.price) > 0 ? round2(it.price) : null;
     const fixed = learned[norm(name).trim()];
     const category = (fixed && matchCategory(fixed, categories)) || matchCategory(it.category, categories) || localCategory(name, categories, learned);
-    return { name, qty, unit: String(it.unit || "").trim().slice(0, 12), price, category, ...(it.brand ? { brand: String(it.brand).trim().slice(0, 40) } : {}), ...(normalizeSize(it.size) ? { size: normalizeSize(it.size) } : {}) };
+    return { name, qty, unit: String(it.unit || "").trim().slice(0, 12), price, category, ...(it.brand ? { brand: String(it.brand).trim().slice(0, 40) } : {}), ...(normalizeSize(it.size) ? { size: normalizeSize(it.size) } : {}), ...(Number(it.pieces) > 0 && Number(it.pieces) < 200 ? { piecesIn: Math.round(Number(it.pieces)) } : {}) };
   }).filter(Boolean);
   if (!items.length) return null;
   const ids = new Set(journalCandidates(journal, now).map((e) => e.id));
@@ -417,7 +425,7 @@ export function splitByItem(items = [], amount = 0) {
   return items.map((it, i) => ({
     category: it.category || "Otros",
     amount: amounts[i],
-    items: [{ name: it.name, qty: it.qty || 1, unit: it.unit || "", price: it.price ?? null, amount: amounts[i], ...(it.versionId ? { productId: it.productId, versionId: it.versionId } : {}), ...(!it.versionId && it.brand ? { brand: it.brand } : {}), ...(!it.versionId && it.size ? { size: it.size } : {}) }],
+    items: [{ name: it.name, qty: it.qty || 1, unit: it.unit || "", price: it.price ?? null, amount: amounts[i], ...(it.versionId ? { productId: it.productId, versionId: it.versionId } : {}), ...(!it.versionId && it.brand ? { brand: it.brand } : {}), ...(!it.versionId && it.size ? { size: it.size } : {}), ...(it.piecesIn ? { units: round2(it.piecesIn * (kgOf(it.qty, it.unit) == null ? it.qty || 1 : 1)) } : {}) }],
     name: itemLabel(it),
   }));
 }

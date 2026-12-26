@@ -90,31 +90,32 @@ import { viewNeuroChat, wireNeuroChat, initNeuroChat } from "./chat/neurochat-ui
 import { viewDayCalendar, wireDayCalendar, viewDayDetail, wireDayDetail, dayUiState } from "./day/day-calendar-ui.js";
 import { getAllDays as getDaysForEngine } from "./day/dayStore.js";
 import { viewSemana, wireSemana, seedSemana } from "./semana/semana.js";
-import { readReceipt } from "./shopping/receiptReader.js?v=2149";
+import { readReceipt } from "./shopping/receiptReader.js?v=2150";
 import { sendShoppingAiMessage, generateDaySummary, formatDayLabel, todayISO, getChefAiSettings, saveChefAiSettings, callClaude, explainAiError } from "./shopping/shoppingAi.js";
 import { createMealBundle, consumeMealPortion, getActiveMealInventory, loadMealBundles, updateMealBundle, deleteMealBundle, saveMealBundles } from "./shopping/mealBundles.js";
 import { generateDailyBriefing, buildDailyFlowContext, computeDailyLiquidity, getLimaDate, getLimaDateString } from "./services/dailyFlowEngine.js";
 import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
-import { renderBasket, wireBasket, pushWeeklyList, pushForgottenPurchase } from "./shopping/basket-ui.js?v=2149";
-import { applyPortions, editPortion, editCost, rememberPortions, learnedUse, cleanEaters, personName, eatersText, missingSizes, saysUsual, onlyUsual, usualMeal, usualByPerson } from "./shopping/portions.js?v=2149";
-import { MISSING_KEY } from "./shopping/missingList.js?v=2149";
-import { allPurchases, looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2149";
-import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2149";
+import { renderBasket, wireBasket, pushWeeklyList, pushForgottenPurchase } from "./shopping/basket-ui.js?v=2150";
+import { applyPortions, editPortion, editCost, rememberPortions, learnedUse, markPieces, cleanEaters, personName, eatersText, missingSizes, saysUsual, onlyUsual, usualMeal, usualByPerson } from "./shopping/portions.js?v=2150";
+import { MISSING_KEY } from "./shopping/missingList.js?v=2150";
+import { stockBook, usedUnits, leftText } from "./shopping/stock.js?v=2150";
+import { allPurchases, productOf, looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2150";
+import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2150";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
 import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
 import { uploadStatsToday, fmtBytes } from "./services/syncTransfer.js";
 import { renderAgenda, wireAgenda, agendaWidgetTasks, agendaWidgetInfo, applyAgendaFromWidget } from "./agenda/agenda-ui.js";
-import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js?v=2149";
-import { liveVersions, usualVersion, editVersion, upsertVersion, typedSize, versionLabel } from "./shopping/productVersions.js?v=2149";
-import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./shopping/versionPicker.js?v=2149";
+import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js?v=2150";
+import { liveVersions, usualVersion, editVersion, upsertVersion, typedSize, sizeLabel, setPieces, versionLabel } from "./shopping/productVersions.js?v=2150";
+import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./shopping/versionPicker.js?v=2150";
 import { proposeGroups, groupEmoji, classifyProductName } from "./shopping/productGroups.js";
-import { classifyWithAi } from "./shopping/basketBrain.js?v=2149";
+import { classifyWithAi } from "./shopping/basketBrain.js?v=2150";
 import { getClaudeSettings } from "./services/claudeClient.js";
 import {
-  PURCHASE_MODEL, PURCHASE_CATS_KEY, buildPurchasePrompt, parsePurchaseReply, localParsePurchase, resolveMoment, fillPricesFromLibrary, tagVersions, learnFromChat,
+  PURCHASE_MODEL, PURCHASE_CATS_KEY, buildPurchasePrompt, parsePurchaseReply, localParsePurchase, resolveMoment, fillPricesFromLibrary, tagVersions, learnFromChat, kgOf,
   splitByCategory, splitByItem, itemsSummary, itemsTotal, allPriced, itemLabel, learnCategory, localParts,
-} from "./finance/purchaseChat.js?v=2149";
+} from "./finance/purchaseChat.js?v=2150";
 import { loadAgenda, updateAgenda } from "./agenda/agendaStore.js";
 import { findPurchaseVisit, linkMovements } from "./places/placesEngine.js?v=2126";
 import { getNeuroChatSettings } from "./settings/neurochatSettings.js";
@@ -145,7 +146,7 @@ import {
 import {
   RECIPE_MODEL, ING_KINDS, loadRecipes, saveRecipes, loadHabits, saveHabits, findRecipe, deleteRecipe, recipeTotals, saveRecipeFromDish,
   looksLikeMealPlan, buildBreakdownContext, breakdownMeal, scheduleDishes, pruneExpiredDishes, resolvePlanDay,
-} from "./shopping/homeRecipes.js?v=2149";
+} from "./shopping/homeRecipes.js?v=2150";
 import { recordUsage } from "./services/tokenUsage.js";
 
 try {
@@ -14431,7 +14432,7 @@ function addProductToShoppingList(listId, productId){
 }
 async function openProductLibrary(){
   let lib;
-  try{ lib = await import("./shopping/library-ui.js?v=2149"); }
+  try{ lib = await import("./shopping/library-ui.js?v=2150"); }
   catch(_e){ toast("No pude abrir la biblioteca. Revisa tu conexión y vuelve a tocar."); return; }
   document.querySelector(".libRoot")?.remove();
   const sheet = document.createElement("div");
@@ -16004,7 +16005,7 @@ window.markInventoryChecked = markInventoryChecked;
 
 async function openProductForm(product){
   try{
-    const lib = await import("./shopping/library-ui.js?v=2149");
+    const lib = await import("./shopping/library-ui.js?v=2150");
     lib.openForm(product, { state, persist, toast, uid, refresh: view });
   }catch(_e){ toast("No pude abrir el formulario. Revisa tu conexión y vuelve a tocar."); }
 }
@@ -17014,7 +17015,20 @@ function mbUse(){
   const products = Array.isArray(state.products) ? state.products : [];
   let missing = [];
   try { missing = JSON.parse(localStorage.getItem(MISSING_KEY) || "[]") || []; } catch(_e){}
-  return learnedUse(loadEaten(), { purchases: allPurchases({ history: state.shoppingHistory || [], movements: state.financeLedger || [], products }), products, missing });
+  return learnedUse(loadEaten(), { purchases: mbPurchases(), products, missing });
+}
+const mbPurchases = () => allPurchases({ history: state.shoppingHistory || [], movements: state.financeLedger || [], products: Array.isArray(state.products) ? state.products : [] });
+/** Cuántas piezas quedan contando también lo de este borrador (todavía sin guardar). */
+function mbStock(d){
+  const products = Array.isArray(state.products) ? state.products : [];
+  const today = getLimaDateString(new Date());
+  const { log } = addEaten(loadEaten(), { date: d.day, dishes: d.dishes });
+  const book = stockBook({ log, products, purchases: mbPurchases(), today });
+  return (ing) => {
+    const p = productOf(ing.name, products);
+    const s = p && usedUnits(ing, p) ? book.of(p) : null;
+    return s && d.day >= s.since ? { ...s, id: p.id, name: p.name } : null;
+  };
 }
 /** Pone gramos y costo según cuántos comió cada uno. */
 function mbPortions(dishes){
@@ -17062,7 +17076,7 @@ async function runMealBreakdown(text, { fromChat = false, eaten = false } = {}){
       usual: eaten && saysUsual(text) ? Object.fromEntries(EATEN_MEALS.map(m => [m, usualByPerson(loadEaten(), m).map(p => ({ persona: p.who || "todos", platos: p.dishes.map(x => `${x.n} ${x.name}`) }))]).filter(([, v]) => v.length)) : null });
     const res = await breakdownMeal({ context, apiKey, onUsage: (usage) => recordUsage({ kind: "comidas", model: RECIPE_MODEL, usage }) });
     let dishes = res.dishes.map(d => ({ ...d, eaters: cleanEaters(d.eaters), fromRecipe: Boolean(findRecipe(d.name, recipes)) }));
-    if (eaten) dishes = mbPortions(dishes);
+    if (eaten) dishes = mbPortions(markPieces(dishes, text, { products: state.products || [], purchases: mbPurchases() }));
     if (eaten) {
       // Fecha fija: si se guarda después de medianoche, "hoy" sigue siendo el día que lo contó
       saveMbDraft({ text, eaten: true, day: resolvePastDay(res.day, getLimaDateString(new Date())), mealType: res.mealType, note: res.note,
@@ -17173,6 +17187,7 @@ function renderEatenDraft(d, box){
   if (!days.includes(d.day)) days.push(d.day);
   const dayName = (iso, i) => i === 0 ? "Hoy" : i === 1 ? "Ayer" : new Date(`${iso}T12:00:00`).toLocaleDateString("es-PE", { weekday: "long", day: "numeric" });
   const sel = "font-size:12px;padding:4px 6px;";
+  const stock = mbStock(d);
   const dishes = d.dishes.map((dish, di) => {
     const kind = mbKind(dish);
     return `
@@ -17203,15 +17218,16 @@ function renderEatenDraft(d, box){
               <input class="input" type="number" min="0" step="0.1" data-mb-dish="${di}" data-mb-ing="${ii}" data-mb-f="cost" value="${Number(ing.cost || 0)}" aria-label="Costo en soles" style="width:58px;font-size:12px;padding:4px 6px;">
               <button class="iconBtn" data-mb-deling="${di}:${ii}" title="No llevaba" style="width:24px;height:24px;font-size:10px;color:#f87171;">✕</button>
             </div>
-            ${ing.each && ing.per ? `<div style="font-size:10.5px;color:rgba(255,255,255,0.55);margin:-1px 0 2px 24px;">≈ ${ing.per} g por ${escapeHtml(dish.unit || "unidad")} · ${{ tuyo: "tu medida", aprendido: "por lo que les dura", aprox: "medida normal" }[ing.how] || ""}</div>` : ""}`).join("")}
+            ${ing.each && ing.per ? `<div style="font-size:11px;color:rgba(255,255,255,0.6);margin:-1px 0 2px 24px;">≈ ${ing.per} g por ${escapeHtml(dish.unit || "unidad")} · ${{ tuyo: "tu medida", aprendido: "por lo que les dura", aprox: "medida normal" }[ing.how] || ""}</div>` : ""}
+            ${(s => s ? `<div style="font-size:11px;color:${s.over ? "#fde68a" : "#86efac"};margin:-1px 0 2px 24px;">${s.over ? "Según mi cuenta ya no quedaban tantas. Si no es así, corrígelo en la biblioteca." : `🧩 ${leftText(s) === "se acabó" ? "Con esto se acaba" : `Después ${leftText(s)}`}`}</div>` : "")(stock(ing))}`).join("")}
         </div>
         <button class="btn ghost" data-mb-adding="${di}" style="font-size:11px;padding:3px 8px;margin-top:6px;">＋ ingrediente</button>`}
       </div>`;
   }).join("");
-  const sizes = missingSizes(d.dishes.filter(x => mbKind(x) === "casa"), state.products || []).slice(0, 2).map(p => `
+  const sizes = missingSizes(d.dishes.filter(x => mbKind(x) === "casa"), state.products || [], mbPurchases()).slice(0, 2).map(p => `
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px;color:#fde68a;">
-        <span style="flex:1 1 150px;">📦 ${p.units ? "¿Cuántos trae el paquete de" : "¿De cuánto es el paquete de"} ${escapeHtml(p.name)}?</span>
-        <input class="input" data-mb-size="${escapeHtml(p.id)}" ${p.units ? "data-units" : ""} placeholder="${p.units ? "12" : "200 g"}" aria-label="Tamaño del paquete de ${escapeHtml(p.name)}" style="width:78px;font-size:12px;padding:4px 6px;">
+        <span style="flex:1 1 150px;">📦 ${p.grams ? `¿Cuántas piezas vinieron en la última compra de ${escapeHtml(p.name)}, de ${escapeHtml(sizeLabel({ n: p.grams, u: "g" }))}?` : `${p.pieces ? "¿Cuántas piezas trae el paquete de" : p.units ? "¿Cuántos trae el paquete de" : "¿De cuánto es el paquete de"} ${escapeHtml(p.name)}?`}</span>
+        <input class="input" data-mb-size="${escapeHtml(p.id)}" ${p.units ? "data-units" : ""} ${p.pieces ? `data-pieces="${p.grams || 0}"` : ""} placeholder="${p.pieces ? "5" : p.units ? "12" : "200 g"}" aria-label="Tamaño del paquete de ${escapeHtml(p.name)}" style="width:78px;font-size:12px;padding:4px 6px;">
         <button class="btn ghost" data-mb-sizeok="${escapeHtml(p.id)}" style="font-size:11.5px;padding:4px 9px;">OK</button>
       </div>`).join("");
   return `
@@ -17248,7 +17264,10 @@ function saveEatenDraft(){
   saveEaten(log);
   saveMbDraft(null);
   persist();
-  toast(`🍽️ Anotado${learned ? ` · 📖 ${learned} receta${learned > 1 ? "s" : ""}` : ""}`);
+  // Lo que se cuenta por piezas: cuánto quedó
+  const stock = mbStock(d);
+  const left = [...new Map(d.dishes.filter(x => mbKind(x) === "casa").flatMap(x => x.ingredients || []).map(stock).filter(s => s && !s.over).map(s => [s.id, `${s.name}: ${leftText(s)}`])).values()].slice(0, 2);
+  toast(`🍽️ Anotado${left.length ? ` · ${left.join(" · ")}` : ""}${learned ? ` · 📖 ${learned} receta${learned > 1 ? "s" : ""}` : ""}`);
   view();
 }
 
@@ -17294,6 +17313,7 @@ function wireMealBreakdownCard(root){
       ing[f] = f === "cost" ? Math.max(0, Number(el.value) || 0) : el.value.trim();
       if (f === "cost") editCost(dish, Number(el.dataset.mbIng));
       if (f === "qty" && ing.each) { editPortion(dish, Number(el.dataset.mbIng)); d.dishes = mbPortions(d.dishes); }
+      else if (f === "qty" && d.eaten) d.dishes = mbPortions(d.dishes);
     } else {
       dish[f] = f === "portions" ? Math.max(1, Math.round(Number(el.value) || 1)) : el.value.trim();
     }
@@ -17324,7 +17344,8 @@ function wireMealBreakdownCard(root){
     const size = typedSize(sizeEl?.value);
     if (!p || !size || (size.u === "u") !== units) { toast(units ? "Escribe cuántos trae: 12" : "Escríbelo así: 200 g, 1 kg o 500 ml"); return; }
     const usual = usualVersion(p);
-    if (usual) editVersion(p, usual.id, { size });
+    if (sizeEl.dataset.pieces !== undefined) setPieces(p, size.n, { grams: Number(sizeEl.dataset.pieces) });
+    else if (usual) editVersion(p, usual.id, { size });
     else { const v = upsertVersion(p, { size, price: p.price }); if (v) v.bought = 1; }
     persist();
     mutate(d => { d.dishes = mbPortions(d.dishes); });
@@ -20701,7 +20722,7 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
               ${cats.map(cat => `<option value="${escapeHtml(cat.name)}" ${cat.name===it.category?'selected':''}>${cat.icon} ${escapeHtml(cat.name)}</option>`).join('')}
             </select>
             <button type="button" class="finChatItemDel" data-i="${i}" title="Quitar">✕</button>
-            ${it.productId && (liveVersions((state.products||[]).find(p=>p.id===it.productId)).length || it.brand || it.size) ? versionPickerHtml(it, { products: state.products || [], store: chatStore(c) || '' }) : ''}
+            ${it.productId && (liveVersions((state.products||[]).find(p=>p.id===it.productId)).length || it.brand || it.size || it.piecesIn) ? versionPickerHtml(it, { products: state.products || [], store: chatStore(c) || '' }) : ''}
           </div>`).join('')}
       </div>
       ${where ? `
@@ -20736,6 +20757,7 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
       if (!it || !box) return;
       wireVersionPicker(box, {
         products: () => state.products || [], getStore: () => chatStore(c) || '', getPrice: () => 0,
+        getPack: () => (Number(it.price) || 0) / (kgOf(it.qty, it.unit) == null ? Number(it.qty) || 1 : 1),
         onPick: () => {
           for (const k of ['versionId', 'brand', 'size', 'versionLabel', 'askVersion', 'told']) delete it[k];
           Object.assign(it, readVersionPicker(box), { pick: true });

@@ -9,10 +9,11 @@
  * Lo que el usuario corrige a mano manda siempre.
  */
 
-import { normalizeLog, productOf, parseQty, daysBetween, EATEN_MEALS } from "./eatenLog.js?v=2149";
-import { normName } from "./homeRecipes.js?v=2149";
-import { isWeighed, isLoose } from "./productMatch.js?v=2149";
-import { findVersion, usualVersion, normalizeSize } from "./productVersions.js?v=2149";
+import { normalizeLog, productOf, parseQty, daysBetween, EATEN_MEALS } from "./eatenLog.js?v=2150";
+import { classifyProductName } from "./productGroups.js";
+import { normName } from "./homeRecipes.js?v=2150";
+import { isWeighed, isLoose } from "./productMatch.js?v=2150";
+import { findVersion, usualVersion, normalizeSize, piecesIn, pieceGrams, piecePrice } from "./productVersions.js?v=2150";
 
 const round1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -105,11 +106,11 @@ export function learnedUse(log, { purchases = [], products = [], missing = [] } 
 /** Lo que cuestan esos gramos (o unidades) del producto; null si no se sabe de cuánto es el paquete. */
 export function costOf(product, amount, u) {
   if (!product || !(Number(product.price) > 0)) return null;
+  // Una pieza de pescado de un paquete de 5 cuesta la quinta parte
+  if (u === "u") return piecePrice(product) > 0 ? round2(amount * piecePrice(product)) : null;
   if (isWeighed(product)) return u === "g" ? round2((amount / 1000) * product.price) : null;
   const v = usualVersion(product);
   const s = normalizeSize(v?.size);
-  // Un huevo de un paquete de 12 cuesta la doceava parte
-  if (u === "u") return isLoose(product) ? round2(amount * product.price) : s?.u === "u" && Number(v.price) > 0 ? round2((amount / s.n) * v.price) : null;
   // 1 ml ≈ 1 g: la salsa se vende en los dos
   return s && s.u !== "u" && Number(v.price) > 0 ? round2((amount / s.n) * v.price) : null;
 }
@@ -119,7 +120,13 @@ export function costOf(product, amount, u) {
  * se cocina en olla ni las cantidades que el usuario escribió en este registro.
  * @param {object} dish con eaters [{ who, n }], unit ("pan") e ingredients con each
  */
-export function applyPortions(dish, { log = null, products = [], use = new Map() } = {}) {
+export function applyPortions(raw, { log = null, products = [], use = new Map() } = {}) {
+  // «2 u» de algo que se cuenta por piezas: el costo sale del paquete, no de lo que estimó la IA
+  const dish = raw.place === "calle" || raw.leftover ? raw : { ...raw, ingredients: (raw.ingredients || []).map((i) => {
+    const n = i.each || i.costByHand ? 0 : parseQty(i.qty)?.u;
+    const cost = n ? costOf(productOf(i.name, products), n, "u") : null;
+    return cost == null ? i : { ...i, cost };
+  }) };
   const units = unitsOf(dish);
   // Sin decir quién comió, lo de la IA es para todas las porciones
   if (!units) return { ...dish, ingredients: (dish.ingredients || []).map((i) => (i.each ? { ...i, forUnits: i.forUnits || dish.portions || 1 } : i)) };
@@ -160,9 +167,10 @@ export function editPortion(dish, index) {
 /** El usuario corrigió el costo: si después cambia cuántos comieron, se reparte su costo y no el calculado. */
 export function editCost(dish, index) {
   const i = dish.ingredients?.[index];
-  if (!i?.each) return;
-  i.unitCost = (Number(i.cost) || 0) / (unitsOf(dish) || Number(dish.portions) || 1);
+  if (!i) return;
   i.costByHand = true;
+  if (!i.each) return;
+  i.unitCost = (Number(i.cost) || 0) / (unitsOf(dish) || Number(dish.portions) || 1);
 }
 
 /** Al guardar: lo corregido a mano queda como la medida de esa casa. */
@@ -174,17 +182,85 @@ export function rememberPortions(log, dishes = [], { now = Date.now() } = {}) {
   return out;
 }
 
-/** Ingredientes de los que falta saber el tamaño del paquete para poder calcular. */
-export function missingSizes(dishes = [], products = []) {
+/** Gramos de la última compra de algo que va por kilo; 0 si no se sabe. */
+export function lastGrams(product, purchases = []) {
+  let best = { date: "", g: 0 };
+  for (const e of purchases || []) for (const it of e?.items || []) {
+    if (it?.productId === product?.id && Number(it.weight_g) > 0 && String(e.date || "") > best.date) best = { date: String(e.date), g: Number(it.weight_g) * (Number(it.qty) || 1) };
+  }
+  return best.g;
+}
+
+/**
+ * Ingredientes de los que falta saber el tamaño del paquete para poder calcular.
+ * `pieces` = se dijo «una pieza» y no se sabe cuántas trae; `grams` = lo que pesó la última compra.
+ */
+export function missingSizes(dishes = [], products = [], purchases = []) {
   const out = new Map();
   for (const d of dishes) for (const i of d.ingredients || []) {
+    if (i.piece && !i.each) {
+      const p = productOf(i.name, products);
+      if (!p || isLoose(p) || piecesIn(p) || pieceGrams(p)) continue;
+      const grams = isWeighed(p) ? lastGrams(p, purchases) : 0;
+      if (!isWeighed(p) || grams) out.set(p.id, { id: p.id, name: p.name, units: true, pieces: true, ...(grams ? { grams } : {}) });
+      continue;
+    }
     if (!i.each || (!i.whole && !(Number(i.per) > 0))) continue;
     const p = productOf(i.name, products);
-    if (!p || isWeighed(p) || isLoose(p) || normalizeSize(usualVersion(p)?.size)) continue;
+    if (!p || isWeighed(p) || isLoose(p) || (i.whole && piecesIn(p))) continue;
+    const size = normalizeSize(usualVersion(p)?.size);
+    // Dice que pesa 500 g y se comieron dos enteras: falta cuántas trae
+    if (size && i.whole && size.u !== "u") { out.set(p.id, { id: p.id, name: p.name, units: true, pieces: true }); continue; }
+    if (size) continue;
     // Lo que se come entero (huevos) se cuenta por unidades; lo demás, por gramos
     out.set(p.id, { id: p.id, name: p.name, ...(i.whole ? { units: true } : {}) });
   }
   return [...out.values()];
+}
+
+// ─── «Usamos una pieza de pescado» ─────────────────────────────────────────────
+
+/** De varios productos, el que se compró más hace poco; si ninguno se ha comprado, solo vale si es uno. */
+function lastBought(list, purchases) {
+  let best = null; let date = "";
+  const ids = new Map(list.map((p) => [p.id, p]));
+  for (const e of purchases || []) for (const it of e?.items || []) if (ids.has(it?.productId) && String(e.date || "") > date) { best = ids.get(it.productId); date = String(e.date); }
+  return best || (list.length === 1 ? list[0] : null);
+}
+
+const COUNT = { un: 1, una: 1, uno: 1, medio: 0.5, media: 0.5, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10 };
+const PIECE_RE = /\b(\d{1,2}|un|una|uno|media|medio|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez) (?:piezas?|filetes?|presas?|postas?|unidad(?:es)?) (?:de|del) (?:(?:el|la|los|las|un|una|ese|este) )?(?:(?:paquete|pack|bolsa|bandeja) (?:de|del) )?([a-zñ]{3,})/g;
+
+/**
+ * Lo que dijo en piezas manda sobre los gramos que ponga la IA. Marca el ingrediente con `piece`
+ * para preguntar cuántas trae el paquete si no se sabe. No toca los platos repartidos por persona.
+ * Si «pescado» no es ningún producto, es el pescado que se compró último («Filete de tilapia»).
+ */
+export function markPieces(dishes = [], text = "", { products = [], purchases = [] } = {}) {
+  const said = new Map();
+  for (const [, n, word] of normName(text).matchAll(PIECE_RE)) said.set(word, (said.get(word) || 0) + (COUNT[n] ?? Number(n)));
+  if (!said.size) return dishes;
+  const stem = (w) => w.replace(/(es|s)$/, "");
+  const has = (name, word) => normName(name).split(" ").some((x) => stem(x) === stem(word));
+  const productFor = (word) => lastBought(products.filter((x) => (stem(word) === "pescado" && /pescado/i.test(x.category || "")) || has(x.name, word)), purchases);
+  const home = (d) => !(d.place === "calle" || d.leftover || d.eaters?.length);
+  const pick = (i, word) => {
+    const { each: _e, whole: _w, aiGrams: _g, base: _b, ...rest } = i;
+    const p = productOf(i.name, products) || productFor(word);
+    const qty = `${said.get(word)} u`;
+    said.delete(word);
+    return { ...rest, ...(p ? { name: p.name } : {}), qty, piece: true };
+  };
+  const mark = (list, hit) => list.map((d) => (!home(d) ? d : { ...d, ingredients: (d.ingredients || []).map((i) => {
+    const word = i.piece ? "" : [...said.keys()].find((w) => hit(i, w));
+    return word ? pick(i, word) : i;
+  }) }));
+  const out = mark(dishes, (i, w) => has(i.name, w));
+  // Dijo «tilapia» y la IA puso «Pescado»: es el ingrediente del mismo grupo
+  return said.size ? mark(out, (i, w) => {
+    const p = productFor(w);
+    return Boolean(p && (productOf(i.name, products)?.id === p.id || (p.category && !productOf(i.name, products) && classifyProductName(i.name) === p.category)));
+  }) : out;
 }
 
 // ─── «Desayunamos lo de siempre» ──────────────────────────────────────────────

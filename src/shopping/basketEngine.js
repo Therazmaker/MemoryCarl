@@ -11,9 +11,9 @@
  * No toca localStorage ni la red.
  */
 
-import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2149";
-import { cleanPasted } from "./receiptReader.js?v=2149";
-import { withMergedIds, identify, unitPriceAt, normalizeSize } from "./productVersions.js?v=2149";
+import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2150";
+import { cleanPasted } from "./receiptReader.js?v=2150";
+import { withMergedIds, identify, unitPriceAt, normalizeSize, takePieces, joinDetails } from "./productVersions.js?v=2150";
 
 export { norm, matchProduct, isWeighed, isLoose };
 
@@ -122,7 +122,7 @@ function parseQty(tok) {
  * @returns {Array<{ raw: string, name: string, qty: number|null, unit: string }>}
  */
 export function parseListText(text = "") {
-  const pieces = cleanPasted(text)
+  const pieces = joinDetails(cleanPasted(text))
     .split(/\n|;|,(?!\d)|\s+y\s+(?=\S)/i)
     .map((s) => s.trim())
     .filter(Boolean);
@@ -137,6 +137,9 @@ export function parseListText(text = "") {
       .trim();
     if (!s || s.length > 80) continue;
     // "Compré un paté…", "necesito una leche…": el verbo y el artículo no son parte del nombre
+    // "pescado 500 g, trae 5 piezas": lo que trae el paquete, aparte de cuántos paquetes
+    const pz = takePieces(s);
+    s = pz.text;
     s = s.replace(/^(?:yo\s+|ya\s+)?(?:me\s+|nos\s+)?(?:compr[ée]|compramos|compraron|compr[óo]|traje|trajimos|llev[ée]|llevamos|quiero|queremos|necesito|necesitamos|faltan?|hay que comprar|comprar)\s+/i, "")
       .replace(/^(?:un|una|unos|unas|el|la|los|las)\s+(?=[a-zñáéíóú])/i, "")
       .trim();
@@ -195,7 +198,7 @@ export function parseListText(text = "") {
     }
     const name = s.replace(/\s+/g, " ").replace(/^(de|del)\s+/i, "").replace(/\s+(de|del)$/i, "").trim();
     if (!name || !/[a-zñáéíóú]/i.test(name)) continue;
-    out.push({ raw, name: name.charAt(0).toUpperCase() + name.slice(1), qty, unit, ...(size ? { size } : {}), ...(price ? { price: Math.round(price * 100) / 100 } : {}), ...(bareTail ? { _bare: true } : {}) });
+    out.push({ raw, name: name.charAt(0).toUpperCase() + name.slice(1), qty, unit, ...(size ? { size } : {}), ...(pz.pieces ? { piecesIn: pz.pieces } : {}), ...(price ? { price: Math.round(price * 100) / 100 } : {}), ...(bareTail ? { _bare: true } : {}) });
   }
   // Si en la lista hay precios escritos ("Pepsi 5.5"), un número entero suelto al final también es
   // precio ("Queso 9", "Nutella 8"); si no hay ninguno, sigue siendo cantidad ("huevos 12").
@@ -347,6 +350,8 @@ export function analyzeList(parsed = [], { products = [], rhythm = new Map(), st
     const r = identify(linePaid ? { ...p0, price: linePaid } : p0, products, { store, line: linePaid > 0 });
     const { product, version, told } = r;
     const p = { ...p0, qty: r.qty, unit: r.unit };
+    // En lo suelto, las piezas son cuántos llevó
+    if (isLoose(product) && p0.piecesIn && !p.qty) p.qty = p0.piecesIn;
     const key = product ? `p:${product.id}` : `n:${keyWords(p.name).join(" ")}`;
     let stat = rhythm.get(key);
     if (!stat && product) stat = rhythm.get(`n:${keyWords(product.name).join(" ")}`);
@@ -415,6 +420,7 @@ export function analyzeList(parsed = [], { products = [], rhythm = new Map(), st
       ...(r.label ? { versionLabel: r.label } : {}),
       ...(r.ask ? { askVersion: true } : {}),
       ...(told ? { told: true } : {}),
+      ...(p0.piecesIn && !isLoose(product) ? { piecesIn: p0.piecesIn } : {}),
       ...(r.suggest ? { suggestId: r.suggest.id } : {}),
       productId: product?.id || stat?.productId || "",
       category: product?.category || stat?.category || p.category || "",

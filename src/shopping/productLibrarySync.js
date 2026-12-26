@@ -10,7 +10,7 @@
  * Lógica pura.
  */
 
-import { mergeVersions, absorbedIds } from "./productVersions.js?v=2149";
+import { mergeVersions, absorbedIds } from "./productVersions.js?v=2150";
 
 const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
 const stamp = (p) => String(p?.updatedAt || p?.history?.[p.history.length - 1]?.date || "");
@@ -46,7 +46,7 @@ export function mergeProducts(local = [], cloud = []) {
     const mergedHist = hist.filter((h) => { const k = `${h?.date}|${h?.price}`; if (seen.has(k)) return false; seen.add(k); return true; })
       .sort((a, b) => String(a?.date || "").localeCompare(String(b?.date || "")));
     let touched = false;
-    const before = JSON.stringify([mine.versions || [], mine.mergedFrom || []]);
+    const before = JSON.stringify([mine.versions || [], mine.mergedFrom || [], mine.aka || []]);
     const versions = mergeVersions(mine.versions, c.versions);
     const mergedFrom = [...new Map([...(mine.mergedFrom || []), ...(c.mergedFrom || [])].map((m) => [m.id, m])).values()];
     const aka = [...new Set([...(mine.aka || []), ...(c.aka || [])])];
@@ -57,7 +57,7 @@ export function mergeProducts(local = [], cloud = []) {
     if (versions.length) mine.versions = versions;
     if (mergedFrom.length) mine.mergedFrom = mergedFrom;
     if (aka.length) mine.aka = aka.filter((n) => norm(n) !== norm(mine.name));
-    if (JSON.stringify([versions, mergedFrom]) !== before) touched = true;
+    if (JSON.stringify([versions, mergedFrom, mine.aka || []]) !== before) touched = true;
     if (mergedHist.length !== (mine.history || []).length) { mine.history = mergedHist; touched = true; }
     if (touched) updated++;
   }
