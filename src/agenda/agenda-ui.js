@@ -40,7 +40,7 @@ import { addPastEntry, gapsToFill, PAST_DURATIONS } from "./journalPast.js";
 import { applyVisit, visitSpot, spotsForWidget } from "../places/placesEngine.js";
 import { viewPlaces, wirePlaces } from "../places/places-ui.js";
 import { callClaude } from "../shopping/shoppingAi.js";
-import { geminiJson } from "../shopping/basketBrain.js?v=2146";
+import { geminiJson } from "../shopping/basketBrain.js?v=2147";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
 import { loadTdha } from "../tdha/tdhaStore.js";

@@ -11,9 +11,9 @@
  * No toca localStorage ni la red.
  */
 
-import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2146";
-import { cleanPasted } from "./receiptReader.js?v=2146";
-import { withMergedIds, identify, priceAt, normalizeSize } from "./productVersions.js?v=2146";
+import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2147";
+import { cleanPasted } from "./receiptReader.js?v=2147";
+import { withMergedIds, identify, priceAt, normalizeSize } from "./productVersions.js?v=2147";
 
 export { norm, matchProduct, isWeighed, isLoose };
 
