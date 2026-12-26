@@ -90,29 +90,32 @@ import { viewNeuroChat, wireNeuroChat, initNeuroChat } from "./chat/neurochat-ui
 import { viewDayCalendar, wireDayCalendar, viewDayDetail, wireDayDetail, dayUiState } from "./day/day-calendar-ui.js";
 import { getAllDays as getDaysForEngine } from "./day/dayStore.js";
 import { viewSemana, wireSemana, seedSemana } from "./semana/semana.js";
+import { readReceipt } from "./shopping/receiptReader.js?v=2144";
 import { sendShoppingAiMessage, generateDaySummary, formatDayLabel, todayISO, getChefAiSettings, saveChefAiSettings, callClaude, explainAiError } from "./shopping/shoppingAi.js";
 import { createMealBundle, consumeMealPortion, getActiveMealInventory, loadMealBundles, updateMealBundle, deleteMealBundle, saveMealBundles } from "./shopping/mealBundles.js";
 import { generateDailyBriefing, buildDailyFlowContext, computeDailyLiquidity, getLimaDate, getLimaDateString } from "./services/dailyFlowEngine.js";
 import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
-import { renderBasket, wireBasket, pushWeeklyList, pushForgottenPurchase } from "./shopping/basket-ui.js?v=2143";
-import { looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2143";
-import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2143";
+import { renderBasket, wireBasket, pushWeeklyList, pushForgottenPurchase } from "./shopping/basket-ui.js?v=2144";
+import { applyPortions, editPortion, editCost, rememberPortions, learnedUse, cleanEaters, personName, eatersText, missingSizes, saysUsual, onlyUsual, usualMeal, usualByPerson } from "./shopping/portions.js?v=2144";
+import { MISSING_KEY } from "./shopping/missingList.js?v=2144";
+import { allPurchases, looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2144";
+import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2144";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
 import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
 import { uploadStatsToday, fmtBytes } from "./services/syncTransfer.js";
 import { renderAgenda, wireAgenda, agendaWidgetTasks, agendaWidgetInfo, applyAgendaFromWidget } from "./agenda/agenda-ui.js";
 import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js?v=2143";
-import { liveVersions, usualVersion, editVersion, versionLabel } from "./shopping/productVersions.js?v=2143";
+import { liveVersions, usualVersion, editVersion, upsertVersion, normalizeSize, versionLabel } from "./shopping/productVersions.js?v=2143";
 import { repeatedCardHtml, handleLibraryClick } from "./shopping/productVersions-ui.js?v=2143";
 import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./shopping/versionPicker.js?v=2143";
 import { proposeGroups, groupEmoji, classifyProductName } from "./shopping/productGroups.js";
-import { classifyWithAi } from "./shopping/basketBrain.js?v=2143";
+import { classifyWithAi } from "./shopping/basketBrain.js?v=2144";
 import { getClaudeSettings } from "./services/claudeClient.js";
 import {
   PURCHASE_MODEL, PURCHASE_CATS_KEY, buildPurchasePrompt, parsePurchaseReply, localParsePurchase, resolveMoment, fillPricesFromLibrary, tagVersions, learnFromChat,
   splitByCategory, splitByItem, itemsSummary, itemsTotal, allPriced, itemLabel, learnCategory, localParts,
-} from "./finance/purchaseChat.js?v=2143";
+} from "./finance/purchaseChat.js?v=2144";
 import { loadAgenda, updateAgenda } from "./agenda/agendaStore.js";
 import { findPurchaseVisit, linkMovements } from "./places/placesEngine.js?v=2126";
 import { getNeuroChatSettings } from "./settings/neurochatSettings.js";
@@ -143,7 +146,7 @@ import {
 import {
   RECIPE_MODEL, ING_KINDS, loadRecipes, saveRecipes, loadHabits, saveHabits, findRecipe, deleteRecipe, recipeTotals, saveRecipeFromDish,
   looksLikeMealPlan, buildBreakdownContext, breakdownMeal, scheduleDishes, pruneExpiredDishes, resolvePlanDay,
-} from "./shopping/homeRecipes.js?v=2143";
+} from "./shopping/homeRecipes.js?v=2144";
 import { recordUsage } from "./services/tokenUsage.js";
 
 try {
@@ -17273,6 +17276,19 @@ let _mbError = "";
 function loadMbDraft(){ try { return JSON.parse(localStorage.getItem(MB_DRAFT_KEY) || "null"); } catch(_e){ return null; } }
 function saveMbDraft(d){ try { if (d) localStorage.setItem(MB_DRAFT_KEY, JSON.stringify(d)); else localStorage.removeItem(MB_DRAFT_KEY); } catch(_e){} }
 
+/** Cuánto usan de cada cosa, según lo que les dura cada paquete. */
+function mbUse(){
+  const products = Array.isArray(state.products) ? state.products : [];
+  let missing = [];
+  try { missing = JSON.parse(localStorage.getItem(MISSING_KEY) || "[]") || []; } catch(_e){}
+  return learnedUse(loadEaten(), { purchases: allPurchases({ history: state.shoppingHistory || [], movements: state.financeLedger || [], products }), products, missing });
+}
+/** Pone gramos y costo según cuántos comió cada uno. */
+function mbPortions(dishes){
+  const opts = { log: loadEaten(), products: Array.isArray(state.products) ? state.products : [], use: mbUse() };
+  return dishes.map(d => applyPortions(d, opts));
+}
+
 function pushChefMsg(content){
   state.shoppingAiChat = [...(Array.isArray(state.shoppingAiChat) ? state.shoppingAiChat : []), { role: "assistant", content }];
   persist();
@@ -17280,6 +17296,23 @@ function pushChefMsg(content){
 
 async function runMealBreakdown(text, { fromChat = false, eaten = false } = {}){
   if (_mbBusy || !String(text || "").trim()) return;
+  // "Desayunamos lo de siempre": ya se sabe qué comió cada uno, sin preguntarle a la IA
+  const usualOnly = eaten ? onlyUsual(text) : null;
+  if (usualOnly) {
+    const today = getLimaDateString(new Date());
+    const dishes = mbPortions(usualMeal(loadEaten(), usualOnly.meal, { today }));
+    if (!dishes.length) {
+      _mbError = `Todavía no sé qué es lo de siempre en el ${usualOnly.meal}. Cuéntame una vez qué comió cada uno.`;
+      if (fromChat) pushChefMsg(_mbError);
+    } else {
+      _mbError = "";
+      saveMbDraft({ text, eaten: true, day: resolvePastDay(usualOnly.day, today), mealType: usualOnly.meal, note: "", dishes, proposed: dishes.map(d => d.ingredients.map(i => ({ ...i }))) });
+      if (fromChat) pushChefMsg(`Puse arriba 👆 lo de siempre: ${dishes.map(d => `${d.name}${d.eaters?.length ? ` (${eatersText(d)})` : ""}`).join(", ")}. Si hoy cambió algo, corrígelo y guarda.`);
+    }
+    view();
+    setTimeout(() => document.getElementById("mbCard")?.scrollIntoView({ block: "start", behavior: "smooth" }), 60);
+    return;
+  }
   const apiKey = getClaudeSettings()?.apiKey || getChefAiSettings()?.claudeApiKey || "";
   if (!apiKey) {
     _mbError = "Falta la clave de Claude (⚙️ del Chef o Ajustes)";
@@ -17292,9 +17325,11 @@ async function runMealBreakdown(text, { fromChat = false, eaten = false } = {}){
   view();
   try {
     const recipes = loadRecipes();
-    const context = buildBreakdownContext({ text, products: Array.isArray(state.products) ? state.products : [], recipes, today: getLimaDateString(new Date()), eaten });
+    const context = buildBreakdownContext({ text, products: Array.isArray(state.products) ? state.products : [], recipes, today: getLimaDateString(new Date()), eaten,
+      usual: eaten && saysUsual(text) ? Object.fromEntries(EATEN_MEALS.map(m => [m, usualByPerson(loadEaten(), m).map(p => ({ persona: p.who || "todos", platos: p.dishes.map(x => `${x.n} ${x.name}`) }))]).filter(([, v]) => v.length)) : null });
     const res = await breakdownMeal({ context, apiKey, onUsage: (usage) => recordUsage({ kind: "comidas", model: RECIPE_MODEL, usage }) });
-    const dishes = res.dishes.map(d => ({ ...d, fromRecipe: Boolean(findRecipe(d.name, recipes)) }));
+    let dishes = res.dishes.map(d => ({ ...d, eaters: cleanEaters(d.eaters), fromRecipe: Boolean(findRecipe(d.name, recipes)) }));
+    if (eaten) dishes = mbPortions(dishes);
     if (eaten) {
       // Fecha fija: si se guarda después de medianoche, "hoy" sigue siendo el día que lo contó
       saveMbDraft({ text, eaten: true, day: resolvePastDay(res.day, getLimaDateString(new Date())), mealType: res.mealType, note: res.note,
@@ -17416,7 +17451,12 @@ function renderEatenDraft(d, box){
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px;">
           <select class="input" data-mb-dmeal="${di}" aria-label="Comida" style="${sel}">${EATEN_MEALS.map(m => `<option value="${m}" ${m === dish.mealType ? "selected" : ""}>${m[0].toUpperCase() + m.slice(1)}</option>`).join("")}</select>
           <select class="input" data-mb-dkind="${di}" aria-label="De dónde" style="${sel}">${[["casa","🏠 Cocinado en casa"],["sobras","♻️ Sobras"],["calle","🥡 De la calle"]].map(([v, l]) => `<option value="${v}" ${v === kind ? "selected" : ""}>${l}</option>`).join("")}</select>
-          ${kind === "casa" ? `<input class="input" type="number" min="1" step="1" data-mb-dish="${di}" data-mb-f="portions" value="${dish.portions}" aria-label="Porciones" style="width:52px;${sel}"><span style="font-size:11px;color:rgba(255,255,255,0.5);">porc.</span>` : ""}
+          ${kind === "casa" && !dish.eaters?.length ? `<input class="input" type="number" min="1" step="1" data-mb-dish="${di}" data-mb-f="portions" value="${dish.portions}" aria-label="Porciones" style="width:52px;${sel}"><span style="font-size:11px;color:rgba(255,255,255,0.5);">porc.</span>` : ""}
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:12px;">
+          ${(dish.eaters || []).map((e, ei) => `<label style="display:inline-flex;align-items:center;gap:4px;background:rgba(255,255,255,0.07);border-radius:9px;padding:3px 4px 3px 9px;">${escapeHtml(e.who)}
+            <input class="input" type="number" min="0" step="0.5" data-mb-eat="${di}:${ei}" value="${e.n}" aria-label="Cuántos comió ${escapeHtml(e.who)}" style="width:48px;font-size:12px;padding:3px 5px;"></label>`).join("")}
+          <button class="btn ghost" data-mb-addeater="${di}" style="font-size:11px;padding:4px 8px;">👤 ${dish.eaters?.length ? "＋" : "¿Quién comió?"}</button>
         </div>
         ${kind !== "casa" ? "" : `
         ${dish.fromRecipe ? `<div style="font-size:10.5px;color:#c4b5fd;margin-top:4px;">📖 Usé tu receta guardada</div>` : ""}
@@ -17429,11 +17469,18 @@ function renderEatenDraft(d, box){
               <input class="input" data-mb-dish="${di}" data-mb-ing="${ii}" data-mb-f="qty" value="${escapeHtml(ing.qty || "")}" placeholder="cant." aria-label="Cantidad" style="width:70px;font-size:12px;padding:4px 6px;">
               <input class="input" type="number" min="0" step="0.1" data-mb-dish="${di}" data-mb-ing="${ii}" data-mb-f="cost" value="${Number(ing.cost || 0)}" aria-label="Costo en soles" style="width:58px;font-size:12px;padding:4px 6px;">
               <button class="iconBtn" data-mb-deling="${di}:${ii}" title="No llevaba" style="width:24px;height:24px;font-size:10px;color:#f87171;">✕</button>
-            </div>`).join("")}
+            </div>
+            ${ing.each && ing.per ? `<div style="font-size:10.5px;color:rgba(255,255,255,0.55);margin:-1px 0 2px 24px;">≈ ${ing.per} g por ${escapeHtml(dish.unit || "unidad")} · ${{ tuyo: "tu medida", aprendido: "por lo que les dura", aprox: "medida normal" }[ing.how] || ""}</div>` : ""}`).join("")}
         </div>
         <button class="btn ghost" data-mb-adding="${di}" style="font-size:11px;padding:3px 8px;margin-top:6px;">＋ ingrediente</button>`}
       </div>`;
   }).join("");
+  const sizes = missingSizes(d.dishes.filter(x => mbKind(x) === "casa"), state.products || []).slice(0, 2).map(p => `
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px;color:#fde68a;">
+        <span style="flex:1 1 150px;">📦 ¿De cuánto es el paquete de ${escapeHtml(p.name)}?</span>
+        <input class="input" data-mb-size="${escapeHtml(p.id)}" placeholder="200 g" aria-label="Tamaño del paquete de ${escapeHtml(p.name)}" style="width:78px;font-size:12px;padding:4px 6px;">
+        <button class="btn ghost" data-mb-sizeok="${escapeHtml(p.id)}" style="font-size:11.5px;padding:4px 9px;">OK</button>
+      </div>`).join("");
   return `
     <div class="card" id="mbCard" style="${box}">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -17442,6 +17489,7 @@ function renderEatenDraft(d, box){
       </div>
       <div style="font-size:11px;color:rgba(255,255,255,0.5);margin-top:3px;">“${escapeHtml(d.text)}”</div>
       ${dishes}
+      ${sizes}
       ${d.note ? `<div style="font-size:11.5px;color:#e9d5ff;margin-top:8px;">💡 ${escapeHtml(d.note)}</div>` : ""}
       <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:10px;">
         <button class="btn ghost" id="mbDiscard" style="font-size:11.5px;padding:5px 9px;">Descartar</button>
@@ -17463,7 +17511,7 @@ function saveEatenDraft(){
     return { ...dish, recipeId: recipe?.id || "" };
   }).filter(Boolean);
   if (!dishes.length) { toast("Escribe al menos un plato"); return; }
-  const { log } = addEaten(loadEaten(), { date: d.day, text: d.text, dishes });
+  const { log } = addEaten(rememberPortions(loadEaten(), dishes), { date: d.day, text: d.text, dishes });
   saveEaten(log);
   saveMbDraft(null);
   persist();
@@ -17511,10 +17559,41 @@ function wireMealBreakdownCard(root){
       const ing = dish.ingredients[Number(el.dataset.mbIng)];
       if (!ing) return;
       ing[f] = f === "cost" ? Math.max(0, Number(el.value) || 0) : el.value.trim();
+      if (f === "cost") editCost(dish, Number(el.dataset.mbIng));
+      if (f === "qty" && ing.each) { editPortion(dish, Number(el.dataset.mbIng)); d.dishes = mbPortions(d.dishes); }
     } else {
       dish[f] = f === "portions" ? Math.max(1, Math.round(Number(el.value) || 1)) : el.value.trim();
     }
   })));
+  card.querySelectorAll("[data-mb-eat]").forEach(el => el.addEventListener("change", () => mutate(d => {
+    const [di, ei] = el.dataset.mbEat.split(":").map(Number);
+    const eaters = d.dishes[di]?.eaters;
+    if (!eaters?.[ei]) return;
+    const n = Math.max(0, Number(el.value) || 0);
+    if (n) eaters[ei].n = n; else eaters.splice(ei, 1); // 0 = no comió
+    d.dishes = mbPortions(d.dishes);
+  })));
+  card.querySelectorAll("[data-mb-addeater]").forEach(el => el.addEventListener("click", () => {
+    const di = Number(el.dataset.mbAddeater);
+    openPromptModal({ title: "¿Quién comió?", fields: [{ key: "who", label: "Nombre", placeholder: "Fergis" }, { key: "n", label: "¿Cuántos?", type: "number", value: "1" }], onSubmit: (v) => mutate(d => {
+      const dish = d.dishes[di];
+      const who = personName(v.who);
+      if (!dish || !who) return;
+      dish.eaters = cleanEaters([...(dish.eaters || []).filter(e => e.who.toLowerCase() !== who.toLowerCase()), { who, n: Number(v.n) || 1 }]);
+      d.dishes = mbPortions(d.dishes);
+    }) });
+  }));
+  // De cuánto es el paquete: se pregunta una sola vez y queda en la biblioteca
+  card.querySelectorAll("[data-mb-sizeok]").forEach(el => el.addEventListener("click", () => {
+    const p = (state.products || []).find(x => x.id === el.dataset.mbSizeok);
+    const size = normalizeSize(card.querySelector(`[data-mb-size="${CSS.escape(el.dataset.mbSizeok)}"]`)?.value);
+    if (!p || !size || size.u === "u") { toast("Escríbelo así: 200 g, 1 kg o 500 ml"); return; }
+    const usual = usualVersion(p);
+    if (usual) editVersion(p, usual.id, { size });
+    else { const v = upsertVersion(p, { size, price: p.price }); if (v) v.bought = 1; }
+    persist();
+    mutate(d => { d.dishes = mbPortions(d.dishes); });
+  }));
   card.querySelectorAll("[data-mb-deling]").forEach(el => el.addEventListener("click", () => mutate(d => {
     const [di, ii] = el.dataset.mbDeling.split(":").map(Number);
     d.dishes[di]?.ingredients.splice(ii, 1);
@@ -20961,6 +21040,12 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
         const reply = await callClaude([{ role: 'system', content: p.system }, { role: 'user', content: p.user }], apiKey, PURCHASE_MODEL);
         parsed = parsePurchaseReply(reply, { categories: cats, journal, learned, now });
         if (!parsed) error = 'Haiku no respondió claro; lo ordené sin IA.';
+        // Boleta con total: si a la IA se le perdió algo y lo leído aquí sí cuadra, vale lo leído
+        const rc = parsed && readReceipt(text);
+        if (rc?.matches && Math.abs(parsed.items.reduce((s, x) => s + (x.price || 0), 0) - rc.sum) > 0.05) {
+          parsed = { ...parsed, items: localParsePurchase(text, cats, learned).items, total: rc.total };
+          error = 'A la IA no le cuadró el total; usé los precios de tu lista.';
+        }
       } catch(err) {
         error = `Sin Haiku (${String(err?.message || err).slice(0, 80)}); lo ordené sin IA.`;
       }

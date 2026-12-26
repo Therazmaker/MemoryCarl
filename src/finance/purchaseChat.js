@@ -12,8 +12,9 @@
  */
 
 import { classifyProductName } from "../shopping/productGroups.js";
-import { matchProduct, isWeighed, isLoose } from "../shopping/basketEngine.js?v=2143";
-import { identify, priceAt, normalizeSize, learnPurchase, findVersion, versionLabel } from "../shopping/productVersions.js?v=2143";
+import { matchProduct, isWeighed, isLoose } from "../shopping/basketEngine.js?v=2144";
+import { readReceipt, cleanPasted } from "../shopping/receiptReader.js?v=2144";
+import { identify, priceAt, normalizeSize, learnPurchase, findVersion, liveVersions, versionLabel } from "../shopping/productVersions.js?v=2143";
 
 export const PURCHASE_MODEL = "claude-haiku-5-5";
 export const PURCHASE_CATS_KEY = "memorycarl_purchase_cats_v1";
@@ -112,6 +113,13 @@ export function parseItemLine(raw) {
 
 /** Sin IA: separa por comas, saltos de línea, «y» y «+». */
 export function localParsePurchase(text, categories = [], learned = {}) {
+  const rc = readReceipt(text);
+  if (rc) {
+    return {
+      items: rc.items.map((it) => ({ name: it.name, qty: it.qty, unit: "", price: it.paid, ...(it.size ? { size: it.size } : {}), category: localCategory(it.name, categories, learned) })),
+      total: rc.total, where: storeFromText(text), when: null, journalId: null, source: "local",
+    };
+  }
   const body = String(text || "")
     .replace(/(?<![\p{L}])(?:me\s+)?(?:compr[eé]|traje|llev[eé])(?![\p{L}])\s*/giu, "");
   const parts = body.split(/\s*(?:\n|;|,(?!\d)|\s\+\s|\sy\s(?=\D))\s*/i).map((x) => x.trim()).filter(Boolean)
@@ -162,7 +170,10 @@ export function fillPricesFromLibrary(items = [], products = [], store = "") {
     if (tm && !unit) { qty = Number(tm[1].replace(",", ".")); unit = tm[2]; name = name.slice(0, tm.index).trim(); }
     const product = known || matchProduct(name, lib);
     if (!product) return it;
-    const up = Number(product.price);
+    // Por kg también cambia con la marca y la tienda; de una marca nueva no se sabe
+    const v = known ? findVersion(known, it.versionId) : null;
+    const up = v ? priceAt(v, store) : it.brand && liveVersions(product).length ? 0 : Number(product.price);
+    if (!(up > 0)) return it;
     const kg = kgOf(qty, unit);
     if (isWeighed(product)) {
       if (!(kg > 0)) return it; // sin el peso no se sabe cuánto fue
@@ -286,7 +297,7 @@ Responde SOLO un JSON:
 ${learnedLines ? `Categorías que la persona ya corrigió (respétalas):\n${learnedLines}\n` : ""}Su bitácora de las últimas horas:
 ${cands.map((e) => `- ${e.id} · ${fmtTs(e.ts)} · ${String(e.text).slice(0, 140)}`).join("\n") || "(vacía)"}
 
-Lo que compró: "${String(text).slice(0, 1200)}"`,
+Lo que compró: "${cleanPasted(text).trim().slice(0, 6000)}"`,
   };
 }
 

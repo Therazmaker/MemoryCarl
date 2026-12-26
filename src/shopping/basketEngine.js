@@ -12,6 +12,7 @@
  */
 
 import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2143";
+import { cleanPasted } from "./receiptReader.js?v=2144";
 import { withMergedIds, identify, priceAt, normalizeSize } from "./productVersions.js?v=2143";
 
 export { norm, matchProduct, isWeighed, isLoose };
@@ -121,8 +122,7 @@ function parseQty(tok) {
  * @returns {Array<{ raw: string, name: string, qty: number|null, unit: string }>}
  */
 export function parseListText(text = "") {
-  const pieces = String(text || "")
-    .replace(/\r/g, "")
+  const pieces = cleanPasted(text)
     .split(/\n|;|,(?!\d)|\s+y\s+(?=\S)/i)
     .map((s) => s.trim())
     .filter(Boolean);
@@ -130,6 +130,7 @@ export function parseListText(text = "") {
   for (const raw of pieces) {
     // Encabezados ("Lista para el mercado:", "Compras de la semana") no son ítems
     if (/:\s*$/.test(raw) || /^(lista|compras?|mercado|para comprar)\b/i.test(norm(raw))) continue;
+    if (/^(?:sub\s*)?total\b/i.test(raw)) continue; // la suma no es un producto
     let s = raw
       .replace(/^\s*(?:[-*•·▪◦✓✔☐☑✅⬜]|\[\s?[xX]?\s?\]|\d+[.)]\s)\s*/, "")
       .replace(/[¡!¿?:]+$/g, "")
@@ -149,13 +150,14 @@ export function parseListText(text = "") {
         || s.match(/\s+(\d+(?:[.,]\d+)?)\s*(?:sol(?:es)?|lucas?)\s*$/i);
       if (pm) { price = Number(pm[1].replace(",", ".")); s = s.slice(0, pm.index).trim(); }
     }
+    s = s.replace(/\s+[-–—]+$/, "");
     if (!(price > 0)) price = null;
     let qty = null;
     let unit = "";
     let size = null; // "2 mantequillas de 200 g": lo del empaque, aparte de cuántas
     let bareTail = false;
     // "(6)" o "x6" o "x 6" al final
-    let m = s.match(/(?:\(\s*(\d+(?:[.,]\d+)?)\s*\)|\bx\s*(\d+(?:[.,]\d+)?))\s*$/i);
+    let m = s.match(/(?:\(\s*x?\s*(\d+(?:[.,]\d+)?)\s*\)|\bx\s*(\d+(?:[.,]\d+)?))\s*$/i);
     if (m) { qty = parseQty(m[1] || m[2]); s = s.slice(0, m.index).trim(); }
     // cantidad + unidad al inicio: "2 kg de arroz", "dos paquetes de fideos", "1/2 kilo"
     m = s.match(/^(\d+\/\d+|\d+(?:[.,]\d+)?|un|una|uno|dos|tres|cuatro|cinco|seis|medio|media)\s*([a-zñ]+)?\s*(?:de\s+)?(.*)$/i);
@@ -335,7 +337,10 @@ export function weeklyMinimum(rhythm) {
 export function analyzeList(parsed = [], { products = [], rhythm = new Map(), store = "" } = {}) {
   const items = parsed.map((p0, i) => {
     // Marca, tamaño, tienda y precio: el producto es uno solo y esto dice cuál versión
-    const r = identify(p0, products, { store });
+    // `paid`: lo pagado por el renglón entero (boleta), sin importar cuántos fueron.
+    // La boleta ya dice cuántos: no hay que adivinar si el precio era de varios
+    const linePaid = Number(p0.paid) > 0 ? Number(p0.paid) : 0;
+    const r = identify(linePaid ? { ...p0, price: linePaid } : p0, products, { store, line: linePaid > 0 });
     const { product, version, told } = r;
     const p = { ...p0, qty: r.qty, unit: r.unit };
     const key = product ? `p:${product.id}` : `n:${keyWords(p.name).join(" ")}`;
@@ -343,7 +348,8 @@ export function analyzeList(parsed = [], { products = [], rhythm = new Map(), st
     if (!stat && product) stat = rhythm.get(`n:${keyWords(product.name).join(" ")}`);
     if (!stat) for (const s of rhythm.values()) if (matchProduct(p.name, [{ id: s.key, name: s.name }])) { stat = s; break; }
     // El precio escrito en el mensaje manda; si no, el de la biblioteca o el de la última compra
-    const written = Number(p.price) > 0 ? Number(p.price) : 0;
+    const each = linePaid ? linePaid / (Number(p.qty) || 1) : 0; // el de cada uno, si se sabe el del renglón
+    const written = linePaid ? (isWeighed(product) ? linePaid : each) : Number(p.price) > 0 ? Number(p.price) : 0;
     // Una versión que no se conocía no tiene precio todavía: el del producto es de otra
     const ppk = version ? priceAt(version, store) : told && product?.versions?.length ? 0 : Number(product?.price) || 0;
     const weighed = isWeighed(product);
@@ -360,18 +366,18 @@ export function analyzeList(parsed = [], { products = [], rhythm = new Map(), st
       else if (paidWritten && perKg) { qty = round3(paidWritten / perKg); price = perKg; }
       else if (paidWritten) { qty = 1; price = paidWritten; } // sin precio por kg: al guardar pide los kg
       else { qty = kgWritten ?? stat?.avgQty ?? 1; price = perKg; }
-    } else if (product && (isLoose(product) || (!told && !product?.versions?.length && looksLikeTotal(product, written, p.qty)))) {
+    } else if (product && (isLoose(product) || (!linePaid && !told && !product?.versions?.length && looksLikeTotal(product, written, p.qty)))) {
       // Suelto: lo escrito es lo pagado (S/ 5 de pan), salvo que sea el precio de uno ("pan x10 a 0.30")
       const up = ppk || stat?.lastPrice || 0;
       const perUnit = written && up > 0 && written < up * 2 && Number(p.qty) > 1;
       loose = looseLine({
         unitPrice: up,
-        paid: written ? (perUnit ? written * p.qty : written) : 0,
+        paid: linePaid || (written ? (perUnit ? written * p.qty : written) : 0),
         count: p.qty || (written ? 0 : stat?.avgQty || 1),
       });
       if (loose) { looseGuess = !isLoose(product); qty = 1; price = loose.paid; }
-      else { qty = 1; price = written; } // sin precio por unidad: al guardar pide cuántos
-      if (!loose && written) loose = { paid: round2(written), count: 0, unitPrice: 0, estimated: true };
+      else { qty = 1; price = linePaid || written; } // sin precio por unidad: al guardar pide cuántos
+      if (!loose && written) loose = { paid: round2(linePaid || written), count: 0, unitPrice: 0, estimated: true };
     } else {
       price = written || ppk || stat?.lastPrice || 0;
       qty = written ? (p.qty || 1) : (p.qty || stat?.avgQty || 1);
@@ -417,7 +423,7 @@ export function analyzeList(parsed = [], { products = [], rhythm = new Map(), st
       ...(written ? { writtenPrice: true } : {}),
       ...(loose ? { loose: true, paid: loose.paid, pieces: loose.count, upp: loose.unitPrice, ...(loose.estimated ? { piecesEstimated: true } : {}), ...(looseGuess ? { looseGuess: true } : {}) } : {}),
       price: round2(price),
-      line: round2(price * qty),
+      line: linePaid ? round2(linePaid) : round2(price * qty),
       group,
       reason,
       essential: Boolean(product?.essential),
