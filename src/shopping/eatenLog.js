@@ -10,9 +10,9 @@
  * La lista la corrige el usuario; lo que quita o cambia se recuerda para la próxima.
  */
 
-import { matchProduct, itemKey, isWeighed } from "./basketEngine.js?v=2145";
-import { resolveProduct, defaultVersion, findVersion, usualVersion, normalizeSize, withMergedIds } from "./productVersions.js?v=2145";
-import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js?v=2145";
+import { matchProduct, itemKey, isWeighed } from "./basketEngine.js?v=2146";
+import { resolveProduct, defaultVersion, findVersion, usualVersion, normalizeSize, withMergedIds } from "./productVersions.js?v=2146";
+import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js?v=2146";
 
 export const EATEN_KEY = "memorycarl_eaten_log_v1";
 export const EATEN_MEALS = ["desayuno", "almuerzo", "merienda", "cena"];
