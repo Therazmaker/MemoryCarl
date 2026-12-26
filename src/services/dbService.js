@@ -700,9 +700,11 @@ function diffTableListInMemory(table, list, getKey, conflictColumn = "id") {
   const missing = [];
   for (const oldKey of Object.keys(prevMap)) {
     // Los módulos de la app no se borran de la nube porque falten aquí (p. ej. biblioteca vacía)
-    // y el chat queda archivado allá aunque se limpie la conversación (CHAT_CLEARED_KEY)
+    // y el chat queda archivado allá aunque se limpie la conversación (CHAT_CLEARED_KEY).
+    // Solo lo que falta conserva la huella vieja: si no, lo que cambió una vez se volvía a subir siempre
+    if (oldKey in nextMap) continue;
     if (table === "app_modules" || table === "chat_history") { nextMap[oldKey] = prevMap[oldKey]; continue; }
-    if (!(oldKey in nextMap)) missing.push(oldKey);
+    missing.push(oldKey);
   }
   const { deletes, suspicious } = splitMissing(missing, {
     confirmed: confirmedDeletes(table),
@@ -1142,12 +1144,14 @@ export function scheduleSync({ immediate = false, urgent = false } = {}) {
       clearTimeout(flushDebounceTimer);
       flushDebounceTimer = null;
     }
-    flushInFlight = (flushInFlight || Promise.resolve())
+    const run = (flushInFlight || Promise.resolve())
       .then(() => flushOfflineQueue({ urgent }))
       .finally(() => {
-        flushInFlight = null;
+        // Si ya hay otra subida esperando detrás de esta, se conserva: así nunca corren dos a la vez
+        if (flushInFlight === run) flushInFlight = null;
       });
-    return flushInFlight;
+    flushInFlight = run;
+    return run;
   }
 
   if (flushDebounceTimer) clearTimeout(flushDebounceTimer);
