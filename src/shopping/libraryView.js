@@ -9,9 +9,9 @@
  */
 
 import { PRODUCT_GROUPS, isGroup } from "./productGroups.js";
-import { isWeighed, isLoose } from "./productMatch.js?v=2148";
-import { learnRhythm, itemKey, weighedLine, weighedHistoryFields } from "./basketEngine.js?v=2148";
-import { liveVersions, usualVersion, upsertVersion, editVersion, removeVersion, sizeLabel, storeKey, setStorePrice, unitPriceAt, withMergedIds } from "./productVersions.js?v=2148";
+import { isWeighed, isLoose } from "./productMatch.js?v=2149";
+import { learnRhythm, itemKey, weighedLine, weighedHistoryFields } from "./basketEngine.js?v=2149";
+import { liveVersions, usualVersion, upsertVersion, editVersion, removeVersion, sizeLabel, storeKey, setStorePrice, unitPriceAt, withMergedIds } from "./productVersions.js?v=2149";
 
 export const fold = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
 const DAY = 86_400_000;
@@ -153,6 +153,11 @@ export function pictureOf(product) {
   return hit ? hit[0] : groupPicture(product?.category);
 }
 
+/** ¿Los kilos escritos son en realidad los soles que se pagaron? 1.55 kg por S/ 1.55 de algo que va a S/ 5 el kilo. */
+const isSolesAsKg = (kg, paid, pricePerKg) => kg > 0 && Math.abs(kg - paid) < 0.0015 && pricePerKg > 1.3;
+const linePaid = (it) => Math.round((Number(it?.price) || 0) * (Number(it?.qty) || 1) * 100) / 100;
+const solesAsKg = (it, product, store) => isWeighed(product) && !it.weightEstimated && isSolesAsKg(Number(it.weight_g) / 1000, linePaid(it), unitPriceAt(product, usualVersion(product), store));
+
 const unitPriceOf = (it, product) => {
   const price = Number(it.price) || 0;
   const kg = Number(it.weight_g) > 0 ? Number(it.weight_g) / 1000 : 0;
@@ -164,7 +169,9 @@ const unitPriceOf = (it, product) => {
 
 /**
  * Lo que dicen las compras de cada producto.
- * @returns {Map<string, { buys, spent, lastDate, daysSince, intervalDays, dueInDays, due, stores }>}
+ * @returns {Map<string, { buys, spent, lastDate, daysSince, intervalDays, dueInDays, due, stores, paid, totals }>}
+ *   paid = lo pagado cada día: [{ date, paid, kg, estimated }], de lo más viejo a lo más nuevo
+ *   totals = pagos (en céntimos) de algo por kilo o suelto que no dicen a cuánto estaba
  */
 export function libraryStats(products = [], history = [], { now = new Date() } = {}) {
   const rhythm = learnRhythm(history, { now, products });
@@ -181,10 +188,21 @@ export function libraryStats(products = [], history = [], { now = new Date() } =
       if (!it?.name) continue;
       const p = it.productId ? byId.get(String(it.productId)) : byName.get(itemKey({ name: it.name }));
       if (!p) continue;
-      if (!extra.has(p.id)) extra.set(p.id, { spent: 0, stores: new Map() });
+      if (!extra.has(p.id)) extra.set(p.id, { spent: 0, stores: new Map(), days: new Map(), totals: new Set() });
       const x = extra.get(p.id);
-      x.spent += (Number(it.price) || 0) * (Number(it.qty) || 1);
-      const unit = it.weightEstimated ? 0 : unitPriceOf(it, p); // un peso calculado no dice nada nuevo del precio
+      const paid = (Number(it.price) || 0) * (Number(it.qty) || 1);
+      const slip = solesAsKg(it, p, entry.store);
+      x.spent += paid;
+      const bought = String(entry.date || "").slice(0, 10);
+      if (paid > 0 && bought) {
+        const day = x.days.get(bought) || { date: bought, paid: 0, kg: 0, estimated: false, noKg: false };
+        day.paid = Math.round((day.paid + paid) * 100) / 100;
+        if (Number(it.weight_g) > 0 && !slip) day.kg += Number(it.weight_g) / 1000; else day.noKg = true;
+        day.estimated ||= Boolean(it.weightEstimated);
+        x.days.set(bought, day);
+      }
+      if (it.weightEstimated || slip || !unitPriceOf(it, p)) x.totals.add(Math.round((Number(it.price) || 0) * 100));
+      const unit = it.weightEstimated || slip ? 0 : unitPriceOf(it, p); // un peso calculado no dice nada nuevo del precio
       const store = String(entry.store || "").trim();
       const key = storeKey(store);
       if (!unit || !key || key === "otro") continue;
@@ -211,19 +229,24 @@ export function libraryStats(products = [], history = [], { now = new Date() } =
       dueInDays: habit ? r.dueInDays : null,
       due: habit && r.dueInDays <= 0,
       // Con varias marcas o tamaños, cada versión guarda sus tiendas: aquí se mezclarían
+      paid: [...(x?.days.values() || [])].sort((a, b) => a.date.localeCompare(b.date)).map(({ noKg, kg, ...d }) => ({ ...d, kg: noKg ? 0 : Math.round(kg * 1000) / 1000 })),
+      totals: x?.totals || new Set(),
       stores: liveVersions(p).length > 1 ? [] : [...stores.values()].sort((a, b) => a.price - b.price),
     });
   }
   return out;
 }
 
-// Al pasar de total a precio por kilo, los precios de antes ya no se comparan con el de ahora
-const comparable = (product) => (product?.history || []).filter((h) => Number(h?.price) > 0 && (!product.kindSince || String(h.date || "") > product.kindSince));
+// Al pasar de total a precio por kilo, lo que se pagaba antes no se compara con el precio de ahora:
+// ni lo anterior al cambio (kindSince) ni lo que coincide con el total de una compra (totals)
+const comparable = (product, totals) => (product?.history || []).filter((h) => Number(h?.price) > 0
+  && (!product.kindSince || String(h.date || "") > product.kindSince)
+  && !totals?.has(Math.round(Number(h.price) * 100)));
 
 /** Último cambio de precio: { from, to, percent, days } o null. */
-export function lastPriceChange(product, { now = new Date() } = {}) {
+export function lastPriceChange(product, { now = new Date(), totals } = {}) {
   const to = Number(product?.price) || 0;
-  const list = comparable(product).sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+  const list = comparable(product, totals).sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
   // Entre dos tamaños distintos el precio cambia sin que nada haya subido
   if (!to || !list.length || liveVersions(product).length > 1) return null;
   const last = list[list.length - 1];
@@ -239,13 +262,16 @@ export const wentUp = (product, opts) => {
 };
 
 /** Puntos del gráfico: precio que tuvo y hasta cuándo, y el de hoy al final. */
-export function pricePoints(product) {
-  const pts = comparable(product).filter((h) => !Number.isNaN(new Date(h.date).getTime()))
+export function pricePoints(product, { totals } = {}) {
+  const pts = comparable(product, totals).filter((h) => !Number.isNaN(new Date(h.date).getTime()))
     .sort((a, b) => String(a.date).localeCompare(String(b.date)))
     .map((h) => ({ price: Number(h.price), date: h.date }));
   if (Number(product?.price) > 0) pts.push({ price: Number(product.price), date: "" });
   return pts;
 }
+
+/** ¿Su gráfico es lo pagado en cada compra? Sí en lo que va por kilo o suelto: cada vez se lleva una cantidad distinta. */
+export const chartsPaid = (product) => isWeighed(product) || isLoose(product);
 
 /** Nombre que parece código de boleta: "VALLEBEXT650", "NU P B N 4". */
 export function oddName(name) {
@@ -288,7 +314,7 @@ export function selectProducts(products = [], { q = "", cat = "", focus = "", so
     if (!p?.id) return false;
     if (cat && (cat === "Otros" ? isGroup(p.category) && p.category !== "Otros" : p.category !== cat)) return false;
     if (focus === "due" && !stats.get(p.id)?.due) return false;
-    if (focus === "up" && !wentUp(p, { now })) return false;
+    if (focus === "up" && !wentUp(p, { now, totals: stats.get(p.id)?.totals })) return false;
     if (focus === "review" && !reviewReasons(p).length && !repeated.has(p.id)) return false;
     if (!words.length) return true;
     const text = fold([p.name, p.category, p.store, ...(p.aka || []), ...liveVersions(p).map((v) => v.brand)].join(" "));
@@ -349,30 +375,49 @@ export function formValues(product) {
  * @returns {Array<{ key, item, date, store, paid }>} key = compra y renglón
  */
 export function purchasesWithoutKg(product, history = []) {
+  return linesOf(product, history, (item) => !(Number(item.weight_g) > 0));
+}
+
+const linesOf = (product, history, wanted) => {
   const ids = new Set([product?.id, ...(product?.mergedFrom || []).map((m) => m?.id)].filter(Boolean).map(String));
   const out = [];
   for (const e of history || []) {
     (e?.items || []).forEach((item, i) => {
-      const paid = Math.round((Number(item?.price) || 0) * (Number(item?.qty) || 1) * 100) / 100;
-      if (!item || !ids.has(String(item.productId)) || Number(item.weight_g) > 0 || !(paid > 0)) return;
+      const paid = linePaid(item);
+      if (!item || !ids.has(String(item.productId)) || !(paid > 0) || !wanted(item, e)) return;
       out.push({ key: `${e.id}|${i}`, item, date: String(e.date || ""), store: String(e.store || ""), paid });
     });
   }
   return out.sort((a, b) => b.date.localeCompare(a.date));
+};
+
+/**
+ * Compras donde se escribieron los soles en el lugar de los kilos, con el peso que les tocaría.
+ * @returns {Array<{ product, rows: Array<{ key, item, date, store, paid, kg }> }>} solo productos con alguna
+ */
+export function solesAsKilos(products = [], history = []) {
+  return products.filter((p) => p?.id && isWeighed(p)).map((product) => ({
+    product,
+    rows: linesOf(product, history, (item, e) => solesAsKg(item, product, e.store))
+      .map((r) => ({ ...r, kg: r.paid / unitPriceAt(product, usualVersion(product), r.store) })),
+  })).filter((g) => g.rows.length);
 }
 
 /**
  * Les pone el peso: los kg escritos o, si no, lo pagado entre el precio del kilo en esa tienda.
- * Lo pagado no cambia.
+ * Si en los kg se repite lo pagado, son soles y no se usan. Lo pagado no cambia.
  * @param {Map<string, number>} kilos kg escritos a mano, por key
  * @returns {number} cuántas se corrigieron
  */
 export function fixPurchases(product, rows, kilos = new Map()) {
   let n = 0;
   for (const r of rows) {
-    const line = weighedLine({ pricePerKg: unitPriceAt(product, usualVersion(product), r.store), paid: r.paid, kg: kilos.get(r.key) });
+    const pricePerKg = unitPriceAt(product, usualVersion(product), r.store);
+    const typed = Number(kilos.get(r.key)) || 0;
+    const line = weighedLine({ pricePerKg, paid: r.paid, kg: isSolesAsKg(typed, r.paid, pricePerKg) ? 0 : typed });
     if (!line) continue;
     delete r.item.pieces; delete r.item.unitPrice; delete r.item.piecesEstimated;
+    delete r.item.weightEstimated;
     Object.assign(r.item, weighedHistoryFields(line));
     n++;
   }

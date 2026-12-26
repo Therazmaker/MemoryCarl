@@ -16,7 +16,7 @@ import { CHECK_SIZE, pickCheckQuestions, scoreCheck, checkAccuracy, shiftState }
 import { loadScales } from "../scales/dailyScalesStore.js";
 import { getAllDays } from "../day/dayStore.js";
 import { callClaude } from "../shopping/shoppingAi.js";
-import { geminiJson } from "../shopping/basketBrain.js?v=2148";
+import { geminiJson } from "../shopping/basketBrain.js?v=2149";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
 

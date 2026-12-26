@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pictureOf, libraryStats, lastPriceChange, wentUp, oddName, reviewReasons, selectProducts, groupSections, applyForm, formValues, agoText, purchasesWithoutKg, fixPurchases, maybeByKilo, pricePoints } from "../src/shopping/libraryView.js";
+import { pictureOf, libraryStats, lastPriceChange, wentUp, oddName, reviewReasons, selectProducts, groupSections, applyForm, formValues, agoText, purchasesWithoutKg, fixPurchases, maybeByKilo, pricePoints, chartsPaid, solesAsKilos } from "../src/shopping/libraryView.js";
 import { PICS } from "../src/shopping/productIconData.js";
 import { PRODUCT_GROUPS } from "../src/shopping/productGroups.js";
 import { analyzeList, parseListText, learnRhythm } from "../src/shopping/basketEngine.js";
@@ -153,4 +153,45 @@ test("por kilo: el ritmo cuenta kilos aunque la compra vieja solo tenga el total
   const p = { id: "l", name: "Limón", price: 5, unit: "kg" };
   const r = learnRhythm([{ date: "2026-12-26", items: [{ productId: "l", name: "Limón", price: 1.55, qty: 1 }] }], { products: [p], now });
   assert.equal(r.get("p:l").avgQty, 0.31);
+});
+
+test("por kilo: el gráfico muestra lo pagado cada vez y los totales viejos no pasan por precio del kilo", () => {
+  // Pasó a kilo sin que quedara la fecha del cambio: el historial guarda los totales
+  const p = { id: "l", name: "Limón", price: 5, unit: "kg", category: "Frutas", history: [{ price: 0.68, date: "2026-11-17T00:00:00Z" }, { price: 4.5, date: "2026-12-01T00:00:00Z" }, { price: 1.55, date: "2026-12-26T00:00:00Z" }] };
+  const line = (price, more = {}) => ({ productId: "l", name: "Limón", price, qty: 1, ...more });
+  const history = [
+    { id: "c", date: "2026-12-26", store: "Frutería", items: [line(1.55, { weight_g: 310, pricePerKg: 5, weightEstimated: true })] },
+    { id: "b", date: "2026-12-13", store: "", items: [line(2, { weight_g: 400, pricePerKg: 5 }), line(1, { weight_g: 200, pricePerKg: 5 })] },
+    { id: "a", date: "2026-11-13", store: "Frutería", items: [line(0.68)] },
+  ];
+  const s = libraryStats([p], history, { now: new Date("2026-12-26T20:00:00Z") }).get("l");
+  assert.deepEqual(s.paid, [
+    { date: "2026-11-13", paid: 0.68, estimated: false, kg: 0 },
+    { date: "2026-12-13", paid: 3, estimated: false, kg: 0.6 },
+    { date: "2026-12-26", paid: 1.55, estimated: true, kg: 0.31 },
+  ]);
+  assert.equal(chartsPaid(p), true);
+  assert.equal(chartsPaid({ name: "Arroz", unit: "u" }), false);
+  assert.deepEqual(pricePoints(p, s).map((x) => x.price), [4.5, 5]);
+  assert.equal(lastPriceChange(p, s).from, 4.5);
+});
+
+test("por kilo: los soles escritos en el lugar de los kilos se reconocen y se corrigen", () => {
+  const p = { id: "v", name: "Vainita", price: 14, unit: "kg", history: [] };
+  const line = (price, more) => ({ productId: "v", name: "Vainita", price, qty: 1, unit: "g", ...more });
+  const history = [
+    { id: "a", date: "2026-12-26", store: "Frutería", items: [line(2.8, { weight_g: 2800, pricePerKg: 1 })] },
+    { id: "b", date: "2026-12-20", store: "Frutería", items: [line(3, { weight_g: 250, pricePerKg: 12 })] },
+    { id: "c", date: "2026-12-10", store: "Frutería", items: [line(1.4)] },
+  ];
+  assert.deepEqual(libraryStats([p], history).get("v").stores.map((s) => s.price), [12]);
+  const [g] = solesAsKilos([p, { id: "b1", name: "Barato", price: 1, unit: "kg" }], history);
+  assert.deepEqual(g.rows.map((r) => [r.key, Math.round(r.kg * 1000)]), [["a|0", 200]]);
+  assert.equal(fixPurchases(p, g.rows), 1);
+  assert.deepEqual([history[0].items[0].price, history[0].items[0].weight_g, history[0].items[0].pricePerKg, history[0].items[0].weightEstimated], [2.8, 200, 14, true]);
+  assert.equal(history[1].items[0].weight_g, 250);
+  assert.equal(solesAsKilos([p], history).length, 0);
+  // Y si en el formulario se vuelve a escribir lo pagado, no se toma como peso
+  fixPurchases(p, purchasesWithoutKg(p, history), new Map([["c|0", 1.4]]));
+  assert.equal(history[2].items[0].weight_g, 100);
 });
