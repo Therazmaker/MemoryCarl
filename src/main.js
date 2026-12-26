@@ -95,7 +95,9 @@ import { createMealBundle, consumeMealPortion, getActiveMealInventory, loadMealB
 import { generateDailyBriefing, buildDailyFlowContext, computeDailyLiquidity, getLimaDate, getLimaDateString } from "./services/dailyFlowEngine.js";
 import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
-import { renderBasket, wireBasket } from "./shopping/basket-ui.js?v=2126";
+import { renderBasket, wireBasket, pushWeeklyList } from "./shopping/basket-ui.js?v=2140";
+import { looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2140";
+import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2140";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
 import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
 import { uploadStatsToday, fmtBytes } from "./services/syncTransfer.js";
@@ -138,7 +140,7 @@ import {
 import {
   RECIPE_MODEL, ING_KINDS, loadRecipes, saveRecipes, loadHabits, saveHabits, findRecipe, deleteRecipe, recipeTotals, saveRecipeFromDish,
   looksLikeMealPlan, buildBreakdownContext, breakdownMeal, scheduleDishes, pruneExpiredDishes, resolvePlanDay,
-} from "./shopping/homeRecipes.js?v=2110";
+} from "./shopping/homeRecipes.js?v=2140";
 import { recordUsage } from "./services/tokenUsage.js";
 
 try {
@@ -3130,7 +3132,8 @@ function exportBackup(){
     mealSchedule: loadMealSchedule(),
     mealScheduleLog: loadScheduleLog(),
     homeRecipes: loadRecipes(),
-    kitchenHabits: loadHabits()
+    kitchenHabits: loadHabits(),
+    eatenLog: loadEaten()
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
@@ -3261,6 +3264,7 @@ function importBackup(file){
         saveScheduleLog(data.mealScheduleLog);
       }
       if(Array.isArray(data.homeRecipes)) saveRecipes(data.homeRecipes);
+      if(data.eatenLog && typeof data.eatenLog === "object") saveEaten(data.eatenLog);
       if(data.kitchenHabits && typeof data.kitchenHabits === "object") saveHabits(data.kitchenHabits);
 
       persist();
@@ -4172,6 +4176,15 @@ function view(){
       const text = inp ? inp.value.trim() : "";
       if(!text) return;
 
+      // "Hoy almorcé pollo guisado" → se anota lo que comieron (con precio sigue siendo un gasto)
+      if(looksLikeEaten(text)){
+        if(inp) inp.value = "";
+        state.shoppingAiChat = [...(Array.isArray(state.shoppingAiChat) ? state.shoppingAiChat : []), { role: "user", content: text }];
+        persist();
+        runMealBreakdown(text, { fromChat: true, eaten: true });
+        return;
+      }
+
       // "Mañana almorzamos arroz con pollo…" → se desglosa en ingredientes para revisar
       if(looksLikeMealPlan(text)){
         if(inp) inp.value = "";
@@ -4564,6 +4577,7 @@ function view(){
     const btnChefAuditor = root.querySelector("#btnChefAuditor");
     if(btnChefAuditor) btnChefAuditor.addEventListener("click", () => openProductLibrary());
     wireMealBreakdownCard(root);
+    wireWeekStandardCard(root, { view, openList: () => { pushWeeklyList(state); state.shoppingSubtab = "basket"; view(); } });
 
     const btnChefSchedule = root.querySelector("#btnChefSchedule");
     if(btnChefSchedule) btnChefSchedule.addEventListener("click", () => {
@@ -14501,7 +14515,7 @@ function openProductLibrary(){
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
               <div>
                 <div style="font-weight:700;font-size:14px;color:#fff;">${escapeHtml(r.name)}</div>
-                <div style="font-size:11px;color:rgba(255,255,255,0.5);">${escapeHtml(r.mealType)} · ${r.portions} porciones · planeada ${r.timesPlanned || 1} ${r.timesPlanned === 1 ? "vez" : "veces"}</div>
+                <div style="font-size:11px;color:rgba(255,255,255,0.5);">${escapeHtml(r.mealType)} · ${r.portions} porciones · planeada ${r.timesPlanned || 0} · comida ${r.timesEaten || 0}</div>
               </div>
               <div style="text-align:right;white-space:nowrap;">
                 <div style="font-size:13.5px;font-weight:700;color:#34d399;">S/ ${Number(r.costPerPortion||0).toFixed(2)} <span style="font-size:10px;color:rgba(255,255,255,0.5);font-weight:400;">/ plato</span></div>
@@ -14849,6 +14863,7 @@ function openProductLibrary(){
       const r = loadRecipes().find(x => x.id === recipeDel.dataset.recipeDel);
       if(r && confirm(`¿Olvidar la receta "${r.name}"? El Chef la volverá a desglosar desde cero.`)){
         deleteRecipe(r.id);
+        markRecipeDeleted(r.key);
         persist();
         render();
       }
@@ -17134,6 +17149,7 @@ function viewShoppingAssistant(){
     ${notConfiguredBanner}
 
     ${renderMealBreakdownCard()}
+    ${renderWeekStandardCard(state, { today: getLimaDateString(new Date()) })}
 
     <div class="card" style="display:flex;flex-direction:column;height:calc(100vh - 200px);max-height:600px;padding:0;overflow:hidden;">
       <div id="shopAiChatLog" style="flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px;">
@@ -17248,7 +17264,7 @@ function pushChefMsg(content){
   persist();
 }
 
-async function runMealBreakdown(text, { fromChat = false } = {}){
+async function runMealBreakdown(text, { fromChat = false, eaten = false } = {}){
   if (_mbBusy || !String(text || "").trim()) return;
   const apiKey = getClaudeSettings()?.apiKey || getChefAiSettings()?.claudeApiKey || "";
   if (!apiKey) {
@@ -17262,9 +17278,16 @@ async function runMealBreakdown(text, { fromChat = false } = {}){
   view();
   try {
     const recipes = loadRecipes();
-    const context = buildBreakdownContext({ text, products: Array.isArray(state.products) ? state.products : [], recipes, today: getLimaDateString(new Date()) });
+    const context = buildBreakdownContext({ text, products: Array.isArray(state.products) ? state.products : [], recipes, today: getLimaDateString(new Date()), eaten });
     const res = await breakdownMeal({ context, apiKey, onUsage: (usage) => recordUsage({ kind: "comidas", model: RECIPE_MODEL, usage }) });
     const dishes = res.dishes.map(d => ({ ...d, fromRecipe: Boolean(findRecipe(d.name, recipes)) }));
+    if (eaten) {
+      // Fecha fija: si se guarda después de medianoche, "hoy" sigue siendo el día que lo contó
+      saveMbDraft({ text, eaten: true, day: resolvePastDay(res.day, getLimaDateString(new Date())), mealType: res.mealType, note: res.note,
+        dishes: dishes.map(d => ({ ...d, mealType: d.mealType || res.mealType })), proposed: dishes.map(d => d.ingredients.map(i => ({ ...i }))) });
+      if (fromChat) pushChefMsg(`Anoté arriba 👆 lo que comieron (${dishes.map(d => d.name).join(", ")}). Corrige lo que no va y toca “Guardar lo que comimos”.`);
+      return;
+    }
     saveMbDraft({ text, day: res.day, mealType: res.mealType, dishes, proposed: dishes.map(d => d.ingredients.map(i => ({ ...i }))), note: res.note });
     if (fromChat) pushChefMsg(`Lo desglosé arriba 👆 (${dishes.map(d => d.name).join(", ")}). Quita o agrega lo que no va y toca “Guardar y agendar”: así aprendo cómo cocinan en casa.`);
   } catch (e) {
@@ -17293,14 +17316,18 @@ function renderMealBreakdownCard(){
   if (!d || !d.dishes?.length) {
     return `
       <div class="card" id="mbCard" style="${box}">
-        <div style="font-size:13.5px;font-weight:700;color:#ede9fe;margin-bottom:6px;">🍳 ¿Qué van a comer?</div>
+        <div style="font-size:13.5px;font-weight:700;color:#ede9fe;margin-bottom:6px;">🍳 ¿Qué comieron o qué van a comer?</div>
         <div style="display:flex;gap:8px;align-items:flex-end;">
-          <textarea id="mbText" class="input" placeholder="Ej: Mañana almorzamos arroz con pollo frito y papas precocidas fritas" style="flex:1;min-height:40px;max-height:90px;resize:none;font-size:13px;"></textarea>
-          <button class="btn primary" id="mbGo" style="white-space:nowrap;font-size:12px;">Desglosar</button>
+          <textarea id="mbText" class="input" placeholder="Ej: Hoy almorzamos pollo guisado con arroz" style="flex:1;min-height:40px;max-height:90px;resize:none;font-size:13px;"></textarea>
         </div>
-        <div style="font-size:11px;color:rgba(255,255,255,0.5);margin-top:6px;">${_mbError ? `⚠️ ${escapeHtml(_mbError)}` : "Lo separo en ingredientes y condimentos con costos; tú corriges y aprendo cómo cocinan en casa."}</div>
+        <div style="display:flex;gap:8px;margin-top:8px;">
+          <button class="btn primary" id="mbAte" style="flex:1;font-size:12px;">✅ Ya lo comimos</button>
+          <button class="btn ghost" id="mbGo" style="flex:1;font-size:12px;">📅 Lo vamos a comer</button>
+        </div>
+        <div style="font-size:11px;color:rgba(255,255,255,0.5);margin-top:6px;">${_mbError ? `⚠️ ${escapeHtml(_mbError)}` : "Lo separo en ingredientes; tú corriges y guardo la receta. Con lo que comen armo su semana estándar."}</div>
       </div>`;
   }
+  if (d.eaten) return renderEatenDraft(d, box);
   const dayOpts = ["hoy", "manana", ...DAYS_OF_WEEK.map(x => x.key)];
   let grand = 0;
   const dishesHtml = d.dishes.map((dish, di) => {
@@ -17355,6 +17382,81 @@ function renderMealBreakdownCard(){
     </div>`;
 }
 
+const mbKind = (dish) => (dish.place === "calle" ? "calle" : dish.leftover ? "sobras" : "casa");
+
+/** Revisar lo que ya comieron: cada plato con su comida y si fue de casa, de la calle o sobras. */
+function renderEatenDraft(d, box){
+  const today = getLimaDateString(new Date());
+  const days = Array.from({ length: 8 }, (_, i) => { const t = new Date(`${today}T12:00:00`); t.setDate(t.getDate() - i); return `${t.getFullYear()}-${String(t.getMonth()+1).padStart(2,"0")}-${String(t.getDate()).padStart(2,"0")}`; });
+  if (!days.includes(d.day)) days.push(d.day);
+  const dayName = (iso, i) => i === 0 ? "Hoy" : i === 1 ? "Ayer" : new Date(`${iso}T12:00:00`).toLocaleDateString("es-PE", { weekday: "long", day: "numeric" });
+  const sel = "font-size:12px;padding:4px 6px;";
+  const dishes = d.dishes.map((dish, di) => {
+    const kind = mbKind(dish);
+    return `
+      <div style="background:rgba(0,0,0,0.18);border:1px solid rgba(255,255,255,0.07);border-radius:10px;padding:9px 10px;margin-top:8px;">
+        <div style="display:flex;gap:6px;align-items:center;">
+          <input class="input" data-mb-dish="${di}" data-mb-f="name" value="${escapeHtml(dish.name)}" aria-label="Plato" style="flex:1;min-width:0;font-weight:700;font-size:13px;padding:5px 8px;">
+          <button class="iconBtn" data-mb-deldish="${di}" title="Quitar plato" style="width:26px;height:26px;font-size:11px;color:#f87171;">✕</button>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px;">
+          <select class="input" data-mb-dmeal="${di}" aria-label="Comida" style="${sel}">${EATEN_MEALS.map(m => `<option value="${m}" ${m === dish.mealType ? "selected" : ""}>${m[0].toUpperCase() + m.slice(1)}</option>`).join("")}</select>
+          <select class="input" data-mb-dkind="${di}" aria-label="De dónde" style="${sel}">${[["casa","🏠 Cocinado en casa"],["sobras","♻️ Sobras"],["calle","🥡 De la calle"]].map(([v, l]) => `<option value="${v}" ${v === kind ? "selected" : ""}>${l}</option>`).join("")}</select>
+          ${kind === "casa" ? `<input class="input" type="number" min="1" step="1" data-mb-dish="${di}" data-mb-f="portions" value="${dish.portions}" aria-label="Porciones" style="width:52px;${sel}"><span style="font-size:11px;color:rgba(255,255,255,0.5);">porc.</span>` : ""}
+        </div>
+        ${kind !== "casa" ? "" : `
+        ${dish.fromRecipe ? `<div style="font-size:10.5px;color:#c4b5fd;margin-top:4px;">📖 Usé tu receta guardada</div>` : ""}
+        ${dish.assumptions?.length ? `<div style="font-size:11px;color:#fde68a;margin-top:4px;">🤔 ${dish.assumptions.map(escapeHtml).join(" · ")}</div>` : ""}
+        <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;">
+          ${dish.ingredients.map((ing, ii) => `
+            <div style="display:flex;gap:5px;align-items:center;">
+              <span style="width:18px;text-align:center;font-size:12px;">${ING_KINDS[ing.kind]?.emoji || "•"}</span>
+              <input class="input" data-mb-dish="${di}" data-mb-ing="${ii}" data-mb-f="name" value="${escapeHtml(ing.name)}" aria-label="Ingrediente" style="flex:1;min-width:0;font-size:12px;padding:4px 6px;">
+              <input class="input" data-mb-dish="${di}" data-mb-ing="${ii}" data-mb-f="qty" value="${escapeHtml(ing.qty || "")}" placeholder="cant." aria-label="Cantidad" style="width:70px;font-size:12px;padding:4px 6px;">
+              <input class="input" type="number" min="0" step="0.1" data-mb-dish="${di}" data-mb-ing="${ii}" data-mb-f="cost" value="${Number(ing.cost || 0)}" aria-label="Costo en soles" style="width:58px;font-size:12px;padding:4px 6px;">
+              <button class="iconBtn" data-mb-deling="${di}:${ii}" title="No llevaba" style="width:24px;height:24px;font-size:10px;color:#f87171;">✕</button>
+            </div>`).join("")}
+        </div>
+        <button class="btn ghost" data-mb-adding="${di}" style="font-size:11px;padding:3px 8px;margin-top:6px;">＋ ingrediente</button>`}
+      </div>`;
+  }).join("");
+  return `
+    <div class="card" id="mbCard" style="${box}">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div style="font-size:13.5px;font-weight:700;color:#ede9fe;">🍽️ Lo que comieron</div>
+        <select class="input" id="mbDay" aria-label="Día" style="${sel}">${days.map((iso, i) => `<option value="${iso}" ${iso === d.day ? "selected" : ""}>${escapeHtml(dayName(iso, i))}</option>`).join("")}</select>
+      </div>
+      <div style="font-size:11px;color:rgba(255,255,255,0.5);margin-top:3px;">“${escapeHtml(d.text)}”</div>
+      ${dishes}
+      ${d.note ? `<div style="font-size:11.5px;color:#e9d5ff;margin-top:8px;">💡 ${escapeHtml(d.note)}</div>` : ""}
+      <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:10px;">
+        <button class="btn ghost" id="mbDiscard" style="font-size:11.5px;padding:5px 9px;">Descartar</button>
+        <button class="btn good" id="mbSaveEaten" style="font-size:12px;padding:5px 11px;">✅ Guardar lo que comimos</button>
+      </div>
+    </div>`;
+}
+
+function saveEatenDraft(){
+  const d = loadMbDraft();
+  if (!d?.eaten) return;
+  let learned = 0;
+  const dishes = d.dishes.map((dish, i) => {
+    if (!String(dish.name || "").trim()) return null;
+    // Solo lo cocinado en casa se guarda (o corrige) como receta
+    const cooked = mbKind(dish) === "casa" && dish.ingredients.some(x => String(x.name || "").trim());
+    const recipe = cooked ? saveRecipeFromDish(dish, { proposed: d.proposed?.[i] || null, eaten: true }) : null;
+    if (recipe) learned++;
+    return { ...dish, recipeId: recipe?.id || "" };
+  }).filter(Boolean);
+  if (!dishes.length) { toast("Escribe al menos un plato"); return; }
+  const { log } = addEaten(loadEaten(), { date: d.day, text: d.text, dishes });
+  saveEaten(log);
+  saveMbDraft(null);
+  persist();
+  toast(`🍽️ Anotado${learned ? ` · 📖 ${learned} receta${learned > 1 ? "s" : ""}` : ""}`);
+  view();
+}
+
 function saveMealBreakdown(){
   const d = loadMbDraft();
   if (!d || !d.dishes.length) return;
@@ -17374,7 +17476,16 @@ function wireMealBreakdownCard(root){
   const card = root.querySelector("#mbCard");
   if (!card) return;
   card.querySelector("#mbGo")?.addEventListener("click", () => runMealBreakdown(card.querySelector("#mbText")?.value || ""));
-  card.querySelector("#mbText")?.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); runMealBreakdown(e.target.value); } });
+  card.querySelector("#mbAte")?.addEventListener("click", () => runMealBreakdown(card.querySelector("#mbText")?.value || "", { eaten: true }));
+  card.querySelector("#mbText")?.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); runMealBreakdown(e.target.value, { eaten: !looksLikeMealPlan(e.target.value) || looksLikeEaten(e.target.value) }); } });
+  card.querySelectorAll("[data-mb-dmeal]").forEach(el => el.addEventListener("change", () => mutate(d => { const x = d.dishes[Number(el.dataset.mbDmeal)]; if (x) x.mealType = el.value; })));
+  card.querySelectorAll("[data-mb-dkind]").forEach(el => el.addEventListener("change", () => mutate(d => {
+    const x = d.dishes[Number(el.dataset.mbDkind)];
+    if (!x) return;
+    x.place = el.value === "calle" ? "calle" : "casa";
+    x.leftover = el.value === "sobras";
+  })));
+  card.querySelector("#mbSaveEaten")?.addEventListener("click", () => saveEatenDraft());
   const mutate = (fn) => { const d = loadMbDraft(); if (!d) return; fn(d); saveMbDraft(d); view(); };
   card.querySelector("#mbDay")?.addEventListener("change", (e) => mutate(d => { d.day = e.target.value; }));
   card.querySelector("#mbMeal")?.addEventListener("change", (e) => mutate(d => { d.mealType = e.target.value; }));

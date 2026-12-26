@@ -38,6 +38,7 @@ import { mergeLifeLists } from "../chat/lifeChanges.js";
 import { mergeProducts, mergeById, libraryPayload } from "../shopping/productLibrarySync.js";
 import { tdhaPayload, mergeTdha, loadTdha, saveTdha } from "../tdha/tdhaStore.js";
 import { scalesPayload, mergeScales, loadScales, saveScales } from "../scales/dailyScalesStore.js";
+import { kitchenPayload, mergeKitchenFromCloud } from "../shopping/eatenLog.js";
 import { magicPayload, mergeMagicFromCloud } from "../todo/magicTodoStore.js";
 import { agendaPayload, mergeAgendaFromCloud } from "../agenda/agendaStore.js";
 import { closetPayload, closetPhotosPayload, mergeClosetFromCloud, mergeClosetPhotosFromCloud } from "./closetStore.js";
@@ -610,6 +611,8 @@ function fastHash(item) {
     if (item.id === "tdha") return `td:${contentHash(p)}`;
     // Bitácora 1–10: cambiar un número de un día ya marcado no cambia cuántos días hay
     if (item.id === "daily_scales") return `ds:${contentHash(p)}`;
+    // Cocina: cambiar un ingrediente o una cantidad no cambia cuántas recetas hay
+    if (item.id === "kitchen") return `kt:${contentHash(p)}`;
     // Etapas, pendientes, personas y correcciones: una edición por dentro también cuenta
     if (item.id === "neurochat_now") return `now:${contentHash(p)}`;
     // Magic ToDo: marcar un paso o editarlo cambia por dentro
@@ -764,6 +767,8 @@ function getAppModulesList() {
     { id: "tdha", payload: tdhaPayload() || undefined },
     // Bitácora 1–10 del Home (energía, estrés, enfoque...; nunca se sube vacía)
     { id: "daily_scales", payload: scalesPayload() || undefined },
+    // Cocina: lo que comieron, las recetas de casa y la semana estándar (nunca se sube vacía)
+    { id: "kitchen", payload: kitchenPayload() || undefined },
     // Magic ToDo: las tareas cumplidas (de ahí aprende) y sus preferencias
     { id: "magic_todo", payload: magicPayload() || undefined },
     // Mi Día: la agenda que arma el ABC (tareas, lugares, energía, lo que sabe de ti)
@@ -1786,6 +1791,9 @@ export async function pullFromSupabase({ isManual = false, full = isManual } = {
         }
         case "magic_todo":
           if (mergeMagicFromCloud(p)) changed = true;
+          break;
+        case "kitchen":
+          if (mergeKitchenFromCloud(p)) changed = true;
           break;
         case "agenda":
           if (mergeAgendaFromCloud(p)) changed = true;
