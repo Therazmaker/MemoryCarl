@@ -11,7 +11,7 @@
  * del renglón entero o el de cada uno, y para avisar si algo no cuadra.
  */
 
-import { normalizeSize, takePieces } from "./productVersions.js?v=2150";
+import { normalizeSize, takePieces } from "./productVersions.js?v=2152";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const PRICE_RE = /[\s\-–—:=.]*(?:s\/\.?|soles|pen)\s*(\d{1,3}(?:[,.]\d{3})+[.,]\d{1,2}|\d+(?:[.,]\d{1,2})?)\s*(c\/u|cada un[oa])?\s*$/i;

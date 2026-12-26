@@ -12,9 +12,9 @@
  */
 
 import { classifyProductName } from "../shopping/productGroups.js";
-import { matchProduct, isWeighed, isLoose } from "../shopping/basketEngine.js?v=2150";
-import { readReceipt, cleanPasted } from "../shopping/receiptReader.js?v=2150";
-import { identify, priceAt, unitPriceAt, normalizeSize, learnPurchase, findVersion, liveVersions, versionLabel, takePieces, joinDetails, setPieces } from "../shopping/productVersions.js?v=2150";
+import { matchProduct, isWeighed, isLoose } from "../shopping/basketEngine.js?v=2152";
+import { readReceipt, cleanPasted } from "../shopping/receiptReader.js?v=2152";
+import { identify, priceAt, unitPriceAt, normalizeSize, learnPurchase, findVersion, liveVersions, versionLabel, takePieces, joinDetails, setPieces } from "../shopping/productVersions.js?v=2152";
 
 export const PURCHASE_MODEL = "claude-haiku-5-5";
 export const PURCHASE_CATS_KEY = "memorycarl_purchase_cats_v1";

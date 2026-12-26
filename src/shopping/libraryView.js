@@ -9,9 +9,10 @@
  */
 
 import { PRODUCT_GROUPS, isGroup } from "./productGroups.js";
-import { isWeighed, isLoose } from "./productMatch.js?v=2150";
-import { learnRhythm, itemKey, weighedLine, weighedHistoryFields } from "./basketEngine.js?v=2150";
-import { liveVersions, usualVersion, upsertVersion, editVersion, removeVersion, sizeLabel, storeKey, setStorePrice, unitPriceAt, withMergedIds, piecesIn, pieceGrams, setPieces } from "./productVersions.js?v=2150";
+import { isWeighed, isLoose } from "./productMatch.js?v=2152";
+import { itemKey, weighedLine, weighedHistoryFields } from "./basketEngine.js?v=2152";
+import { rhythmAtHome } from "./atHome.js?v=2152";
+import { liveVersions, usualVersion, upsertVersion, editVersion, removeVersion, sizeLabel, storeKey, setStorePrice, unitPriceAt, versionOfPurchase, withMergedIds, piecesIn, pieceGrams, setPieces } from "./productVersions.js?v=2152";
 
 export const fold = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
 const DAY = 86_400_000;
@@ -167,14 +168,18 @@ const unitPriceOf = (it, product) => {
   return isLoose(product) || isWeighed(product) ? 0 : price;
 };
 
+/** ¿Tiene marcas o tamaños que separar? Por kilo o suelto no hay empaque. */
+export const hasSizes = (product) => liveVersions(product).length > 0 && !isWeighed(product) && !isLoose(product);
+
 /**
  * Lo que dicen las compras de cada producto.
- * @returns {Map<string, { buys, spent, lastDate, daysSince, intervalDays, dueInDays, due, stores, paid, totals }>}
+ * @returns {Map<string, { buys, spent, lastDate, daysSince, intervalDays, dueInDays, due, stores, paid, totals, byVersion, unclear }>}
+ *   byVersion = por marca y tamaño, { stores, prices: [{ date, price }] }; unclear = compras que no se sabe de cuál fueron
  *   paid = lo pagado cada día: [{ date, paid, kg, estimated }], de lo más viejo a lo más nuevo
  *   totals = pagos (en céntimos) de algo por kilo o suelto que no dicen a cuánto estaba
  */
-export function libraryStats(products = [], history = [], { now = new Date() } = {}) {
-  const rhythm = learnRhythm(history, { now, products });
+export function libraryStats(products = [], history = [], { now = new Date(), log = null } = {}) {
+  const { rhythm, home } = rhythmAtHome(history, { log, products, now });
   const byId = new Map(products.filter((p) => p?.id).map((p) => [String(p.id), p]));
   // Compras anotadas sin producto: valen para el que se llama igual, si es uno solo
   const byName = new Map();
@@ -188,7 +193,7 @@ export function libraryStats(products = [], history = [], { now = new Date() } =
       if (!it?.name) continue;
       const p = it.productId ? byId.get(String(it.productId)) : byName.get(itemKey({ name: it.name }));
       if (!p) continue;
-      if (!extra.has(p.id)) extra.set(p.id, { spent: 0, stores: new Map(), days: new Map(), totals: new Set() });
+      if (!extra.has(p.id)) extra.set(p.id, { spent: 0, stores: new Map(), days: new Map(), totals: new Set(), byVersion: new Map(), unclear: 0 });
       const x = extra.get(p.id);
       const paid = (Number(it.price) || 0) * (Number(it.qty) || 1);
       const slip = solesAsKg(it, p, entry.store);
@@ -205,10 +210,20 @@ export function libraryStats(products = [], history = [], { now = new Date() } =
       const unit = it.weightEstimated || slip ? 0 : unitPriceOf(it, p); // un peso calculado no dice nada nuevo del precio
       const store = String(entry.store || "").trim();
       const key = storeKey(store);
-      if (!unit || !key || key === "otro") continue;
-      const prev = x.stores.get(key);
       const date = String(entry.date || "");
-      if (!prev || date >= prev.date) x.stores.set(key, { name: store, price: unit, date });
+      let places = x.stores;
+      if (unit && hasSizes(p)) {
+        // La de otro tamaño ni es más barata ni cambió de precio: cada compra va con su versión
+        const v = versionOfPurchase(p, it, store);
+        if (!v) { x.unclear++; continue; }
+        if (!x.byVersion.has(v.id)) x.byVersion.set(v.id, { stores: new Map(), prices: new Map() });
+        const own = x.byVersion.get(v.id);
+        if (bought) own.prices.set(bought, unit);
+        places = own.stores;
+      }
+      if (!unit || !key || key === "otro") continue;
+      const prev = places.get(key);
+      if (!prev || date >= prev.date) places.set(key, { name: store, price: unit, date });
     }
   }
   const out = new Map();
@@ -228,10 +243,18 @@ export function libraryStats(products = [], history = [], { now = new Date() } =
       intervalDays: habit ? r.intervalDays : null,
       dueInDays: habit ? r.dueInDays : null,
       due: habit && r.dueInDays <= 0,
+      home: home.get(p.id) || null,
       // Con varias marcas o tamaños, cada versión guarda sus tiendas: aquí se mezclarían
       paid: [...(x?.days.values() || [])].sort((a, b) => a.date.localeCompare(b.date)).map(({ noKg, kg, ...d }) => ({ ...d, kg: noKg ? 0 : Math.round(kg * 1000) / 1000 })),
       totals: x?.totals || new Set(),
-      stores: liveVersions(p).length > 1 ? [] : [...stores.values()].sort((a, b) => a.price - b.price),
+      byVersion: new Map(liveVersions(p).map((v) => {
+        const own = x?.byVersion.get(v.id);
+        const all = new Map(Object.entries(v.stores || {}).filter(([k, st]) => st?.price > 0 && k !== "otro").map(([k, st]) => [k, { name: st.name, price: st.price, date: st.date || "" }]));
+        for (const [k, st] of own?.stores || []) if (!all.has(k) || st.date > all.get(k).date) all.set(k, st);
+        return [v.id, { stores: [...all.values()].sort((a, b) => a.price - b.price), prices: [...(own?.prices || [])].map(([date, price]) => ({ date, price })).sort((a, b) => a.date.localeCompare(b.date)) }];
+      })),
+      unclear: x?.unclear || 0,
+      stores: liveVersions(p).length > 1 || hasSizes(p) ? [] : [...stores.values()].sort((a, b) => a.price - b.price),
     });
   }
   return out;
@@ -246,7 +269,8 @@ const comparable = (product, totals) => (product?.history || []).filter((h) => N
 /** Último cambio de precio: { from, to, percent, days } o null. */
 export function lastPriceChange(product, { now = new Date(), totals } = {}) {
   const to = Number(product?.price) || 0;
-  const list = comparable(product, totals).sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+  // Con marca o tamaño, el cambio es el de esa versión: antes el producto pudo ser de otro tamaño
+  const list = (hasSizes(product) ? comparable(usualVersion(product)) : comparable(product, totals)).sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
   // Entre dos tamaños distintos el precio cambia sin que nada haya subido
   if (!to || !list.length || liveVersions(product).length > 1) return null;
   const last = list[list.length - 1];

@@ -9,27 +9,28 @@
  * - Preguntas libres van a Claude con el contexto de lo aprendido.
  */
 
-import { parseListText, learnRhythm, weeklyMinimum, analyzeList, weeklySpend, categorySpend, matchProduct, isWeighed, weighedLine, weighedHistoryFields, isLoose, looseLine, looseHistoryFields } from "./basketEngine.js?v=2150";
-import { readReceipt } from "./receiptReader.js?v=2150";
-import { storeFromText } from "../finance/purchaseChat.js?v=2150";
-import { learnPurchase, editVersion, findVersion, liveVersions, identify, priceAt, unitPriceAt, setStorePrice, setPieces, versionLabel } from "./productVersions.js?v=2150";
-import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./versionPicker.js?v=2150";
+import { rhythmAtHome, markHave, clearHave } from "./atHome.js?v=2152";
+import { parseListText, weeklyMinimum, analyzeList, weeklySpend, categorySpend, matchProduct, isWeighed, weighedLine, weighedHistoryFields, isLoose, looseLine, looseHistoryFields } from "./basketEngine.js?v=2152";
+import { readReceipt } from "./receiptReader.js?v=2152";
+import { storeFromText } from "../finance/purchaseChat.js?v=2152";
+import { learnPurchase, editVersion, findVersion, liveVersions, identify, priceAt, unitPriceAt, setStorePrice, setPieces, versionLabel } from "./productVersions.js?v=2152";
+import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./versionPicker.js?v=2152";
 import { enrichProductData } from "./productIntelligence.js";
 import { callClaude } from "./shoppingAi.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
-import { askBrain, brainContext, brainItemsToParsed, classifyWithAi, nameReceipt, aiFailReason } from "./basketBrain.js?v=2150";
+import { askBrain, brainContext, brainItemsToParsed, classifyWithAi, nameReceipt, aiFailReason } from "./basketBrain.js?v=2152";
 import { SPLIT_MAIN, SPLIT_SKIP, initialChoices, rememberChoices, buildFinanceGroups, namesNote } from "./purchaseSplit.js";
 import { classifyProductName, proposeGroups, groupEmoji, isGroup, GROUP_IDS } from "./productGroups.js";
 import { MEAL_TYPES, mealLabel, mealEmoji, guessMealType, runway, impact, streetPatterns, streetEntries, parseSpendIntent } from "../finance/streetFood.js";
 import { looksLikeRoutine, parseRoutineText, routinesOf, daysLabel, WEEKDAYS, ALL_DAYS } from "../finance/routines.js";
 import { loadAgenda, updateAgenda } from "../agenda/agendaStore.js";
 import { pendingPurchases, visitPrefill, linkPurchase, dismissVisit, movementsForVisit, linkedMovementIds, linkMovements, hmOf } from "../places/placesEngine.js?v=2126";
-import { productOf, allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js?v=2150";
-import { stockBook, leftText } from "./stock.js?v=2150";
-import { loadRecipes } from "./homeRecipes.js?v=2150";
+import { productOf, allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js?v=2152";
+import { stockBook, leftText } from "./stock.js?v=2152";
+import { loadRecipes } from "./homeRecipes.js?v=2152";
 import { loadMealSchedule } from "./mealSchedule.js";
-import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js?v=2150";
+import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js?v=2152";
 
 const SKIPS_KEY = "memorycarl_street_skips_v1";
 // Datos de Finanzas que pasa main.js (caja real y obligaciones del mes)
@@ -226,8 +227,8 @@ function learn(state) {
   const products = Array.isArray(state.products) ? state.products : [];
   // El ritmo también aprende de lo anotado en el Chat de compras de Finanzas (el gasto por semana no)
   const purchases = allPurchases({ history, movements: state.financeLedger || [], products });
-  const rhythm = learnRhythm(purchases, { products });
-  return { history, purchases, products, rhythm, minimum: weeklyMinimum(rhythm) };
+  const { rhythm, home } = rhythmAtHome(purchases, { log: loadEaten(), products });
+  return { history, purchases, products, rhythm, home, minimum: weeklyMinimum(rhythm) };
 }
 
 // ---------- Gráficos (SVG simple, una sola serie, con detalle al tocar) ----------
@@ -306,9 +307,17 @@ function categoryChart(cats) {
 // La IA ordena sola lo que no tiene grupo (una vez por cosa en cada sesión)
 const AI_GROUPING = { busy: false, tried: new Set() };
 
+/** Lo que dijeron que ya tienen: cuándo vuelve a avisar, y cómo adelantarlo. */
+function haveList({ home, products }) {
+  const rows = [...home].map(([id, h]) => ({ p: products.find((x) => x.id === id), h })).filter((x) => x.p).sort((a, b) => a.h.days - b.h.days);
+  if (!rows.length) return "";
+  return `<details class="bkHaveList" ${HAVE_OPEN ? "open" : ""}><summary>🏠 Ya tienes ${rows.length}</summary>${rows.map(({ p, h }) => `<div class="bkMissRow bkHaveRow"><span>${esc(p.name)} <span class="bkItemWhy">te aviso en ${h.days} día${h.days === 1 ? "" : "s"}</span></span><button class="bkMiniBtn" data-bk-unhave="${esc(p.id)}">Avísame ya</button></div>`).join("")}</details>`;
+}
+let HAVE_OPEN = false;
+
 function dueList(rhythm) {
   const rows = [...rhythm.values()]
-    .filter((s) => s.intervalDays && s.confidence !== "baja" && s.dueInDays <= 5)
+    .filter((s) => s.intervalDays && s.confidence !== "baja" && !s.home && s.dueInDays <= 5)
     .sort((a, b) => a.dueInDays - b.dueInDays)
     .slice(0, 8);
   if (!rows.length) {
@@ -322,7 +331,7 @@ function dueList(rhythm) {
       <div class="bkDue" data-tip="${esc(s.name)}: cada ~${s.intervalDays} días · última compra hace ${s.daysSince} días · ${esc(soles(s.lastPrice))}">
         <div class="bkDueTop"><span class="bkDueName">${esc(s.name)}</span><span class="bkDueWhen">${label}</span></div>
         <div class="bkDueTrack"><div class="bkDueFill ${s.dueInDays <= 0 ? "bkDueFillNow" : ""}" style="width:${pct}%"></div></div>
-        <div class="bkDueMeta">cada ~${s.intervalDays} días · ${esc(soles(s.lastPrice))}${s.confidence === "alta" ? "" : " · aprendiendo"}</div>
+        <div class="bkDueMeta"><span>cada ~${s.intervalDays} días · ${esc(soles(s.lastPrice))}${s.confidence === "alta" ? "" : " · aprendiendo"}</span>${s.productId ? `<button class="bkHave" data-bk-have="${esc(s.productId)}">✓ Ya tengo</button>` : ""}</div>
       </div>`;
   }).join("");
 }
@@ -357,6 +366,7 @@ function renderDashboard(state, L, hasChat = false) {
       <div class="bkCard">
         <div class="bkCardTitle">Lo que toca pronto</div>
         ${dueList(L.rhythm)}
+        ${haveList(L)}
       </div>
       <div class="bkCard">
         <div class="bkCardTitle">En qué se va (últimos 30 días)</div>
@@ -382,7 +392,7 @@ export function pushWeeklyList(state) {
   const L = learn(state);
   const { items: rows, sources } = buildWeeklyList({
     log: loadEaten(), recipes: loadRecipes(), schedule: loadMealSchedule(), purchases: L.purchases,
-    rhythm: L.rhythm, missing: pendingMissing(loadMissing()), products: L.products, today: todayISO(),
+    rhythm: L.rhythm, missing: pendingMissing(loadMissing()), products: L.products, today: todayISO(), home: L.home,
   });
   const say = (m) => { const c = loadChat(); c.push({ id: mid(), ts: Date.now(), ...m }); saveChat(c); };
   if (!rows.length) {
@@ -555,6 +565,7 @@ function analysisCard(msg) {
               <div class="bkItemWhy">${esc(it.reason)}</div>
             </div>
             <div class="bkItemPrice">${it.price ? esc(soles(it.price * it.qty)) : "—"}</div>
+            ${d.weekly && !d.saved && it.productId && !off.has(it.id) ? `<button class="bkHave" data-bk-have="${esc(it.productId)}" data-msg="${esc(msg.id)}" data-item="${esc(it.id)}">✓ Ya tengo</button>` : ""}
             ${d.saved ? "" : `<button class="bkEditBtn" data-bk-edit-item="${esc(msg.id)}" data-item="${esc(it.id)}" title="Corregir nombre, cantidad o precio">✏️</button>`}
           </label>`).join("")}
       </div>`;
@@ -562,7 +573,7 @@ function analysisCard(msg) {
   const missing = !d.saved && d.missing?.length ? `
     <div class="bkMissing">
       <div class="bkGroupTitle">🔔 ¿No se olvidan de esto? Ya les toca</div>
-      ${d.missing.map((m) => `<div class="bkMissRow">• ${esc(m.name)} <span class="bkItemWhy">(cada ~${m.intervalDays} días${m.overdue > 0 ? `, tocaba hace ${m.overdue}` : ""})</span></div>`).join("")}
+      ${d.missing.map((m) => `<div class="bkMissRow bkHaveRow"><span>• ${esc(m.name)} <span class="bkItemWhy">(cada ~${m.intervalDays} días${m.overdue > 0 ? `, tocaba hace ${m.overdue}` : ""})</span></span>${m.productId ? `<button class="bkHave" data-bk-have="${esc(m.productId)}" data-msg="${esc(msg.id)}">✓ Ya tengo</button>` : ""}</div>`).join("")}
       <button class="bkBtn" data-bk-addmissing="${esc(msg.id)}">➕ Agregarlos</button>
     </div>` : "";
   const waitNote = d.totals.wait > 0 && !d.saved ? `<div class="bkSave">💡 Si dejas lo que puede esperar, hoy gastas ${esc(soles(d.totals.wait))} menos.</div>` : "";
@@ -701,7 +712,7 @@ function messageHtml(msg) {
   if (msg.type === "routine") return `<div class="bkMsg bkMsgCarl">${routineCard(msg)}</div>`;
   if (msg.type === "routines") return `<div class="bkMsg bkMsgCarl">${routinesListCard(ENV.state || {})}</div>`;
   if (msg.type === "check") return `<div class="bkMsg bkMsgCarl">${checkCard(msg, learn(ENV.state || {}))}</div>`;
-  const body = msg.type === "analysis" ? analysisCard(msg) : `<div class="bkBubble">${esc(msg.text).replace(/\n/g, "<br>")}</div>`;
+  const body = msg.type === "analysis" ? analysisCard(msg) : `<div class="bkBubble">${esc(msg.text).replace(/\n/g, "<br>")}${(msg.due || []).map((d) => `<div class="bkHaveRow"><span><b>${esc(d.name)}</b> <span class="bkItemWhy">${esc(d.why)}</span></span>${d.have ? `<span class="bkItemWhy">✓ Ya tienes</span>` : d.id ? `<button class="bkHave" data-bk-have="${esc(d.id)}" data-msg="${esc(msg.id)}">✓ Ya tengo</button>` : ""}</div>`).join("")}</div>`;
   return `<div class="bkMsg bkMsgCarl">${msg.type === "analysis" && msg.text ? `<div class="bkBubble">${esc(msg.text)}</div>` : ""}${body}</div>`;
 }
 
@@ -836,10 +847,16 @@ function looksLikeList(text) {
   return parsed.length >= 2 || (parsed.length === 1 && (bought || parsed[0].price > 0));
 }
 
-function dueText(L) {
-  const due = [...L.rhythm.values()].filter((s) => s.intervalDays && s.confidence !== "baja" && s.dueInDays <= 3).sort((a, b) => a.dueInDays - b.dueInDays);
-  if (!due.length) return "Por lo que aprendí, ahora no les toca nada básico. Si quieres, pega lo que piensan comprar y lo reviso.";
-  return `Según cada cuánto compran, esto ya toca o toca en estos días:\n${due.map((s) => `• ${s.name} — ${s.dueInDays <= 0 ? "ya toca" : `en ${s.dueInDays} días`} (~${soles(s.lastPrice)})`).join("\n")}\n\nSi quieres te armo la lista: escribe “armar”.`;
+/** «¿Qué toca comprar?»: cada cosa trae su botón «Ya tengo». */
+function dueMessage(L) {
+  const due = [...L.rhythm.values()].filter((s) => s.intervalDays && s.confidence !== "baja" && !s.home && s.dueInDays <= 3).sort((a, b) => a.dueInDays - b.dueInDays);
+  const msg = { role: "carl", type: "text" };
+  if (!due.length) return { ...msg, text: "Por lo que aprendí, ahora no les toca nada básico. Si quieres, pega lo que piensan comprar y lo reviso." };
+  return {
+    ...msg,
+    text: "Según cada cuánto compran, esto ya toca o toca en estos días. Si algo ya hay en casa, tócalo y no te aviso por un tiempo. Si quieres te armo la lista: escribe “armar”.",
+    due: due.map((s) => ({ id: s.productId || "", name: s.name, why: `${s.dueInDays <= 0 ? "ya toca" : `en ${s.dueInDays} día${s.dueInDays === 1 ? "" : "s"}`} · ~${soles(s.lastPrice)}` })),
+  };
 }
 
 function minimumText(L) {
@@ -849,7 +866,7 @@ function minimumText(L) {
 
 function contextForClaude(L, chat) {
   const rhythm = [...L.rhythm.values()].filter((s) => s.purchases >= 1).sort((a, b) => (a.dueInDays ?? 99) - (b.dueInDays ?? 99)).slice(0, 40)
-    .map((s) => `${s.name}: ${s.intervalDays ? `cada ~${s.intervalDays} días` : "ritmo desconocido"}, última hace ${s.daysSince} días, ${soles(s.lastPrice)}${s.tier ? `, ${s.tier}` : ""}`).join("\n");
+    .map((s) => `${s.name}: ${s.intervalDays ? `cada ~${s.intervalDays} días` : "ritmo desconocido"}, última hace ${s.daysSince} días${s.home ? " (ya tiene en casa, no hace falta)" : ""}, ${soles(s.lastPrice)}${s.tier ? `, ${s.tier}` : ""}`).join("\n");
   const weeks = weeklySpend(L.history, { weeks: 8 }).map((w) => `${w.start}: ${soles(w.total)}`).join(", ");
   const last = [...chat].reverse().find((m) => m.type === "analysis");
   const list = last ? last.data.items.map((it) => `${it.name} ×${it.qty} ${soles(it.price * it.qty)} [${it.group}]`).join("; ") : "";
@@ -1186,7 +1203,7 @@ export function wireBasket(root, ctx) {
     const lower = t.toLowerCase();
     if (/^(arma(r|me)?\s+)?(la\s+)?(compra|lista)s?\s+(de\s+(la|esta)\s+semana|semanal(es)?)\b/.test(lower)) { pushWeeklyList(state); rerender(); return; }
     if (/^(armar|arma la lista|armala)/.test(lower)) {
-      const due = [...L.rhythm.values()].filter((s) => s.intervalDays && s.confidence !== "baja" && s.dueInDays <= 3);
+      const due = [...L.rhythm.values()].filter((s) => s.intervalDays && s.confidence !== "baja" && !s.home && s.dueInDays <= 3);
       const parsed = due.map((s) => ({ raw: s.name, name: s.name, qty: s.avgQty, unit: "" }));
       if (!parsed.length) push({ role: "carl", type: "text", text: "No hay nada básico que ya toque. ¡Bien!" });
       else push({ role: "carl", type: "analysis", text: "Armé la lista con lo que ya toca:", data: { ...analyzeList(parsed, { products: L.products, rhythm: L.rhythm }), off: [] } });
@@ -1231,7 +1248,7 @@ export function wireBasket(root, ctx) {
       return;
     }
     // Solo la pregunta ("¿qué toca?", "qué falta comprar"), no frases como "así que faltan 15 días"
-    if (/^\s*¿?\s*(y\s+)?qu[eé] (nos |me |les )?(toca|falta|hace falta|hay que comprar)\b/.test(lower)) { push({ role: "carl", type: "text", text: dueText(L) }); rerender(); return; }
+    if (/^\s*¿?\s*(y\s+)?qu[eé] (nos |me |les )?(toca|falta|hace falta|hay que comprar)\b/.test(lower)) { push(dueMessage(L)); rerender(); return; }
     if (/m[ií]nimo/.test(lower)) { push({ role: "carl", type: "text", text: minimumText(L) }); rerender(); return; }
     rerender();
     const typing = document.getElementById("bkTyping");
@@ -1243,6 +1260,29 @@ export function wireBasket(root, ctx) {
 
   root.querySelector("#bkSend")?.addEventListener("click", () => send(input?.value));
   input?.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(input.value); } });
+
+  // ✓ Ya tengo: deja de avisar por lo que suele durar. No es una compra
+  root.querySelectorAll("[data-bk-have], [data-bk-unhave]").forEach((b) => b.addEventListener("click", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const have = b.dataset.bkHave;
+    const p = (state.products || []).find((x) => x.id === (have || b.dataset.bkUnhave));
+    if (!p) return;
+    saveEaten((have ? markHave : clearHave)(loadEaten(), p, { today: todayISO() }));
+    HAVE_OPEN = !have;
+    if (have && b.dataset.msg) update(b.dataset.msg, (m) => {
+      if (m.due) { m.due = m.due.map((d) => (d.id === p.id ? { ...d, have: true } : d)); return; }
+      m.data.missing = (m.data.missing || []).filter((x) => x.productId !== p.id);
+      if (!b.dataset.item) return;
+      m.data.off = [...new Set([...(m.data.off || []), b.dataset.item])];
+      // Esta vez no hace falta: no es que quieran quitarlo siempre
+      if (m.data.weekly) delete m.data.weekly[b.dataset.item];
+    });
+    ctx.persist();
+    const h = learn(state).home.get(p.id);
+    ctx.toast?.(have ? `✓ ${p.name}: te aviso de nuevo en ${h?.days || 0} días` : `${p.name} vuelve a salir cuando toque`);
+    MF_KEEP_SCROLL = true;
+    rerender();
+  }));
 
   // 📝 Lo que falta
   const mfInput = root.querySelector("#bkMfInput");
@@ -1314,7 +1354,7 @@ export function wireBasket(root, ctx) {
       return;
     }
     push({ role: "user", text: q === "due" ? "¿Qué toca comprar?" : "¿Cuánto es lo mínimo para la semana?" });
-    push({ role: "carl", type: "text", text: q === "due" ? dueText(L) : minimumText(L) });
+    push(q === "due" ? dueMessage(L) : { role: "carl", type: "text", text: minimumText(L) });
     rerender();
   }));
 
@@ -1982,6 +2022,10 @@ function css() {
   .bkItemPrice { font-size:13px; font-variant-numeric: tabular-nums; white-space:nowrap; }
   .bkItemOff { opacity:.45; }
   .bkItemOff .bkItemName { text-decoration: line-through; }
+  .bkHave { font:inherit; font-size:12px; font-weight:600; color:#86efac; background:rgba(74,222,128,.1); border:1px solid rgba(74,222,128,.35); border-radius:9px; padding:5px 10px; min-height:32px; white-space:nowrap; cursor:pointer; }
+  .bkDueMeta:has(.bkHave) { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px; }
+  .bkHaveRow { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:5px 0; }
+  .bkHaveList { margin-top:10px; font-size:13px; } .bkHaveList summary { cursor:pointer; padding:6px 0; }
   .bkMissing { background:rgba(251,191,36,.08); border-radius:10px; padding:8px 10px; margin:6px 0; font-size:12.5px; }
   .bkMissRow { margin:2px 0; }
   .bkSave { font-size:12px; color:#fde68a; margin:6px 0; }

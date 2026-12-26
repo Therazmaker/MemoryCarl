@@ -10,9 +10,9 @@
  * La lista la corrige el usuario; lo que quita o cambia se recuerda para la próxima.
  */
 
-import { matchProduct, itemKey, isWeighed } from "./basketEngine.js?v=2150";
-import { resolveProduct, piecesIn, pieceGrams, unitPriceAt, defaultVersion, findVersion, usualVersion, normalizeSize, withMergedIds } from "./productVersions.js?v=2150";
-import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js?v=2150";
+import { matchProduct, itemKey, isWeighed } from "./basketEngine.js?v=2152";
+import { resolveProduct, piecesIn, pieceGrams, unitPriceAt, defaultVersion, findVersion, usualVersion, normalizeSize, withMergedIds } from "./productVersions.js?v=2152";
+import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js?v=2152";
 
 export const EATEN_KEY = "memorycarl_eaten_log_v1";
 export const EATEN_MEALS = ["desayuno", "almuerzo", "merienda", "cena"];
@@ -33,11 +33,11 @@ export const daysBetween = (a, b) => Math.round((noon(b) - noon(a)) / DAY);
 const ls = () => (typeof localStorage !== "undefined" ? localStorage : null);
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 
-/** entries: comidas; deleted: ids borrados; dishes: veces por semana puestas a mano; items: lo aprendido de la lista; portions: gramos por pan corregidos a mano (portions.js); stock: piezas que quedan, corregidas a mano (stock.js) */
+/** entries: comidas; deleted: ids borrados; dishes: veces por semana puestas a mano; items: lo aprendido de la lista; portions: gramos por pan corregidos a mano (portions.js); stock: piezas que quedan, corregidas a mano (stock.js); have: «Ya tengo» (atHome.js) */
 export function normalizeLog(v) {
   return {
     entries: (Array.isArray(v?.entries) ? v.entries : []).filter((e) => e && e.id && isIso(e.date) && Array.isArray(e.dishes)),
-    deleted: { ...obj(v?.deleted) }, dishes: { ...obj(v?.dishes) }, items: { ...obj(v?.items) }, portions: { ...obj(v?.portions) }, stock: { ...obj(v?.stock) },
+    deleted: { ...obj(v?.deleted) }, dishes: { ...obj(v?.dishes) }, items: { ...obj(v?.items) }, portions: { ...obj(v?.portions) }, stock: { ...obj(v?.stock) }, have: { ...obj(v?.have) },
   };
 }
 export function loadEaten() {
@@ -382,15 +382,16 @@ function buyQty(n) {
 /** Cuánto compran por semana de verdad: todo lo comprado repartido en el tiempo observado. */
 function weeklyRate(stat, purchases, today) {
   const first = purchases.reduce((a, e) => { const d = String(e?.date || "").slice(0, 10); return isIso(d) && d < a ? d : a; }, today);
-  return (stat.purchases * stat.avgQty * 7) / Math.max(14, daysBetween(first, today) + 1);
+  return (stat.purchases * stat.avgQty * 7) / Math.max(14, daysBetween(first, today) + 1 - (stat.pausedDays || 0));
 }
 
 /**
  * Arma la compra de los próximos 7 días.
  * @returns {{ items: Array<{ key, name, productId, unit, qty, why: string, off: boolean }>, sources }}
+ *   home = productos con «Ya tengo» vigente (rhythmAtHome): no se ponen, salvo que estén en «Lo que falta»
  *   off = sale sin marcar (la quitaste dos veces seguidas, o es un condimento que tal vez queda)
  */
-export function buildWeeklyList({ log, recipes = [], schedule = {}, purchases = [], rhythm = new Map(), missing = [], products = [], today = "" } = {}) {
+export function buildWeeklyList({ log, recipes = [], schedule = {}, purchases = [], rhythm = new Map(), missing = [], products = [], today = "", home = new Map() } = {}) {
   const L = normalizeLog(log);
   const week = standardWeek(L, { today, recipes });
   const planned = plannedDishes(schedule, { today, recipes });
@@ -404,6 +405,7 @@ export function buildWeeklyList({ log, recipes = [], schedule = {}, purchases = 
     const a = std.get(k); const b = plan.get(k);
     const n = !a ? b : !b ? a : (b.cost > a.cost ? b : a);
     const names = [...new Set([...(a?.dishes || []), ...(b?.dishes || [])])];
+    if (home.has(n.product?.id)) continue;
     const last = (idx.get(k) || findBought(n, products, idx))?.dates.find((d) => d <= today);
     const ago = last ? daysBetween(last, today) : null;
     const pantry = n.kind !== "base";
@@ -418,7 +420,7 @@ export function buildWeeklyList({ log, recipes = [], schedule = {}, purchases = 
   }
 
   for (const s of rhythm.values()) {
-    if (rows.has(s.key) || !s.intervalDays || s.confidence === "baja" || s.dueInDays > 6) continue;
+    if (rows.has(s.key) || home.has(s.productId) || !s.intervalDays || s.confidence === "baja" || s.dueInDays > 6) continue;
     const p = products.find((x) => x.id === s.productId);
     const rate = weeklyRate(s, purchases, today);
     const qty = p && isWeighed(p) ? Math.max(0.1, Math.round(rate * 10) / 10) : Math.max(1, Math.round(rate));
@@ -467,7 +469,7 @@ export function learnFromList(log, rows = [], { now = Date.now() } = {}) {
 export function kitchenPayload() {
   const eaten = loadEaten();
   const recipes = loadRecipes();
-  const touched = Object.keys(eaten.deleted).length + Object.keys(eaten.dishes).length + Object.keys(eaten.items).length + Object.keys(eaten.portions).length + Object.keys(eaten.stock).length;
+  const touched = Object.keys(eaten.deleted).length + Object.keys(eaten.dishes).length + Object.keys(eaten.items).length + Object.keys(eaten.portions).length + Object.keys(eaten.stock).length + Object.keys(eaten.have).length;
   if (!eaten.entries.length && !recipes.length && !touched) return null; // nunca pisa la copia buena
   return { eaten, recipes, habits: loadHabits() };
 }
@@ -494,7 +496,8 @@ export function mergeEaten(local, cloud) {
   const items = mergeMap(a.items, b.items, "at");
   const portions = mergeMap(a.portions, b.portions, "at");
   const stock = mergeMap(a.stock, b.stock, "at");
-  return { entries, deleted, dishes: dishes.out, items: items.out, portions: portions.out, stock: stock.out, changed: changed || dishes.changed || items.changed || portions.changed || stock.changed };
+  const have = mergeMap(a.have, b.have, "at");
+  return { entries, deleted, dishes: dishes.out, items: items.out, portions: portions.out, stock: stock.out, have: have.out, changed: changed || dishes.changed || items.changed || portions.changed || stock.changed || have.changed };
 }
 
 export function mergeKitchenFromCloud(p) {
