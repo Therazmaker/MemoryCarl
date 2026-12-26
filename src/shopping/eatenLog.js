@@ -11,7 +11,7 @@
  */
 
 import { matchProduct, itemKey, isWeighed } from "./basketEngine.js";
-import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js";
+import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js?v=2142";
 
 export const EATEN_KEY = "memorycarl_eaten_log_v1";
 export const EATEN_MEALS = ["desayuno", "almuerzo", "merienda", "cena"];
@@ -56,7 +56,7 @@ export function looksLikeEaten(text = "", { hour = new Date().getHours() } = {})
   const t = normName(text);
   if (t.length < 8 || /\?\s*$/.test(String(text)) || /\b(que|cuanto|cuando)\s+(comi|almorce|cene|desayune|comimos)\b/.test(t)) return false;
   // Con precio es un gasto: lo registra Finanzas
-  if (/\bs\/\s*\d|\d+(\.\d+)?\s*(soles|sol|lucas)\b/i.test(String(text))) return false;
+  if (/\bs\/\.?\s*\d|\d+(\.\d+)?\s*(soles|sol|lucas)\b/i.test(String(text))) return false;
   if (PAST_RE.test(t)) return true;
   const m = t.match(NOW_OR_PAST_RE);
   if (!m) return false;

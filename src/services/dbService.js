@@ -38,7 +38,7 @@ import { mergeLifeLists } from "../chat/lifeChanges.js";
 import { mergeProducts, mergeById, libraryPayload } from "../shopping/productLibrarySync.js";
 import { tdhaPayload, mergeTdha, loadTdha, saveTdha } from "../tdha/tdhaStore.js";
 import { scalesPayload, mergeScales, loadScales, saveScales } from "../scales/dailyScalesStore.js";
-import { kitchenPayload, mergeKitchenFromCloud } from "../shopping/eatenLog.js";
+import { kitchenPayload, mergeKitchenFromCloud } from "../shopping/eatenLog.js?v=2142";
 import { magicPayload, mergeMagicFromCloud } from "../todo/magicTodoStore.js";
 import { agendaPayload, mergeAgendaFromCloud } from "../agenda/agendaStore.js";
 import { closetPayload, closetPhotosPayload, mergeClosetFromCloud, mergeClosetPhotosFromCloud } from "./closetStore.js";

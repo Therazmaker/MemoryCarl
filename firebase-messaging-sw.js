@@ -71,10 +71,11 @@ self.addEventListener("fetch", (event) => {
   // el resto (APIs) pasa directo a la red
 });
 
-async function fromCache(req) {
+async function fromCache(req, { exactOnly = false } = {}) {
   const cache = await caches.open(APP_CACHE);
   const exact = await cache.match(req);
   if (exact) return exact;
+  if (exactOnly && req.mode !== "navigate") return undefined;
   // los ?v=123 cambian entre versiones: sin red, mejor la versión anterior que nada
   const loose = await cache.match(req, { ignoreSearch: true });
   if (loose) return loose;
@@ -104,7 +105,8 @@ function networkFirst(event, req) {
     const finish = (r) => { if (!done && r) { done = true; resolve(r); } };
 
     // Red lenta: a los 4 s probamos con la caché (la red sigue y actualiza la caché igual)
-    const timer = setTimeout(() => { fromCache(req).then(finish); }, NET_TIMEOUT_MS);
+    // Con red (aunque lenta) no se usa otra versión del archivo: mezclar versiones impide abrir la app
+    const timer = setTimeout(() => { fromCache(req, { exactOnly: true }).then(finish); }, NET_TIMEOUT_MS);
 
     network.then((res) => {
       clearTimeout(timer);

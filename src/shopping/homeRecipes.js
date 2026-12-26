@@ -114,7 +114,7 @@ export function saveRecipeFromDish(dish, { proposed = null, now = Date.now(), ea
     id: existing?.id || `rc_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     key,
     name: String(dish.name).trim(),
-    mealType: MEAL_TYPES.includes(dish.mealType) ? dish.mealType : "almuerzo",
+    mealType: EATEN_MEAL_RE.test(dish.mealType) ? dish.mealType : "almuerzo",
     method: String(dish.method || existing?.method || "").trim(),
     portions,
     ingredients,
@@ -141,7 +141,7 @@ export function looksLikeMealPlan(text = "") {
   const t = normName(text);
   if (!t || t.length < 8) return false;
   // Con precio es un gasto ("hoy almorzamos menú de 15 soles"), no algo para cocinar
-  if (/\bs\/?\s*\d|\d+(\.\d+)?\s*(soles|sol|lucas)\b/i.test(String(text))) return false;
+  if (/\bs\/?\.?\s*\d|\d+(\.\d+)?\s*(soles|sol|lucas)\b/i.test(String(text))) return false;
   return WHEN_RE.test(t) && FUTURE_RE.test(t);
 }
 
