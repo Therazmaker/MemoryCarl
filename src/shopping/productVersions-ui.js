@@ -3,8 +3,9 @@
  * MemoryCarl · Compras
  */
 
-import { liveVersions, versionLabel, sizeLabel, typedSize, usualVersion, comparePrice, bestValue, upsertVersion, editVersion, removeVersion, syncUsual, joinProducts, splitVersion, canJoin, repeatedProducts, versionFromName, generalName } from "./productVersions.js?v=2145";
-import { VERSION_CSS } from "./versionPicker.js?v=2145";
+import { liveVersions, versionLabel, sizeLabel, typedSize, usualVersion, comparePrice, bestValue, upsertVersion, editVersion, removeVersion, syncUsual, joinProducts, splitVersion, canJoin, repeatedProducts, versionFromName, generalName } from "./productVersions.js?v=2146";
+import { keyWords } from "./productMatch.js?v=2146";
+import { VERSION_CSS } from "./versionPicker.js?v=2146";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (n) => `S/ ${(Number(n) || 0).toFixed(2)}`;
@@ -21,6 +22,13 @@ const CSS_TEXT = `${VERSION_CSS}
   .verFields .verIn { flex:1 1 80px; width:0; }
   .verBtns { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
   .verBtns .btn { font-size:12px; padding:6px 10px; }
+  .verFields[hidden], .verPickRow[hidden] { display:none; }
+  .verPickList { margin:8px 0; }
+  .verPickRow { display:flex; align-items:center; gap:10px; padding:9px 4px; border-bottom:1px solid rgba(127,127,127,.18); font-size:14px; }
+  .verPickRow span { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .verPickRow small { opacity:.7; }
+  .verPickRow input { width:20px; height:20px; flex:none; }
+  .verStick { position:sticky; bottom:-16px; margin:0 -16px -16px; padding:12px 16px; background:#0f1320; }
   .verSame { border:1px solid rgba(245,158,11,.45); border-radius:12px; padding:10px 12px; margin:0 14px 10px; font-size:13px; }
   .verSameRow { display:flex; align-items:center; gap:8px; margin-top:6px; }
   .verSameRow span { flex:1; min-width:0; overflow-wrap:anywhere; }
@@ -70,7 +78,6 @@ export function openVersions(productId, ctx) {
     const p = get();
     if (!p) { back.remove(); return; }
     const all = liveVersions(p).sort((a, b) => (Number(b.bought) || 0) - (Number(a.bought) || 0));
-    const others = (state.products || []).filter((x) => canJoin(p, x)).sort((a, b) => a.name.localeCompare(b.name, "es"));
     box.innerHTML = `
       <h2>🏷️ ${esc(p.name)}</h2>
       <div class="muted small">${all.length ? "Cada marca o tamaño guarda su precio en cada tienda." : "Aún no tiene marcas ni tamaños. Se agregan solos cuando los escribes al comprar, o aquí."}</div>
@@ -83,10 +90,10 @@ export function openVersions(productId, ctx) {
         </div>
         <div class="verBtns"><button class="btn primary" data-n-add>Agregar</button></div>
       </div>
-      ${others.length ? `<div class="verCard"><b>🔗 Unir con otro producto</b>
+      <div class="verCard"><b>🔗 Unir con otro producto</b>
         <div class="verMeta">Si en la biblioteca está repetido con otro nombre.</div>
-        <div class="verFields"><select class="verSel" data-join-with aria-label="Producto a unir"><option value="">Elige cuál…</option>${others.map((x) => `<option value="${esc(x.id)}">${esc(x.name)} · ${money(x.price)}</option>`).join("")}</select></div>
-      </div>` : ""}
+        <div class="verBtns"><button class="btn ghost" data-join-open>Elegir cuáles</button></div>
+      </div>
       <div class="verBtns"><button class="btn ghost" data-v-close>Cerrar</button></div>`;
   };
   const saved = (msg) => { ctx.persist(); ctx.refresh?.(); ctx.toast?.(msg); draw(); };
@@ -118,6 +125,8 @@ export function openVersions(productId, ctx) {
       if (!v || !confirm(`¿Sacar “${versionLabel(v)}” como un producto aparte, con sus compras?`)) return;
       const out = splitVersion(state, p.id, id, ctx.uid("p"));
       saved(`Ahora ${out?.name || "es"} es un producto aparte`);
+    } else if (e.target.closest("[data-join-open]")) {
+      openJoinPicker(productId, { ...ctx, refresh: () => { ctx.refresh?.(); draw(); } });
     } else if (e.target.closest("[data-n-add]")) {
       const size = readSize(box.querySelector("[data-n-size]"));
       if (size === undefined) return;
@@ -127,12 +136,41 @@ export function openVersions(productId, ctx) {
       saved("Agregada");
     }
   });
-  box.addEventListener("change", (e) => {
-    if (!e.target.matches("[data-join-with]") || !e.target.value) return;
-    openJoin([productId, e.target.value], { ...ctx, refresh: () => { ctx.refresh?.(); draw(); } });
-    e.target.value = "";
-  });
   draw();
+}
+
+/** Elegir a mano con cuáles se une un producto, aunque la app no los vea parecidos. */
+export function openJoinPicker(productId, ctx) {
+  const all = () => ctx.state.products || [];
+  const p = all().find((x) => x.id === productId);
+  if (!p) return;
+  const picked = new Set();
+  const plain = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  // Primero los que comparten alguna palabra con este: suelen ser los repetidos
+  const words = plain(p.name).split(/\W+/).filter((w) => w.length > 3);
+  const near = (x) => (words.some((w) => plain(x.name).includes(w)) ? 0 : 1);
+  const how = (x) => (/kg|kilo/i.test(String(x.unit || "")) ? "va por kg" : x.loose ? "va suelto" : "va por unidad");
+  const rows = all().filter((x) => x.id !== p.id && x.name).sort((a, b) => near(a) - near(b) || a.name.localeCompare(b.name, "es"));
+  const back = openSheet(`
+    <h2>🔗 Unir con ${esc(p.name)}</h2>
+    <div class="muted small">Marca los que son el mismo producto.</div>
+    <div class="verFields"><input class="verIn" data-pick-q placeholder="🔍 Buscar…" aria-label="Buscar producto"/></div>
+    <div class="verPickList">${rows.map((x) => {
+    const ok = canJoin(p, x);
+    return `<label class="verPickRow" data-name="${esc(plain(x.name))}" ${ok ? "" : `style="opacity:.5"`}><input type="checkbox" value="${esc(x.id)}" ${ok ? "" : "disabled"}/><span>${esc(x.name)}${ok ? "" : `<small> · ${how(x)} y este ${how(p)}</small>`}</span><b>${money(x.price)}</b></label>`;
+  }).join("")}</div>
+    <div class="verBtns verStick"><button class="btn primary" data-pick-go disabled>Seguir</button><button class="btn ghost" data-v-close>Cancelar</button></div>`);
+  const go = back.querySelector("[data-pick-go]");
+  back.querySelector("[data-pick-q]").addEventListener("input", (e) => {
+    const q = plain(e.target.value).trim();
+    back.querySelectorAll(".verPickRow").forEach((r) => { r.hidden = Boolean(q) && !r.dataset.name.includes(q); });
+  });
+  back.querySelector(".verPickList").addEventListener("change", (e) => {
+    if (e.target.checked) picked.add(e.target.value); else picked.delete(e.target.value);
+    go.disabled = !picked.size;
+    go.textContent = picked.size ? `Seguir (${picked.size})` : "Seguir";
+  });
+  go.addEventListener("click", () => { back.remove(); openJoin([productId, ...picked], ctx); });
 }
 
 /** Unir productos repetidos: el primero se queda y cada uno pasa a ser una versión. */
@@ -140,21 +178,29 @@ export function openJoin(ids, ctx) {
   const { state } = ctx;
   const list = ids.map((id) => (state.products || []).find((p) => p.id === id)).filter(Boolean);
   if (list.length < 2) return;
-  const name = generalName([...list].sort((a, b) => a.name.length - b.name.length)[0].name);
+  // "Mantequilla" y "Mantequilla Laive" → el general y la marca. Con nombres que no se parecen
+  // ("Crema dental" y "Pasta") se queda el del producto que tocó, y no hay marca que adivinar
+  const has = (long, short) => { const w = keyWords(long); return keyWords(short).every((x) => w.includes(x)); };
+  const short = [...list].sort((a, b) => a.name.length - b.name.length)[0].name;
+  const name = list.every((p) => has(p.name, short)) ? generalName(short) : list[0].name;
   const buys = (p) => (state.shoppingHistory || []).filter((h) => (h.items || []).some((it) => it.productId === p.id)).length;
   const back = openSheet(`
     <h2>🔗 Unir en un solo producto</h2>
     <div class="muted small">Sus compras se juntan y cada uno queda como una versión con su precio. Si no sabes la marca ni el tamaño, déjalo vacío.</div>
     <div class="verFields"><input class="verIn" data-j-name value="${esc(name)}" aria-label="Nombre del producto"/></div>
+    <label class="verPickRow"><input type="checkbox" data-j-same/><span>Son exactamente lo mismo<small> · misma marca y tamaño. Quedan como uno solo y después no se pueden separar.</small></span></label>
     ${list.map((p) => {
     const vs = liveVersions(p);
-    const g = versionFromName(p.name, name);
+    const g = has(p.name, name) ? versionFromName(p.name, name) : { brand: "", size: null };
     return `<div class="verCard" data-j="${esc(p.id)}"><div class="verHead"><b>${esc(p.name)}</b><span>${money(p.price)} · ${buys(p)} compra${buys(p) === 1 ? "" : "s"}</span></div>
         ${vs.length ? `<div class="verMeta">${vs.map((v) => esc(versionLabel(v))).join(" · ")}</div>` : `<div class="verFields">
           <input class="verIn" data-j-brand placeholder="Marca" value="${esc(g.brand)}" aria-label="Marca"/>
           <input class="verIn" data-j-size placeholder="200 g, 1 L, 12 u" value="${esc(sizeLabel(g.size))}" aria-label="Tamaño"/></div>`}</div>`;
   }).join("")}
     <div class="verBtns"><button class="btn primary" data-j-go>Unir</button><button class="btn ghost" data-v-close>Cancelar</button></div>`);
+  const sameBox = back.querySelector("[data-j-same]");
+  // Siendo lo mismo, la marca y el tamaño se ponen una sola vez
+  sameBox.addEventListener("change", () => back.querySelectorAll("[data-j]").forEach((c, i) => { const f = c.querySelector(".verFields"); if (i && f) f.hidden = sameBox.checked; }));
   back.querySelector("[data-j-go]").addEventListener("click", () => {
     const data = {};
     for (const card of back.querySelectorAll("[data-j]")) {
@@ -166,7 +212,7 @@ export function openJoin(ids, ctx) {
     const [first, ...rest] = list;
     const finalName = back.querySelector("[data-j-name]").value.trim() || name;
     let ok = 0;
-    for (const p of rest) if (joinProducts(state, first.id, p.id, { name: finalName, keep: data[first.id], drop: data[p.id] })) ok++;
+    for (const p of rest) if (joinProducts(state, first.id, p.id, { name: finalName, keep: data[first.id], drop: data[p.id], same: sameBox.checked })) ok++;
     back.remove();
     if (!ok) { ctx.toast?.("No se pueden unir: uno va por kg o suelto y el otro no."); return; }
     ctx.persist();
@@ -192,6 +238,8 @@ export function handleLibraryClick(e, ctx) {
   if (open) { openVersions(open.dataset.libVersions, ctx); return true; }
   const join = e.target.closest("[data-same-join]");
   if (join) { openJoin(join.dataset.sameJoin.split(","), ctx); return true; }
+  const pick = e.target.closest("[data-lib-join]");
+  if (pick) { openJoinPicker(pick.dataset.libJoin, ctx); return true; }
   const no = e.target.closest("[data-same-no]");
   if (no) { localStorage.setItem(NOT_SAME_KEY, JSON.stringify([...loadNotSame(), no.dataset.sameNo])); ctx.refresh?.(); return true; }
   return false;

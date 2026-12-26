@@ -50,5 +50,10 @@ export function matchProduct(name, products = []) {
     }
     if (score > bestScore) { bestScore = score; best = p; }
   }
+  if (bestScore < 1) {
+    // El nombre viejo de uno que se unió a otro ("Pasta dental", ahora dentro de "Crema dental")
+    const old = products.find((p) => [p?.aka, ...(p?.versions || []).filter((v) => !v?.gone).map((v) => v?.aka)].flat().some((n) => n && keyWords(n).join(" ") === tKey));
+    if (old) return old;
+  }
   return bestScore >= 0.7 ? best : null;
 }

@@ -14,7 +14,7 @@ import {
 } from "./magicTodoEngine.js";
 import { loadMagic, addToHistory, removeFromHistory, setPrefs } from "./magicTodoStore.js";
 import { callClaude } from "../shopping/shoppingAi.js";
-import { geminiJson } from "../shopping/basketBrain.js?v=2145";
+import { geminiJson } from "../shopping/basketBrain.js?v=2146";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
 

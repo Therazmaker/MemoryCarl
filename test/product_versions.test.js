@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeSize, sizeLabel, splitSize, resolveProduct, identify, guessVersion, learnPurchase, upsertVersion, usualVersion, liveVersions, versionLabel, joinProducts, splitVersion, repeatedProducts, mergeVersions, comparePrice, bestValue, priceAt, matchVersion, editVersion, removeVersion, withMergedIds } from "../src/shopping/productVersions.js";
-import { parseListText, analyzeList, learnRhythm } from "../src/shopping/basketEngine.js";
+import { matchProduct, parseListText, analyzeList, learnRhythm } from "../src/shopping/basketEngine.js";
 import { mergeProducts } from "../src/shopping/productLibrarySync.js";
 import { allPurchases, productOf } from "../src/shopping/eatenLog.js";
 import { tagVersions, fillPricesFromLibrary, learnFromChat, splitByItem, itemLabel, parsePurchaseReply } from "../src/finance/purchaseChat.js";
@@ -179,6 +179,33 @@ test("unir los repetidos: versiones, compras y precio; y la nube no los devuelve
   assert.ok(other.updated > 0);
   assert.equal(learnRhythm(old, { products: other.products, now: new Date("2026-12-20T12:00:00") }).get("p:l1").purchases, 3);
   assert.equal(withMergedIds(old, other.products)[0].items[0].versionId, p.versions[1].id);
+});
+
+test("unir dos que son exactamente lo mismo: uno solo, sin versiones y con el nombre viejo reconocido", () => {
+  const make = () => ({
+    products: [{ id: "a", name: "Crema dental", price: 2.5, unit: "u", history: [{ date: "2026-12-01", price: 2.5 }] }, { id: "b", name: "Pasta dentífrica", price: 5.5, unit: "u", history: [{ date: "2026-12-10", price: 5.5 }] }, { id: "c", name: "Pasta", price: 2.2, unit: "u" }],
+    shoppingHistory: [{ date: "2026-12-01", store: "Tottus", items: [{ productId: "a", name: "Crema dental", price: 2.5, qty: 1 }] }, { date: "2026-12-10", store: "Bodega", items: [{ productId: "b", name: "Pasta dentífrica", price: 5.5, qty: 1 }] }],
+  });
+  let s = make();
+  const cloud = JSON.parse(JSON.stringify(s.products));
+  let p = joinProducts(s, "a", "b", { same: true });
+  assert.deepEqual([s.products.length, p.price, p.history.length, liveVersions(p).length, p.aka], [2, 5.5, 2, 0, ["Pasta dentífrica"]]);
+  assert.ok(s.shoppingHistory.every((e) => e.items[0].productId === "a" && !("versionId" in e.items[0])));
+  assert.equal(matchProduct("pasta dentífrica", s.products).id, "a");
+  assert.equal(resolveProduct({ name: "Pasta dentífrica" }, s.products).product.id, "a");
+  assert.equal(matchProduct("pasta", s.products).id, "c");
+  assert.equal(mergeProducts(cloud, s.products).products.length, 2);
+  // Con marca escrita: una sola versión con las dos compras y el precio de cada tienda
+  s = make();
+  p = joinProducts(s, "a", "b", { same: true, keep: { brand: "Colgate", size: "75 ml" } });
+  assert.deepEqual(liveVersions(p).map((v) => [versionLabel(v), v.bought]), [["Colgate 75 ml", 2]]);
+  assert.deepEqual([priceAt(p.versions[0], "Tottus"), priceAt(p.versions[0], "Bodega"), p.price], [2.5, 5.5, 5.5]);
+  // El otro ya tenía versiones: entra en la de siempre
+  s = make();
+  learnPurchase(s.products[1], { brand: "Dento", size: "90 g", price: 5.5 });
+  p = joinProducts(s, "a", "b", { same: true });
+  assert.equal(liveVersions(p).length, 1);
+  assert.ok(s.shoppingHistory[0].items[0].versionId === liveVersions(p)[0].id);
 });
 
 test("no se une lo que va por kg con lo que va por unidad", () => {

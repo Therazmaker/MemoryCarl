@@ -9,10 +9,10 @@
  * Lo que el usuario corrige a mano manda siempre.
  */
 
-import { normalizeLog, productOf, parseQty, daysBetween, EATEN_MEALS } from "./eatenLog.js?v=2145";
-import { normName } from "./homeRecipes.js?v=2145";
-import { isWeighed, isLoose } from "./productMatch.js?v=2143";
-import { findVersion, usualVersion, normalizeSize } from "./productVersions.js?v=2145";
+import { normalizeLog, productOf, parseQty, daysBetween, EATEN_MEALS } from "./eatenLog.js?v=2146";
+import { normName } from "./homeRecipes.js?v=2146";
+import { isWeighed, isLoose } from "./productMatch.js?v=2146";
+import { findVersion, usualVersion, normalizeSize } from "./productVersions.js?v=2146";
 
 const round1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;

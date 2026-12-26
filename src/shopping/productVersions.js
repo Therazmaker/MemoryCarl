@@ -15,7 +15,7 @@
  * `gone` para que la nube no la devuelva. `product.mergedFrom` recuerda los productos que se unieron.
  */
 
-import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2143";
+import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2146";
 import { classifyProductName } from "./productGroups.js";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -218,6 +218,9 @@ export function resolveProduct(input = {}, products = []) {
       const v = liveVersions(p).find((x) => (x.aka || []).some((n) => exactKey(n) === exactKey(input.name) || exactKey(n) === exactKey(fullText)));
       if (v) return { product: p, version: v, brand: v.brand, size: v.size || size, name: p.name, suggest: null };
     }
+    product = lib.find((p) => (p.aka || []).some((n) => exactKey(n) === exactKey(input.name) || exactKey(n) === exactKey(fullText))) || null;
+  }
+  if (!product) {
     const m = matchProduct(text, lib);
     if (m && !otherBrand(said, m)) product = m;
   }
@@ -451,9 +454,10 @@ export function canJoin(a, b) {
 /**
  * Une `dropId` dentro de `keepId`: cada uno queda como una versión, con su precio y sus compras.
  * Modifica state (products, shoppingHistory, shopping, inventory).
- * @param {{ name?, keep?: { brand, size }, drop?: { brand, size } }} opts
+ * Con `same` son exactamente lo mismo: no se crean dos versiones, todo queda en una.
+ * @param {{ name?, keep?: { brand, size }, drop?: { brand, size }, same?: boolean }} opts
  */
-export function joinProducts(state, keepId, dropId, { name = "", keep = {}, drop = {}, now = new Date().toISOString() } = {}) {
+export function joinProducts(state, keepId, dropId, { name = "", keep = {}, drop = {}, same: identical = false, now = new Date().toISOString() } = {}) {
   const a = (state.products || []).find((p) => p.id === keepId);
   const b = (state.products || []).find((p) => p.id === dropId);
   if (!canJoin(a, b)) return null;
@@ -480,20 +484,33 @@ export function joinProducts(state, keepId, dropId, { name = "", keep = {}, drop
     return same.id;
   };
   let keepVid = "";
-  if (!liveVersions(a).length) keepVid = add(asVersion(a, keep));
   let dropVid = "";
+  const last = (p) => buysOf(history, p.id).map((e) => String(e.date || "").slice(0, 10)).sort().pop() || "";
+  // Idénticos: el que no tiene versiones entra en la de siempre del otro; si ninguno tiene, quedan sin versiones
+  const known = identical ? usualVersion(a) || usualVersion(b) || (str(keep?.brand) || normalizeSize(keep?.size) ? keep : null) : null;
+  const plain = identical && !known;
+  if (identical && known) { keep = known; drop = known; }
+  const intoKnown = (p, data) => { const v = asVersion(p, data); if (data?.id) v.id = data.id; return v; };
+  if (plain) {
+    if (last(b) > last(a) && Number(b.price) > 0) a.price = b.price;
+    a.history = joinHist(a.history, b.history);
+  } else if (!liveVersions(a).length) keepVid = add(intoKnown(a, keep));
   const moved = new Map();
-  if (liveVersions(b).length) for (const v of liveVersions(b)) moved.set(v.id, add({ ...v, at: now }));
-  else dropVid = add(asVersion(b, drop));
+  if (plain) { /* solo cambian de producto las compras */ }
+  else if (liveVersions(b).length) for (const v of liveVersions(b)) moved.set(v.id, add({ ...v, at: now }));
+  else dropVid = add(intoKnown(b, drop));
 
   for (const e of history) for (const it of e.items || []) {
     if (it.productId === a.id && !it.versionId && keepVid) it.versionId = keepVid;
-    if (it.productId === b.id) { it.versionId = moved.get(it.versionId) || it.versionId || dropVid; it.productId = a.id; }
+    if (it.productId === b.id) { const v = moved.get(it.versionId) || it.versionId || dropVid; if (v) it.versionId = v; it.productId = a.id; }
   }
   for (const l of state.shopping || []) for (const it of l?.items || []) if (it.productId === b.id) it.productId = a.id;
   for (const it of state.inventory || []) if (it.productId === b.id) it.productId = a.id;
 
+  const names = [a.name, b.name, ...(a.aka || []), ...(b.aka || [])];
   if (str(name)) a.name = str(name, 80);
+  // Si después escribe el nombre viejo, sigue siendo este
+  a.aka = [...new Set(names)].filter((n) => norm(n) !== norm(a.name));
   a.essential = Boolean(a.essential || b.essential);
   if (!a.category && b.category) a.category = b.category;
   if (!a.routine && b.routine) a.routine = b.routine;
@@ -509,11 +526,12 @@ export function splitVersion(state, productId, id, newId, now = new Date().toISO
   const p = (state.products || []).find((x) => x.id === productId);
   const v = findVersion(p, id);
   if (!v) return null;
-  const { versions: _v, mergedFrom: _m, routine: _r, ...base } = p;
+  const { versions: _v, mergedFrom: _m, routine: _r, aka: _a, ...base } = p;
   const taken = new Set(state.products.map((x) => norm(x.name)));
   const old = (v.aka || []).find((n) => !taken.has(norm(n)));
   const out = { ...base, id: newId, name: old || fullName(p, v), price: v.price, history: [...(v.history || [])], updatedAt: now };
   state.products.push(out);
+  if (p.aka) p.aka = p.aka.filter((n) => norm(n) !== norm(out.name) && !(v.aka || []).some((x) => norm(x) === norm(n)));
   for (const e of state.shoppingHistory || []) for (const it of e.items || []) {
     if (it.productId === p.id && it.versionId === v.id) { it.productId = newId; delete it.versionId; }
   }

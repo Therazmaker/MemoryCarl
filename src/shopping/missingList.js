@@ -9,7 +9,7 @@
  * - removeBought: al guardar una compra, se quitan solas las cosas que ya se compraron.
  */
 
-import { parseListText, matchProduct } from "./basketEngine.js?v=2145";
+import { parseListText, matchProduct } from "./basketEngine.js?v=2146";
 
 export const MISSING_KEY = "memorycarl_basket_missing_v1";
 

@@ -10,7 +10,7 @@
  * Lógica pura.
  */
 
-import { mergeVersions, absorbedIds } from "./productVersions.js?v=2145";
+import { mergeVersions, absorbedIds } from "./productVersions.js?v=2146";
 
 const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
 const stamp = (p) => String(p?.updatedAt || p?.history?.[p.history.length - 1]?.date || "");
@@ -49,12 +49,14 @@ export function mergeProducts(local = [], cloud = []) {
     const before = JSON.stringify([mine.versions || [], mine.mergedFrom || []]);
     const versions = mergeVersions(mine.versions, c.versions);
     const mergedFrom = [...new Map([...(mine.mergedFrom || []), ...(c.mergedFrom || [])].map((m) => [m.id, m])).values()];
+    const aka = [...new Set([...(mine.aka || []), ...(c.aka || [])])];
     if (stamp(c) > stamp(mine)) {
       Object.assign(mine, { ...c, id: mine.id || c.id });
       touched = true;
     }
     if (versions.length) mine.versions = versions;
     if (mergedFrom.length) mine.mergedFrom = mergedFrom;
+    if (aka.length) mine.aka = aka.filter((n) => norm(n) !== norm(mine.name));
     if (JSON.stringify([versions, mergedFrom]) !== before) touched = true;
     if (mergedHist.length !== (mine.history || []).length) { mine.history = mergedHist; touched = true; }
     if (touched) updated++;
