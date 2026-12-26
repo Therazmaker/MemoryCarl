@@ -90,32 +90,31 @@ import { viewNeuroChat, wireNeuroChat, initNeuroChat } from "./chat/neurochat-ui
 import { viewDayCalendar, wireDayCalendar, viewDayDetail, wireDayDetail, dayUiState } from "./day/day-calendar-ui.js";
 import { getAllDays as getDaysForEngine } from "./day/dayStore.js";
 import { viewSemana, wireSemana, seedSemana } from "./semana/semana.js";
-import { readReceipt } from "./shopping/receiptReader.js?v=2146";
+import { readReceipt } from "./shopping/receiptReader.js?v=2147";
 import { sendShoppingAiMessage, generateDaySummary, formatDayLabel, todayISO, getChefAiSettings, saveChefAiSettings, callClaude, explainAiError } from "./shopping/shoppingAi.js";
 import { createMealBundle, consumeMealPortion, getActiveMealInventory, loadMealBundles, updateMealBundle, deleteMealBundle, saveMealBundles } from "./shopping/mealBundles.js";
 import { generateDailyBriefing, buildDailyFlowContext, computeDailyLiquidity, getLimaDate, getLimaDateString } from "./services/dailyFlowEngine.js";
 import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
-import { renderBasket, wireBasket, pushWeeklyList, pushForgottenPurchase } from "./shopping/basket-ui.js?v=2146";
-import { applyPortions, editPortion, editCost, rememberPortions, learnedUse, cleanEaters, personName, eatersText, missingSizes, saysUsual, onlyUsual, usualMeal, usualByPerson } from "./shopping/portions.js?v=2146";
-import { MISSING_KEY } from "./shopping/missingList.js?v=2146";
-import { allPurchases, looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2146";
-import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2146";
+import { renderBasket, wireBasket, pushWeeklyList, pushForgottenPurchase } from "./shopping/basket-ui.js?v=2147";
+import { applyPortions, editPortion, editCost, rememberPortions, learnedUse, cleanEaters, personName, eatersText, missingSizes, saysUsual, onlyUsual, usualMeal, usualByPerson } from "./shopping/portions.js?v=2147";
+import { MISSING_KEY } from "./shopping/missingList.js?v=2147";
+import { allPurchases, looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2147";
+import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2147";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
 import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
 import { uploadStatsToday, fmtBytes } from "./services/syncTransfer.js";
 import { renderAgenda, wireAgenda, agendaWidgetTasks, agendaWidgetInfo, applyAgendaFromWidget } from "./agenda/agenda-ui.js";
-import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js?v=2146";
-import { liveVersions, usualVersion, editVersion, upsertVersion, typedSize, versionLabel } from "./shopping/productVersions.js?v=2146";
-import { repeatedCardHtml, handleLibraryClick } from "./shopping/productVersions-ui.js?v=2146";
-import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./shopping/versionPicker.js?v=2146";
+import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js?v=2147";
+import { liveVersions, usualVersion, editVersion, upsertVersion, typedSize, versionLabel } from "./shopping/productVersions.js?v=2147";
+import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./shopping/versionPicker.js?v=2147";
 import { proposeGroups, groupEmoji, classifyProductName } from "./shopping/productGroups.js";
-import { classifyWithAi } from "./shopping/basketBrain.js?v=2146";
+import { classifyWithAi } from "./shopping/basketBrain.js?v=2147";
 import { getClaudeSettings } from "./services/claudeClient.js";
 import {
   PURCHASE_MODEL, PURCHASE_CATS_KEY, buildPurchasePrompt, parsePurchaseReply, localParsePurchase, resolveMoment, fillPricesFromLibrary, tagVersions, learnFromChat,
   splitByCategory, splitByItem, itemsSummary, itemsTotal, allPriced, itemLabel, learnCategory, localParts,
-} from "./finance/purchaseChat.js?v=2146";
+} from "./finance/purchaseChat.js?v=2147";
 import { loadAgenda, updateAgenda } from "./agenda/agendaStore.js";
 import { findPurchaseVisit, linkMovements } from "./places/placesEngine.js?v=2126";
 import { getNeuroChatSettings } from "./settings/neurochatSettings.js";
@@ -146,7 +145,7 @@ import {
 import {
   RECIPE_MODEL, ING_KINDS, loadRecipes, saveRecipes, loadHabits, saveHabits, findRecipe, deleteRecipe, recipeTotals, saveRecipeFromDish,
   looksLikeMealPlan, buildBreakdownContext, breakdownMeal, scheduleDishes, pruneExpiredDishes, resolvePlanDay,
-} from "./shopping/homeRecipes.js?v=2146";
+} from "./shopping/homeRecipes.js?v=2147";
 import { recordUsage } from "./services/tokenUsage.js";
 
 try {
@@ -14088,18 +14087,6 @@ persist = function(){
   save(LS.inventory, state.inventory);
 };
 
-function priceTrend(product){
-  if(!product.history || product.history.length === 0) return null;
-  const first = product.history[0].price;
-  const last = product.price;
-  const diff = last - first;
-  const percent = first ? ((diff/first)*100).toFixed(1) : 0;
-  return { diff, percent };
-}
-
-
-
-
 function calcPriceFromKg(pricePerKg, grams){
   const p = Number(pricePerKg||0);
   const g = Number(grams||0);
@@ -14442,69 +14429,13 @@ function addProductToShoppingList(listId, productId){
   persist();
   view();
 }
-function openProductLibrary(){
-  const host = document.querySelector("#app");
+async function openProductLibrary(){
+  let lib;
+  try{ lib = await import("./shopping/library-ui.js?v=2147"); }
+  catch(_e){ toast("No pude abrir la biblioteca. Revisa tu conexión y vuelve a tocar."); return; }
+  document.querySelector(".libRoot")?.remove();
   const sheet = document.createElement("div");
-  sheet.className = "modalBackdrop libBackdrop";
-
-  const cats = [...new Set((state.products||[]).map(p=>(p.category||"").trim()).filter(Boolean))].sort();
-
-  function buildHTML(q, cat){
-    const query = String(q||"").trim().toLowerCase();
-    let prods = state.products || [];
-    if(cat) prods = prods.filter(p=>(p.category||"").trim()===cat);
-    if(query) prods = prods.filter(p=> (p.name||"").toLowerCase().includes(query) || (p.category||"").toLowerCase().includes(query));
-
-    const catChips = `
-      <button class="slCat ${!cat?"slCatActive":""}" data-libcat="">Todo <span class="slCatCount">${(state.products||[]).length}</span></button>
-      ${cats.map(c=>{
-        const n = (state.products||[]).filter(p=>(p.category||"").trim()===c).length;
-        return `<button class="slCat ${cat===c?"slCatActive":""}" data-libcat="${escapeHtml(c)}">${escapeHtml(c)} <span class="slCatCount">${n}</span></button>`;
-      }).join("")}
-    `;
-
-    const cards = prods.length === 0
-      ? `<div class="libEmpty">Sin productos<br><span>Crea el primero 👆</span></div>`
-      : prods.map(p=>{
-          const trend = priceTrend(p);
-          const trendHtml = trend
-            ? (trend.diff > 0
-                ? `<span class="libTrendUp">▲ ${trend.percent}%</span>`
-                : trend.diff < 0
-                  ? `<span class="libTrendDown">▼ ${Math.abs(trend.percent)}%</span>`
-                  : ``)
-            : ``;
-          const ess = p.essential ? `<span class="libEss">⭐</span>` : ``;
-          const u = String(p.unit||"u").toLowerCase();
-          const isKg = u.includes("kg");
-          const priceLabel = isKg ? `${money(p.price)}/kg` : p.loose ? `${money(p.price)} c/u · 🥖 suelto` : money(p.price);
-          const ratingStars = "★".repeat(Math.max(1, Math.min(5, p.rating || 3)));
-          const tierBadge = p.tier === "premio_premium" ? "👑 Premio" : p.tier === "gusto_medio" ? "✨ Gusto" : "⚡ Base";
-          const lastCons = p.lastConsumedAt ? `<span style="font-size:11px;opacity:0.75;">· Visto: ${p.lastConsumedAt.slice(5,10)}</span>` : "";
-          return `
-            <div class="libCard">
-              <div class="libCardTop">
-                <div class="libCardName">${ess}${escapeHtml(p.name)} <span style="font-size:11px;color:#f59e0b;" title="Afinidad">${ratingStars}</span></div>
-                ${trendHtml}
-              </div>
-              <div class="libCardMeta">${priceLabel}${p.unit?` · ${escapeHtml(p.unit)}`:""}${p.store?` · ${escapeHtml(p.store)}`:""} ${lastCons}</div>
-              <div style="display:flex;gap:4px;margin-top:4px;flex-wrap:wrap;">
-                ${p.category?`<div class="libCardCat">${escapeHtml(p.category)}</div>`:""}
-                <div class="libCardCat" style="background:rgba(255,255,255,0.08);color:#a5b4fc;">${tierBadge}</div>
-                ${p.context?`<div class="libCardCat" style="background:rgba(255,255,255,0.05);">${escapeHtml(p.context)}</div>`:""}
-              </div>
-              <div class="libCardActions">
-                <button class="libActBtn libActChart" data-lib-chart="${p.id}">📈</button>
-                <button class="libActBtn" data-lib-versions="${p.id}" title="Marcas y tamaños">🏷️${liveVersions(p).length ? ` ${liveVersions(p).length}` : ""}</button>
-                <button class="libActBtn" data-lib-join="${p.id}" title="Unir con otro producto que es el mismo">🔗 Unir</button>
-                <button class="libActBtn libActEdit" data-lib-edit="${p.id}">✏️ Editar</button>
-              </div>
-            </div>
-          `;
-        }).join("");
-
-    return { catChips, cards, count: prods.length };
-  }
+  sheet.className = "libRoot";
 
   function buildMealsHTML(){
     return buildRecipesHTML() + buildBundlesHTML();
@@ -14628,123 +14559,56 @@ function openProductLibrary(){
     `;
   }
 
-  sheet.innerHTML = `
-    <div class="modal libModal">
-      <div class="slHeader">
-        <div class="slTitle">📦 Biblioteca & Cerebro Chef</div>
-        <button class="slCloseBtn" id="libClose">✕</button>
-      </div>
+  let cloudText = "La biblioteca se guarda sola en la nube cuando cambia (nunca se sube vacía).";
+  let canUndo = false;
+  try{
+    const v = JSON.parse(localStorage.getItem("memorycarl_library_cloud_v1")||"null");
+    if(v && v.at) cloudText = `Última copia en la nube: ${v.count} productos · ${new Date(v.at).toLocaleString("es-PE",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})}`;
+    canUndo = Boolean(localStorage.getItem("memorycarl_library_groups_backup_v1"));
+  }catch(_e){}
+  sheet.innerHTML = lib.libraryShell({ meals: loadMealBundles().length, canUndo, cloudText });
 
-      <!-- Selector de Subpestaña Biblioteca -->
-      <div style="display:flex;gap:6px;padding:0 14px 10px 14px;border-bottom:1px solid rgba(255,255,255,0.08);margin-bottom:10px;">
-        <button class="btn primary btnLibTab" data-tab="products" style="flex:1;font-size:12px;padding:6px 0;">Productos (${(state.products||[]).length})</button>
-        <button class="btn ghost btnLibTab" data-tab="meals" style="flex:1;font-size:12px;padding:6px 0;">🥘 Comidas Caseras (${loadMealBundles().length})</button>
-        <button class="btn ghost btnLibTab" data-tab="learned" style="flex:1;font-size:12px;padding:6px 0;">🧠 Cerebro Chef</button>
-      </div>
-
-      <!-- Contenedor Productos -->
-      <div id="libSectionProducts">
-        <div class="libToolbar">
-          <div class="libSearchWrap">
-            <span class="slSearchIcon">🔍</span>
-            <input id="libSearch" class="slSearchInput" placeholder="Buscar producto…" autocomplete="off" />
-          </div>
-          <button class="libNewBtn" id="libNewBtn">＋ Nuevo</button>
-        </div>
-        <div class="libCloudRow" style="display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 10px 14px;">
-          <button class="btn ghost" id="libCloudUp" style="font-size:12px;padding:6px 10px;">☁️ Guardar en la nube</button>
-          <button class="btn ghost" id="libCloudDown" style="font-size:12px;padding:6px 10px;">⬇️ Traer de la nube</button>
-          <button class="btn ghost" id="libRebuild" style="font-size:12px;padding:6px 10px;">🧩 Reconstruir con mis compras</button>
-          <button class="btn ghost" id="libGroup" style="font-size:12px;padding:6px 10px;">🗂️ Agrupar sola</button>
-          ${(()=>{ try{ return localStorage.getItem("memorycarl_library_groups_backup_v1") ? `<button class="btn ghost" id="libGroupUndo" style="font-size:12px;padding:6px 10px;">↩️ Deshacer agrupación</button>` : ""; }catch(_e){ return ""; } })()}
-          <div class="small muted" id="libCloudMsg" style="width:100%;font-size:11px;">${(()=>{ try{ const v = JSON.parse(localStorage.getItem("memorycarl_library_cloud_v1")||"null"); return v && v.at ? `Última copia en la nube: ${v.count} productos · ${new Date(v.at).toLocaleString("es-PE",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})}` : "La biblioteca se guarda sola en la nube cuando cambia (nunca se sube vacía)."; }catch(_e){ return ""; } })()}</div>
-        </div>
-
-        <div class="slCatRow" id="libCatRow">
-          <button class="slCat slCatActive" data-libcat="">Todo <span class="slCatCount">${(state.products||[]).length}</span></button>
-          ${cats.map(c=>{
-            const n = (state.products||[]).filter(p=>(p.category||"").trim()===c).length;
-            return `<button class="slCat" data-libcat="${escapeHtml(c)}">${escapeHtml(c)} <span class="slCatCount">${n}</span></button>`;
-          }).join("")}
-        </div>
-
-        <div id="libSame"></div>
-        <div id="libCards" class="libGrid"></div>
-      </div>
-
-      <!-- Contenedor Comidas Caseras (Meal Bundles) -->
-      <div id="libSectionMeals" style="display:none;padding:0 14px 14px 14px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-          <div class="small muted">Comidas cocinadas por lote con cálculo de ahorro</div>
-          <button class="btn primary" id="btnNewMealBundle" style="font-size:12px;padding:6px 12px;">＋ Nueva Comida</button>
-        </div>
-        <div id="libMealsContainer"></div>
-      </div>
-
-      <!-- Contenedor Cerebro Chef (Auditoría de Aprendizaje) -->
-      <div id="libSectionLearned" style="display:none;padding:0 14px 14px 14px;">
-        <div id="libLearnedContainer"></div>
-      </div>
-    </div>
-  `;
-
-  host.appendChild(sheet);
+  // Fuera de #app: así sigue abierta aunque la pantalla de atrás se redibuje
+  document.body.appendChild(sheet);
 
   let currentTab = "products";
-  let activeCat = "";
-  const searchEl = sheet.querySelector("#libSearch");
-  const cardsEl = sheet.querySelector("#libCards");
-  const catRow = sheet.querySelector("#libCatRow");
-  const sameEl = sheet.querySelector("#libSame");
-  const versionsCtx = { state, persist, toast, uid, refresh: ()=>render() };
-  sameEl.addEventListener("click", e=>{ handleLibraryClick(e, versionsCtx); });
+  let dirty = false;
+  const libCtx = { state, persist, toast, uid, onChange: ()=>{ dirty = true; } };
+  const shelf = lib.mountShelf(sheet.querySelector("#libSectionProducts"), libCtx);
   const mealsEl = sheet.querySelector("#libMealsContainer");
   const learnedEl = sheet.querySelector("#libLearnedContainer");
 
   function render(){
-    if(currentTab === "products"){
-      const { catChips, cards } = buildHTML(searchEl.value, activeCat);
-      catRow.innerHTML = catChips;
-      catRow.querySelectorAll("[data-libcat]").forEach(b=>{
-        b.classList.toggle("slCatActive", b.dataset.libcat===activeCat);
-      });
-      cardsEl.innerHTML = cards;
-      sameEl.innerHTML = searchEl.value || activeCat ? "" : repeatedCardHtml(state.products || []);
-    } else if(currentTab === "meals"){
-      mealsEl.innerHTML = buildMealsHTML();
-    } else if(currentTab === "learned"){
-      learnedEl.innerHTML = buildLearnedHTML();
-    }
+    if(currentTab === "products") shelf.render();
+    else if(currentTab === "meals") mealsEl.innerHTML = buildMealsHTML();
+    else learnedEl.innerHTML = buildLearnedHTML();
   }
 
   render();
 
-  // Tab switching
+  const tools = sheet.querySelector(".libTools");
+  const toolsBtn = sheet.querySelector("[data-tools]");
+  toolsBtn.addEventListener("click", ()=>{
+    tools.hidden = !tools.hidden;
+    toolsBtn.setAttribute("aria-expanded", String(!tools.hidden));
+  });
+
   sheet.querySelectorAll(".btnLibTab").forEach(btn => {
     btn.addEventListener("click", () => {
       currentTab = btn.dataset.tab;
       sheet.querySelectorAll(".btnLibTab").forEach(b => {
-        b.classList.toggle("primary", b === btn);
-        b.classList.toggle("ghost", b !== btn);
+        b.classList.toggle("on", b === btn);
+        b.setAttribute("aria-selected", String(b === btn));
       });
-      sheet.querySelector("#libSectionProducts").style.display = currentTab === "products" ? "flex" : "none";
-      sheet.querySelector("#libSectionMeals").style.display = currentTab === "meals" ? "block" : "none";
-      sheet.querySelector("#libSectionLearned").style.display = currentTab === "learned" ? "block" : "none";
+      sheet.querySelector("#libSectionProducts").hidden = currentTab !== "products";
+      sheet.querySelector("#libSectionMeals").hidden = currentTab !== "meals";
+      sheet.querySelector("#libSectionLearned").hidden = currentTab !== "learned";
       render();
     });
   });
 
-  searchEl.addEventListener("input", render);
-
-  catRow.addEventListener("click", e=>{
-    const b = e.target.closest("[data-libcat]");
-    if(!b) return;
-    activeCat = b.dataset.libcat;
-    render();
-  });
-
-  sheet.querySelector("#libClose").addEventListener("click", ()=> sheet.remove());
-  sheet.querySelector("#libNewBtn").addEventListener("click", ()=>{ openNewProduct(); });
+  // Lo que se cambió aquí se ve en la pantalla de atrás al cerrar
+  sheet.querySelector("#libClose").addEventListener("click", ()=>{ sheet.remove(); if(dirty) view(); });
   // ---- Biblioteca en Supabase: guardar, traer (se une, no reemplaza) y reconstruir ----
   const cloudMsg = sheet.querySelector("#libCloudMsg");
   const reopenLib = () => { try{ sheet.remove(); }catch(_e){} openProductLibrary(); };
@@ -14862,15 +14726,6 @@ function openProductLibrary(){
     });
   });
 
-  // Acciones en tarjetas de productos
-  cardsEl.addEventListener("click", e=>{
-    if(handleLibraryClick(e, versionsCtx)) return;
-    const chartBtn = e.target.closest("[data-lib-chart]");
-    if(chartBtn){ openProductChart(chartBtn.dataset.libChart); return; }
-    const editBtn = e.target.closest("[data-lib-edit]");
-    if(editBtn){ editProductDetails(editBtn.dataset.libEdit); render(); return; }
-  });
-
   // Acciones en Meal Bundles
   mealsEl.addEventListener("click", e=>{
     const recipeDel = e.target.closest("[data-recipe-del]");
@@ -14941,8 +14796,8 @@ function openProductLibrary(){
   learnedEl.addEventListener("click", e=>{
     const editBtn = e.target.closest("[data-lib-edit]");
     if(editBtn){
-      editProductDetails(editBtn.dataset.libEdit);
-      render();
+      const p = (state.products||[]).find(x=>x.id===editBtn.dataset.libEdit);
+      if(p) lib.openForm(p, { ...libCtx, refresh: ()=>{ dirty = true; render(); } });
       return;
     }
     const delBtn = e.target.closest("[data-lib-del-prod]");
@@ -14960,8 +14815,6 @@ function openProductLibrary(){
       return;
     }
   });
-
-  setTimeout(()=> searchEl.focus(), 80);
 }
 
 // ====================== INVENTORY (Home stock) ======================
@@ -16149,41 +16002,15 @@ function markInventoryChecked(invId){
 window.markInventoryChecked = markInventoryChecked;
 
 
+async function openProductForm(product){
+  try{
+    const lib = await import("./shopping/library-ui.js?v=2147");
+    lib.openForm(product, { state, persist, toast, uid, refresh: view });
+  }catch(_e){ toast("No pude abrir el formulario. Revisa tu conexión y vuelve a tocar."); }
+}
+
 function openNewProduct(){
-  openPromptModal({
-    title:"Nuevo producto",
-    fields:[
-      {key:"name", label:"Nombre"},
-      {key:"price", label:"Precio (S/)", type:"number"},
-      {key:"rating", label:"Gusto / Afinidad (1 al 5 ⭐)", value:"3"},
-      {key:"tier", label:"Tier (base_diario / gusto_medio / premio_premium)", value:"base_diario"},
-      {key:"context", label:"Contexto (oficina / desayuno_casa / almuerzo_casa / calle_rapida)", value:"almuerzo_casa"},
-      {key:"store", label:"Tienda"},
-      {key:"category", label:"Categoría", value:""},
-      {key:"unit", label:"Unidad (u, kg, L)", value:"u"},
-      {key:"loose", label:"🥖 Se compra suelto (1/0): el precio de arriba es el de UNO", value:"0"},
-      {key:"essential", label:"Esencial (1/0)", value:"1"}
-    ],
-    onSubmit: ({name, price, rating, tier, context, store, category, unit, essential, loose})=>{
-      state.products.unshift({
-        id: uid("p"),
-        name:name,
-        price:Number(price||0),
-        rating: Math.max(1, Math.min(5, Number(rating||3))),
-        tier: (tier||"base_diario").trim(),
-        context: (context||"almuerzo_casa").trim(),
-        substituteOf: [],
-        lastConsumedAt: null,
-        store:store,
-        category:(category||"").trim(),
-        unit:(unit||"u").trim() || "u",
-        essential: String(essential||"").trim() !== "0",
-        loose: String(loose||"").trim() === "1" && !/kg|kilo/i.test(String(unit||"")),
-        history:[]
-      });
-      persist(); view();
-    }
-  });
+  openProductForm(null);
 }
 
 function editProductPrice(productId){
@@ -16210,104 +16037,10 @@ function editProductPrice(productId){
 
 function editProductDetails(productId){
   const p = state.products.find(x=>x.id===productId);
-  if(!p) return;
-
-  openPromptModal({
-    title:"Editar producto",
-    fields:[
-      {key:"name", label:"Nombre", value:String(p.name||"")},
-      {key:"rating", label:"Gusto / Afinidad (1 al 5 ⭐)", value:String(p.rating || 3)},
-      {key:"tier", label:"Tier (base_diario / gusto_medio / premio_premium)", value:String(p.tier || "base_diario")},
-      {key:"context", label:"Contexto (oficina / desayuno_casa / almuerzo_casa / calle_rapida)", value:String(p.context || "almuerzo_casa")},
-      {key:"category", label:"Categoría", value:String(p.category||"")},
-      {key:"unit", label:"Unidad (u, kg, L)", value:String(p.unit||"u")},
-      {key:"price", label:(String(p.unit||"u").toLowerCase().includes("kg") ? "Precio por kg" : p.loose ? "Precio de UNO (c/u)" : "Precio"), type:"number", value:String(p.price||0)},
-      {key:"loose", label:"🥖 Se compra suelto (1/0): al comprar anoto el total (S/ 5 de pan) y aquí va el precio de uno", value:(p.loose? "1":"0")},
-      {key:"store", label:"Tienda", value:String(p.store||"")},
-      {key:"essential", label:"Esencial (1/0)", value:(p.essential? "1":"0")}
-    ],
-    onSubmit: (vals)=>{
-      const name = (vals.name||"").trim();
-      if(!name) return;
-      p.name = name;
-      p.rating = Math.max(1, Math.min(5, Number(vals.rating || 3)));
-      p.tier = (vals.tier || "base_diario").trim();
-      p.context = (vals.context || "almuerzo_casa").trim();
-      p.category = (vals.category||"").trim();
-      p.unit = (vals.unit||"u").trim() || "u";
-      p.store = (vals.store||"").trim();
-      p.essential = String(vals.essential||"").trim() !== "0";
-      p.loose = String(vals.loose||"").trim() === "1" && !/kg|kilo/i.test(p.unit);
-
-      const np = Number(vals.price||0);
-      if(Number(p.price||0) !== np){
-        p.history = p.history || [];
-        p.history.push({ price: Number(p.price||0), date:new Date().toISOString() });
-        // El precio del producto es el de su versión habitual
-        const usual = usualVersion(p);
-        if(usual) editVersion(p, usual.id, { price: np });
-      }
-      p.price = np;
-
-      // propagate to inventory items linked by productId
-      (state.inventory||[]).forEach(inv=>{
-        if(inv.productId===p.id){
-          inv.name = p.name;
-          inv.category = p.category || inv.category;
-          inv.unit = p.unit || inv.unit;
-          inv.essential = !!p.essential;
-        }
-      });
-
-      persist(); view();
-    }
-  });
+  if(p) openProductForm(p);
 }
 window.editProductDetails = editProductDetails;
 
-
-let _productChart = null;
-
-function openProductChart(productId){
-  const p = state.products.find(x=>x.id===productId);
-  if(!p) return;
-
-  const history = p.history || [];
-  const prices = history.map(h=>h.price).concat([p.price]);
-  const labels = history.map(h=>new Date(h.date).toLocaleDateString()).concat(["Actual"]);
-
-  const host = document.querySelector("#app");
-  const modal = document.createElement("div");
-  modal.className = "modalBackdrop";
-
-  modal.innerHTML = `
-    <div class="modal">
-      <h2>${escapeHtml(p.name)}</h2>
-      <canvas id="chart"></canvas>
-      <div class="row" style="margin-top:12px;">
-        <button class="btn ghost" onclick="this.closest('.modalBackdrop').remove()">Cerrar</button>
-      </div>
-    </div>
-  `;
-
-  host.appendChild(modal);
-
-  const ctx = modal.querySelector("#chart").getContext("2d");
-  try{ if(_productChart){ _productChart.destroy(); _productChart=null; } }catch(e){}
-
-  _productChart = new Chart(ctx, {
-    type:'line',
-    data:{
-      labels:labels,
-      datasets:[{
-        data:prices,
-        borderColor:'#7c5cff',
-        tension:.3
-      }]
-    },
-    options:{responsive:false, plugins:{legend:{display:false}}}
-  });
-}
 
 /* ====================== END SHOPPING REBUILD ====================== */
 
@@ -16317,7 +16050,6 @@ function openProductChart(productId){
 window.openProductLibrary = openProductLibrary;
 window.openNewProduct = openNewProduct;
 window.editProductPrice = editProductPrice;
-window.openProductChart = openProductChart;
 // Needed because this file runs as a module; inline onclick needs globals.
 window.addProductToShoppingList = addProductToShoppingList;
 window.openManualItemPrompt = openManualItemPrompt;

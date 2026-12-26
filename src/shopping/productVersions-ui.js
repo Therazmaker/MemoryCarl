@@ -3,9 +3,9 @@
  * MemoryCarl · Compras
  */
 
-import { liveVersions, versionLabel, sizeLabel, typedSize, usualVersion, comparePrice, bestValue, upsertVersion, editVersion, removeVersion, syncUsual, joinProducts, splitVersion, canJoin, repeatedProducts, versionFromName, generalName } from "./productVersions.js?v=2146";
-import { keyWords } from "./productMatch.js?v=2146";
-import { VERSION_CSS } from "./versionPicker.js?v=2146";
+import { liveVersions, versionLabel, sizeLabel, typedSize, usualVersion, comparePrice, bestValue, upsertVersion, editVersion, removeVersion, syncUsual, joinProducts, splitVersion, canJoin, repeatedProducts, versionFromName, generalName } from "./productVersions.js?v=2147";
+import { keyWords } from "./productMatch.js?v=2147";
+import { VERSION_CSS } from "./versionPicker.js?v=2147";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (n) => `S/ ${(Number(n) || 0).toFixed(2)}`;
@@ -221,9 +221,12 @@ export function openJoin(ids, ctx) {
   });
 }
 
+/** Los que parecen el mismo, sin los que ya se dijo que no son. */
+export const repeatedGroups = (products = []) => repeatedProducts(products, loadNotSame());
+
 /** Aviso de la biblioteca con los que parecen el mismo. */
 export function repeatedCardHtml(products = []) {
-  const groups = repeatedProducts(products, loadNotSame());
+  const groups = repeatedGroups(products);
   if (!groups.length) return "";
   return `<style>${CSS_TEXT}</style><div class="verSame"><b>🔗 Parecen el mismo producto</b>
     ${groups.slice(0, 5).map((g) => `<div class="verSameRow"><span>${g.products.map((p) => `${esc(p.name)} (${money(p.price)})`).join(" y ")}</span>

@@ -1,0 +1,381 @@
+/**
+ * libraryView.js — Lo que muestra la biblioteca de productos (lógica pura, sin DOM)
+ * MemoryCarl · Compras
+ *
+ * - pictureOf / groupTint: el dibujo y el color de cada producto, por su nombre o su grupo.
+ * - libraryStats: cuándo se compró, cada cuánto, cuánto se gastó y a cuánto en cada tienda.
+ * - reviewReasons: qué le falta a un producto para quedar ordenado.
+ * - selectProducts / groupSections: buscar, filtrar, ordenar y repartir por grupos.
+ */
+
+import { PRODUCT_GROUPS, isGroup } from "./productGroups.js";
+import { isWeighed, isLoose } from "./productMatch.js?v=2147";
+import { learnRhythm, itemKey } from "./basketEngine.js?v=2147";
+import { liveVersions, usualVersion, upsertVersion, editVersion, removeVersion, sizeLabel, storeKey, withMergedIds } from "./productVersions.js?v=2147";
+
+export const fold = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+const DAY = 86_400_000;
+
+const GROUP_LOOK = {
+  "Bebidas": ["beverage-box", "#38bdf8"],
+  "Frutas": ["red-apple", "#fb7185"],
+  "Verduras": ["leafy-green", "#4ade80"],
+  "Carnes": ["cut-of-meat", "#f87171"],
+  "Pollo": ["poultry-leg", "#fb923c"],
+  "Pescados y mariscos": ["fish", "#22d3ee"],
+  "Lácteos y huevos": ["glass-of-milk", "#93c5fd"],
+  "Panadería": ["bread", "#fbbf24"],
+  "Abarrotes": ["jar", "#eab308"],
+  "Embutidos": ["bacon", "#f472b6"],
+  "Snacks y dulces": ["cookie", "#c084fc"],
+  "Comida preparada": ["bento-box", "#f97316"],
+  "Limpieza": ["sponge", "#2dd4bf"],
+  "Higiene personal": ["lotion-bottle", "#a78bfa"],
+  "Bebé y niños": ["baby-bottle", "#fda4af"],
+  "Mascotas": ["dog", "#d6a77a"],
+  "Otros": ["package", "#94a3b8"],
+};
+export const groupPicture = (cat) => (GROUP_LOOK[cat] || GROUP_LOOK["Otros"])[0];
+export const groupTint = (cat) => (GROUP_LOOK[cat] || GROUP_LOOK["Otros"])[1];
+
+// El orden importa: lo más específico primero ("jugo de naranja" es un jugo, no una naranja)
+const PICTURES = [
+  ["dog", /ricocan|perro(?! caliente)|mascota|pedigree|dog chow|mimaskot/],
+  ["cat", /ricocat|gato|whiskas|cat chow/],
+  ["baby-bottle", /panal|huggies|pampers|babysec|biberon|formula infantil/],
+  ["roll-of-paper", /papel (higienic|toalla)|servilleta/],
+  ["toothbrush", /dental|colgate|cepillo de diente|enjuague bucal/],
+  ["razor", /afeitar|gillette|rasurador/],
+  ["lotion-bottle", /shampoo|champu|acondicionador|desodorante|crema corporal|suavizante|lavavajilla|protector solar/],
+  ["bubbles", /detergente/],
+  ["soap", /jabon/],
+  ["sponge", /esponja/],
+  ["broom", /escoba|trapeador|recogedor/],
+  ["bucket", /lejia|desinfectante|limpiatodo|clorox|balde/],
+  ["shopping-bags", /bolsa(s)?$|bolsas? de basura/],
+  ["cup-with-straw", /vaso|gaseosa|pepsi|coca|inca ?kola|inka|fanta|sprite|seven|7up|guarana/],
+  ["high-voltage", /\bvolt\b|monster|red ?bull|energizante|score/],
+  ["tumbler-glass", /sporade|gatorade|powerade|cifrut|refresco|chicha/],
+  ["droplet", /\bagua\b/],
+  ["ice", /hielo/],
+  ["beverage-box", /jugo|nectar|frugos|pulp|chocolatada/],
+  ["beer-mug", /cerveza|pilsen|cristal|cusquena/],
+  ["wine-glass", /\bvino\b|pisco/],
+  ["hot-beverage", /cafe|nescafe|altomayo|\bte\b|infusion|mate\b|emoliente/],
+  ["ice-cream", /helado/],
+  ["honey-pot", /miel|mermelada|manjar/],
+  ["chocolate-bar", /nutel|chocolate|sublime|triangulo|cocoa/],
+  ["cheese-wedge", /queso|quesillo|requeson/],
+  ["butter", /mantequilla|margarina/],
+  ["glass-of-milk", /leche|yogur|kefir/],
+  ["egg", /huevo/],
+  ["tamale", /tamal|humita/],
+  ["stuffed-flatbread", /shawarma|wrap/],
+  ["dumpling", /empanada|tequeno|wantan/],
+  ["pizza", /pizza/],
+  ["hamburger", /hamburguesa/],
+  ["sandwich", /sanguche|sandwich|pack .*jamon/],
+  ["hot-dog", /salchicha|hot ?dog|chorizo|perro caliente/],
+  ["bacon", /jamon|tocino|mortadela|salame/],
+  ["canned-food", /\bpate\b|atun|sardina|conserva|enlatad/],
+  ["fried-shrimp", /langostino|camaron|mariscos/],
+  ["fish", /pescado|bonito|jurel|caballa|tilapia|trucha|salmon|merluza/],
+  ["poultry-leg", /pollo|pechuga|alitas|pierna|gallina|pavo/],
+  ["cut-of-meat", /carne|\bres\b|bistec|lomo|molida|cerdo|chancho|chuleta|costilla/],
+  ["french-fries", /papas? (precocid|frit|congelad)|papitas/],
+  ["popcorn", /canchita|pop ?corn/],
+  ["pretzel", /doritos|cheetos|lays|chips|piqueo|snack/],
+  ["cookie", /galleta|oreo|ritz|casino|picaras|soda field/],
+  ["candy", /caramelo|gomita|chicle/],
+  ["shortcake", /torta|keke|queque|bizcocho|pastel/],
+  ["doughnut", /dona\b|rosquilla/],
+  ["bowl-with-spoon", /avena|cereal|granola|quinua/],
+  ["ear-of-corn", /maiz|choclo|maicena|harina pan/],
+  ["sheaf-of-rice", /harina|trigo/],
+  ["flatbread", /tortilla|pita\b/],
+  ["croissant", /croissant|cachito/],
+  ["baguette-bread", /baguette|frances|ciabatta|pan de aceituna/],
+  ["bread", /\bpan(es)?\b|bimbo|tostada/],
+  ["cooked-rice", /arroz/],
+  ["spaghetti", /fideo|pasta|spaghetti|tallarin/],
+  ["beans", /lentej|frejol|frijol|garbanzo|pallar|menestra/],
+  ["salt", /\bsal\b|azucar|sazonador|dona gusta|ajinomoto|comino|oregano|condimento/],
+  ["oil-drum", /combustible|gasolina/],
+  ["olive", /aceite|aceituna/],
+  ["tomato", /tomate|pomarola|ketchup/],
+  ["jar", /sillao|vinagre|salsa|mayonesa|mostaza|crema/],
+  ["chestnut", /nuez|pecana|castana/],
+  ["peanuts", /mani\b|almendra/],
+  ["roasted-sweet-potato", /camote/],
+  ["potato", /\bpapas?\b|yuca|olluco/],
+  ["carrot", /zanahoria/],
+  ["onion", /cebolla/],
+  ["garlic", /\bajos?\b/],
+  ["ginger-root", /kion|jengibre/],
+  ["bell-pepper", /pimenton|pimiento/],
+  ["hot-pepper", /\baji\b|rocoto/],
+  ["broccoli", /brocoli|coliflor/],
+  ["pea-pod", /vainita|arveja|habas/],
+  ["cucumber", /pepin/],
+  ["eggplant", /berenjena/],
+  ["mushroom", /champinon|hongo/],
+  ["herb", /culantro|perejil|huacatay|albahaca|hierba|apio/],
+  ["leafy-green", /lechuga|espinaca|acelga|repollo|\bcol\b/],
+  ["lemon", /limon/],
+  ["avocado", /palta|aguacate/],
+  ["banana", /platano|banana/],
+  ["strawberry", /fresa/],
+  ["tangerine", /mandarina|naranja/],
+  ["grapes", /\buvas?\b/],
+  ["mango", /mango|papaya/],
+  ["pineapple", /\bpina\b/],
+  ["watermelon", /sandia/],
+  ["melon", /melon/],
+  ["peach", /durazno|melocoton/],
+  ["pear", /\bpera\b/],
+  ["kiwi-fruit", /kiwi/],
+  ["coconut", /\bcoco\b/],
+  ["blueberries", /arandano/],
+  ["red-apple", /manzana/],
+  ["rolled-up-newspaper", /periodico|diario\b|trome/],
+  ["pill", /pastilla|paracetamol|ibuprofeno|panadol/],
+  ["battery", /\bpilas?\b|bateria/],
+  ["light-bulb", /\bfoco\b|bombilla/],
+];
+
+/** Nombre del dibujo de un producto. */
+export function pictureOf(product) {
+  const name = fold(product?.name);
+  const hit = name && PICTURES.find(([, re]) => re.test(name));
+  return hit ? hit[0] : groupPicture(product?.category);
+}
+
+const unitPriceOf = (it, product) => {
+  const price = Number(it.price) || 0;
+  const kg = Number(it.weight_g) > 0 ? Number(it.weight_g) / 1000 : 0;
+  if (kg) return Number(it.pricePerKg) || price / kg;
+  if (Number(it.unitPrice) > 0) return Number(it.unitPrice);
+  // Compra vieja de algo suelto o por kg sin su cantidad: es el total pagado, no un precio que se pueda comparar
+  return isLoose(product) || isWeighed(product) ? 0 : price;
+};
+
+/**
+ * Lo que dicen las compras de cada producto.
+ * @returns {Map<string, { buys, spent, lastDate, daysSince, intervalDays, dueInDays, due, stores }>}
+ */
+export function libraryStats(products = [], history = [], { now = new Date() } = {}) {
+  const rhythm = learnRhythm(history, { now, products });
+  const byId = new Map(products.filter((p) => p?.id).map((p) => [String(p.id), p]));
+  // Compras anotadas sin producto: valen para el que se llama igual, si es uno solo
+  const byName = new Map();
+  for (const p of byId.values()) {
+    const k = itemKey({ name: p.name });
+    byName.set(k, byName.has(k) ? null : p);
+  }
+  const extra = new Map();
+  for (const entry of withMergedIds(history || [], products)) {
+    for (const it of entry?.items || []) {
+      if (!it?.name) continue;
+      const p = it.productId ? byId.get(String(it.productId)) : byName.get(itemKey({ name: it.name }));
+      if (!p) continue;
+      if (!extra.has(p.id)) extra.set(p.id, { spent: 0, stores: new Map() });
+      const x = extra.get(p.id);
+      x.spent += (Number(it.price) || 0) * (Number(it.qty) || 1);
+      const unit = unitPriceOf(it, p);
+      const store = String(entry.store || "").trim();
+      const key = storeKey(store);
+      if (!unit || !key || key === "otro") continue;
+      const prev = x.stores.get(key);
+      const date = String(entry.date || "");
+      if (!prev || date >= prev.date) x.stores.set(key, { name: store, price: unit, date });
+    }
+  }
+  const out = new Map();
+  for (const p of byId.values()) {
+    const r = rhythm.get(`p:${p.id}`) || (byName.get(itemKey({ name: p.name })) === p ? rhythm.get(itemKey({ name: p.name })) : null);
+    const x = extra.get(p.id);
+    // Con dos compras todavía no hay costumbre; y si pasó muchísimo, ya la dejaron
+    const habit = Boolean(r && r.purchases >= 3 && r.intervalDays && r.daysSince <= Math.max(21, r.intervalDays * 4));
+    out.set(p.id, {
+      buys: r?.purchases || 0,
+      spent: Math.round((x?.spent || 0) * 100) / 100,
+      lastDate: r?.lastDate || "",
+      daysSince: r ? r.daysSince : null,
+      intervalDays: habit ? r.intervalDays : null,
+      dueInDays: habit ? r.dueInDays : null,
+      due: habit && r.dueInDays <= 0,
+      // Con varias marcas o tamaños, cada versión guarda sus tiendas: aquí se mezclarían
+      stores: liveVersions(p).length > 1 ? [] : [...(x?.stores.values() || [])].sort((a, b) => a.price - b.price),
+    });
+  }
+  return out;
+}
+
+/** Último cambio de precio: { from, to, percent, days } o null. */
+export function lastPriceChange(product, { now = new Date() } = {}) {
+  const to = Number(product?.price) || 0;
+  const list = (product?.history || []).filter((h) => Number(h?.price) > 0).sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+  // Entre dos tamaños distintos el precio cambia sin que nada haya subido
+  if (!to || !list.length || liveVersions(product).length > 1) return null;
+  const last = list[list.length - 1];
+  const from = Number(last.price);
+  if (Math.abs(from - to) < 0.005) return null;
+  const t = new Date(last.date).getTime();
+  return { from, to, percent: Math.round(((to - from) / from) * 100), days: Number.isNaN(t) ? null : Math.max(0, Math.floor((new Date(now).getTime() - t) / DAY)) };
+}
+
+export const wentUp = (product, opts) => {
+  const c = lastPriceChange(product, opts);
+  return Boolean(c && c.percent >= 3 && c.days != null && c.days <= 45);
+};
+
+/** Puntos del gráfico: precio que tuvo y hasta cuándo, y el de hoy al final. */
+export function pricePoints(product) {
+  const pts = (product?.history || []).filter((h) => Number(h?.price) > 0 && !Number.isNaN(new Date(h.date).getTime()))
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    .map((h) => ({ price: Number(h.price), date: h.date }));
+  if (Number(product?.price) > 0) pts.push({ price: Number(product.price), date: "" });
+  return pts;
+}
+
+/** Nombre que parece código de boleta: "VALLEBEXT650", "NU P B N 4". */
+export function oddName(name) {
+  const s = String(name || "").trim();
+  if (!/[A-ZÑ]/.test(s) || s !== s.toUpperCase()) return false;
+  return /[A-ZÑ]{4,}\d+/.test(s) || (s.match(/(^|\s)\S(?=\s|$)/g) || []).length >= 3;
+}
+
+/** Qué falta para que el producto quede ordenado. */
+export function reviewReasons(product) {
+  const out = [];
+  if (oddName(product?.name)) out.push("Nombre de boleta");
+  if (!(Number(product?.price) > 0)) out.push("Sin precio");
+  if (!isGroup(product?.category)) out.push("Sin grupo");
+  return out;
+}
+
+const SORTS = {
+  name: (a, b) => fold(a.name).localeCompare(fold(b.name), "es"),
+  buys: (a, b, s) => (s.get(b.id)?.buys || 0) - (s.get(a.id)?.buys || 0),
+  recent: (a, b, s) => String(s.get(b.id)?.lastDate || "").localeCompare(String(s.get(a.id)?.lastDate || "")),
+  price: (a, b) => (Number(b.price) || 0) - (Number(a.price) || 0),
+};
+
+/**
+ * @param {object} opts q (texto), cat (grupo), focus ("due" | "up" | "review"), sort ("group" | "name" | "buys" | "recent" | "price"), repeated (Set de ids)
+ */
+export function selectProducts(products = [], { q = "", cat = "", focus = "", sort = "group", stats = new Map(), repeated = new Set(), now } = {}) {
+  const words = fold(q).split(" ").filter(Boolean);
+  const list = products.filter((p) => {
+    if (!p?.id) return false;
+    if (cat && (cat === "Otros" ? isGroup(p.category) && p.category !== "Otros" : p.category !== cat)) return false;
+    if (focus === "due" && !stats.get(p.id)?.due) return false;
+    if (focus === "up" && !wentUp(p, { now })) return false;
+    if (focus === "review" && !reviewReasons(p).length && !repeated.has(p.id)) return false;
+    if (!words.length) return true;
+    const text = fold([p.name, p.category, p.store, ...(p.aka || []), ...liveVersions(p).map((v) => v.brand)].join(" "));
+    return words.every((w) => text.includes(w));
+  });
+  const byName = SORTS.name;
+  const by = SORTS[sort] || byName;
+  // Al buscar, primero los que empiezan con lo escrito
+  const starts = (p) => (words.length && fold(p.name).startsWith(words[0]) ? 0 : 1);
+  return list.sort((a, b) => starts(a) - starts(b) || by(a, b, stats) || byName(a, b));
+}
+
+/** Reparte en grupos, en el orden de la tienda. Los que no tienen un grupo conocido van en Otros. */
+export function groupSections(list = []) {
+  const by = new Map();
+  for (const p of list) {
+    const g = isGroup(p.category) ? p.category : "Otros";
+    if (!by.has(g)) by.set(g, []);
+    by.get(g).push(p);
+  }
+  return PRODUCT_GROUPS.filter((g) => by.has(g.id)).map((g) => ({ id: g.id, products: by.get(g.id) }));
+}
+
+/** "hoy", "ayer", "hace 5 días", "hace 3 semanas". */
+export function agoText(days) {
+  if (days == null) return "";
+  if (days <= 0) return "hoy";
+  if (days === 1) return "ayer";
+  if (days < 14) return `hace ${days} días`;
+  if (days < 60) return `hace ${Math.round(days / 7)} semanas`;
+  return `hace ${Math.round(days / 30)} meses`;
+}
+
+/** Palabra corta de cómo va el precio: "/kg", "c/u" o nada. */
+export const priceUnit = (p) => (isWeighed(p) ? "/kg" : isLoose(p) ? "c/u" : "");
+
+
+/** Lo que muestra el formulario de un producto. */
+export function formValues(product) {
+  const v = usualVersion(product);
+  return {
+    name: product?.name || "",
+    price: Number(product?.price) > 0 ? Number(product.price).toFixed(2) : "",
+    kind: isWeighed(product) ? "kg" : isLoose(product) ? "loose" : "u",
+    brand: v?.brand || "",
+    size: sizeLabel(v?.size),
+    category: product?.category || "",
+    store: product?.store || "",
+    essential: product ? Boolean(product.essential) : true,
+    rating: Number(product?.rating) || 3,
+    tier: product?.tier || "base_diario",
+    context: product?.context || "almuerzo_casa",
+  };
+}
+
+/**
+ * Guarda lo escrito en el formulario. La marca, el tamaño y el precio van a la versión de siempre;
+ * si el producto aún no tiene ninguna, se crea la primera. Modifica el producto.
+ * @param {object} vals los de formValues; size ya leído con typedSize (o null)
+ * @param {{ buys?: number, inventory?: object[], now?: string }} opts buys = compras que ya tiene
+ */
+export function applyForm(product, vals, { buys = 0, inventory = [], now = new Date().toISOString() } = {}) {
+  const p = product;
+  const name = String(vals.name || "").trim();
+  if (!name) return null;
+  // El nombre de la boleta se recuerda: así la próxima vez se reconoce solo
+  if (p.name && p.name !== name && oddName(p.name)) p.aka = [...new Set([...(p.aka || []), p.name])];
+  p.name = name;
+  p.rating = Math.max(1, Math.min(5, Number(vals.rating) || 3));
+  p.tier = vals.tier || "base_diario";
+  p.context = vals.context || "almuerzo_casa";
+  p.category = String(vals.category || "").trim();
+  p.store = String(vals.store || "").trim();
+  p.essential = Boolean(vals.essential);
+  p.loose = vals.kind === "loose";
+  if (vals.kind === "kg") p.unit = isWeighed(p) ? p.unit : "kg";
+  else if (isWeighed(p) || !p.unit) p.unit = "u";
+  p.history = p.history || [];
+
+  const price = Number(vals.price) || 0;
+  const usual = usualVersion(p);
+  const brand = String(vals.brand || "").trim();
+  const size = vals.size || null;
+  if (usual && vals.brand === undefined) {
+    // Con varias marcas o tamaños el formulario solo cambia el precio de la de siempre
+    editVersion(p, usual.id, { price }, now);
+  } else if (usual) {
+    // Marca y tamaño en blanco con una sola versión: vuelve a ser un producto sin versiones
+    if (!brand && !size && liveVersions(p).length === 1) removeVersion(p, usual.id, now);
+    else editVersion(p, usual.id, { ...(brand || size ? { brand, size } : {}), price }, now);
+  } else if (brand || size) {
+    const v = upsertVersion(p, { brand, size, price, now });
+    // Lo comprado hasta hoy era esta: sigue siendo la de siempre cuando se compre otra
+    if (v) v.bought = Math.max(Number(v.bought) || 0, buys);
+  }
+  if (Number(p.price || 0) !== price && (price || !liveVersions(p).length)) {
+    if (Number(p.price) > 0) p.history.push({ price: Number(p.price), date: now });
+    p.price = price;
+  }
+  for (const inv of inventory || []) {
+    if (inv?.productId !== p.id) continue;
+    inv.name = p.name;
+    inv.category = p.category || inv.category;
+    inv.unit = p.unit || inv.unit;
+    inv.essential = p.essential;
+  }
+  return p;
+}
