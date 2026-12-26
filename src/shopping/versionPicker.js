@@ -5,7 +5,7 @@
  * Mientras no se toque a mano, sigue a la tienda y al precio: al escribirlos se vuelve a elegir sola.
  */
 
-import { liveVersions, versionLabel, priceAt, guessVersion, usualVersion, sizeLabel, normalizeSize } from "./productVersions.js?v=2143";
+import { liveVersions, versionLabel, priceAt, guessVersion, usualVersion, sizeLabel, typedSize } from "./productVersions.js?v=2145";
 import { isWeighed } from "./productMatch.js?v=2143";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -34,8 +34,9 @@ export function versionPickerHtml(item, { products = [], store = "" } = {}) {
     <select class="verSel ${all.length && !item.versionId && !typed ? "verAsk" : ""}" data-ver-sel aria-label="Cuál es">${rows.join("")}</select>
     <span class="verNew" data-ver-new ${typed ? "" : "hidden"}>
       <input class="verIn" data-ver-brand placeholder="Marca (Laive)" value="${esc(item.brand || "")}" aria-label="Marca"/>
-      ${isWeighed(p) ? "" : `<input class="verIn verSize" data-ver-size placeholder="200 g, 1 L" value="${esc(sizeLabel(item.size))}" aria-label="Tamaño"/>`}
+      ${isWeighed(p) ? "" : `<input class="verIn verSize" data-ver-size placeholder="200 g, 1 L, 12 u" value="${esc(sizeLabel(item.size))}" aria-label="Tamaño"/>`}
     </span>
+    <small class="verHint" data-ver-hint hidden>No entendí el tamaño. Escríbelo así: 200 g, 1 L o 12 u (12 unidades).</small>
   </div>`;
 }
 
@@ -46,7 +47,7 @@ export function readVersionPicker(box) {
   if (sel.value.startsWith("v:")) return { versionId: sel.value.slice(2) };
   if (!sel.value) return {};
   const brand = box.querySelector("[data-ver-brand]")?.value.trim() || "";
-  const size = normalizeSize(box.querySelector("[data-ver-size]")?.value);
+  const size = typedSize(box.querySelector("[data-ver-size]")?.value);
   return { ...(sel.value.startsWith("as:") ? { productId: sel.value.slice(3) } : {}), brand, size };
 }
 
@@ -65,6 +66,13 @@ export function wireVersionPicker(box, { products, getStore, getPrice, onPick = 
     box.querySelector("[data-ver-new]").hidden = !(sel.value === "new" || sel.value.startsWith("as:"));
     sel.classList.toggle("verAsk", !sel.value && liveVersions(product()).length > 0);
   };
+  // Lo escrito se muestra como quedó («12» → «12 u»); lo que no se entiende se avisa, no se pierde callado
+  const sizeEl = box.querySelector("[data-ver-size]");
+  sizeEl?.addEventListener("change", () => {
+    const size = typedSize(sizeEl.value);
+    if (size) sizeEl.value = sizeLabel(size);
+    box.querySelector("[data-ver-hint]").hidden = !sizeEl.value.trim() || Boolean(size);
+  });
   sel.addEventListener("change", () => {
     byHand = true;
     paint();
@@ -102,4 +110,6 @@ export const VERSION_CSS = `
   .verNew { display:flex; gap:6px; flex:1 1 190px; min-width:0; }
   .verNew[hidden] { display:none; }
   .verNew .verIn { flex:1 1 0; width:0; }
-  .verNew .verSize { flex:0 1 84px; }`;
+  .verNew .verSize { flex:0 1 104px; }
+  .verHint { flex:1 1 100%; color:#f59e0b; font-size:11px; }
+  .verHint[hidden] { display:none; }`;

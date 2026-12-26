@@ -3,8 +3,8 @@
  * MemoryCarl · Compras
  */
 
-import { liveVersions, versionLabel, sizeLabel, normalizeSize, usualVersion, comparePrice, bestValue, upsertVersion, editVersion, removeVersion, syncUsual, joinProducts, splitVersion, canJoin, repeatedProducts, versionFromName, generalName } from "./productVersions.js?v=2143";
-import { VERSION_CSS } from "./versionPicker.js?v=2143";
+import { liveVersions, versionLabel, sizeLabel, typedSize, usualVersion, comparePrice, bestValue, upsertVersion, editVersion, removeVersion, syncUsual, joinProducts, splitVersion, canJoin, repeatedProducts, versionFromName, generalName } from "./productVersions.js?v=2145";
+import { VERSION_CSS } from "./versionPicker.js?v=2145";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (n) => `S/ ${(Number(n) || 0).toFixed(2)}`;
@@ -48,7 +48,7 @@ export function versionCardHtml(product, v) {
       ${stores.length ? `<div class="verMeta">${stores.map((s) => `📍 ${esc(s.name)} ${money(s.price)}`).join(" · ")}</div>` : ""}
       <div class="verFields">
         <input class="verIn" data-v-brand placeholder="Marca" value="${esc(v.brand)}" aria-label="Marca"/>
-        <input class="verIn" data-v-size placeholder="200 g, 1 L" value="${esc(sizeLabel(v.size))}" aria-label="Tamaño"/>
+        <input class="verIn" data-v-size placeholder="200 g, 1 L, 12 u" value="${esc(sizeLabel(v.size))}" aria-label="Tamaño"/>
         <input class="verIn" data-v-price type="number" step="0.01" min="0" placeholder="S/" value="${esc(v.price || "")}" aria-label="Precio"/>
       </div>
       <div class="verBtns">
@@ -78,7 +78,7 @@ export function openVersions(productId, ctx) {
       <div class="verCard"><b>＋ Agregar</b>
         <div class="verFields">
           <input class="verIn" data-n-brand placeholder="Marca (Laive)" aria-label="Marca"/>
-          <input class="verIn" data-n-size placeholder="200 g, 1 L" aria-label="Tamaño"/>
+          <input class="verIn" data-n-size placeholder="200 g, 1 L, 12 u" aria-label="Tamaño"/>
           <input class="verIn" data-n-price type="number" step="0.01" min="0" placeholder="S/" aria-label="Precio"/>
         </div>
         <div class="verBtns"><button class="btn primary" data-n-add>Agregar</button></div>
@@ -93,8 +93,8 @@ export function openVersions(productId, ctx) {
   // Un tamaño que no se entiende se avisa: si se guardara vacío, se perdería el que tenía
   const readSize = (el) => {
     const raw = el.value.trim();
-    const size = normalizeSize(raw);
-    if (raw && !size) { ctx.toast?.("Escribe el tamaño así: 200 g, 1 kg, 500 ml, 1 L o 6 u"); el.focus(); return undefined; }
+    const size = typedSize(raw);
+    if (raw && !size) { ctx.toast?.("Escribe el tamaño así: 200 g, 1 kg, 500 ml, 1 L o 12 u"); el.focus(); return undefined; }
     return size;
   };
   box.addEventListener("click", (e) => {
@@ -152,15 +152,15 @@ export function openJoin(ids, ctx) {
     return `<div class="verCard" data-j="${esc(p.id)}"><div class="verHead"><b>${esc(p.name)}</b><span>${money(p.price)} · ${buys(p)} compra${buys(p) === 1 ? "" : "s"}</span></div>
         ${vs.length ? `<div class="verMeta">${vs.map((v) => esc(versionLabel(v))).join(" · ")}</div>` : `<div class="verFields">
           <input class="verIn" data-j-brand placeholder="Marca" value="${esc(g.brand)}" aria-label="Marca"/>
-          <input class="verIn" data-j-size placeholder="200 g, 1 L" value="${esc(sizeLabel(g.size))}" aria-label="Tamaño"/></div>`}</div>`;
+          <input class="verIn" data-j-size placeholder="200 g, 1 L, 12 u" value="${esc(sizeLabel(g.size))}" aria-label="Tamaño"/></div>`}</div>`;
   }).join("")}
     <div class="verBtns"><button class="btn primary" data-j-go>Unir</button><button class="btn ghost" data-v-close>Cancelar</button></div>`);
   back.querySelector("[data-j-go]").addEventListener("click", () => {
     const data = {};
     for (const card of back.querySelectorAll("[data-j]")) {
       const raw = card.querySelector("[data-j-size]")?.value.trim() || "";
-      const size = normalizeSize(raw);
-      if (raw && !size) { ctx.toast?.("Escribe el tamaño así: 200 g, 1 kg, 500 ml, 1 L o 6 u"); return; }
+      const size = typedSize(raw);
+      if (raw && !size) { ctx.toast?.("Escribe el tamaño así: 200 g, 1 kg, 500 ml, 1 L o 12 u"); return; }
       data[card.dataset.j] = { brand: card.querySelector("[data-j-brand]")?.value.trim() || "", size };
     }
     const [first, ...rest] = list;

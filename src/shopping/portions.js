@@ -9,10 +9,10 @@
  * Lo que el usuario corrige a mano manda siempre.
  */
 
-import { normalizeLog, productOf, parseQty, daysBetween, EATEN_MEALS } from "./eatenLog.js?v=2144";
-import { normName } from "./homeRecipes.js?v=2144";
+import { normalizeLog, productOf, parseQty, daysBetween, EATEN_MEALS } from "./eatenLog.js?v=2145";
+import { normName } from "./homeRecipes.js?v=2145";
 import { isWeighed, isLoose } from "./productMatch.js?v=2143";
-import { findVersion, usualVersion, normalizeSize } from "./productVersions.js?v=2143";
+import { findVersion, usualVersion, normalizeSize } from "./productVersions.js?v=2145";
 
 const round1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -106,9 +106,10 @@ export function learnedUse(log, { purchases = [], products = [], missing = [] } 
 export function costOf(product, amount, u) {
   if (!product || !(Number(product.price) > 0)) return null;
   if (isWeighed(product)) return u === "g" ? round2((amount / 1000) * product.price) : null;
-  if (u === "u") return isLoose(product) ? round2(amount * product.price) : null;
   const v = usualVersion(product);
   const s = normalizeSize(v?.size);
+  // Un huevo de un paquete de 12 cuesta la doceava parte
+  if (u === "u") return isLoose(product) ? round2(amount * product.price) : s?.u === "u" && Number(v.price) > 0 ? round2((amount / s.n) * v.price) : null;
   // 1 ml ≈ 1 g: la salsa se vende en los dos
   return s && s.u !== "u" && Number(v.price) > 0 ? round2((amount / s.n) * v.price) : null;
 }
@@ -177,10 +178,11 @@ export function rememberPortions(log, dishes = [], { now = Date.now() } = {}) {
 export function missingSizes(dishes = [], products = []) {
   const out = new Map();
   for (const d of dishes) for (const i of d.ingredients || []) {
-    if (!i.each || i.whole || !(Number(i.per) > 0)) continue;
+    if (!i.each || (!i.whole && !(Number(i.per) > 0))) continue;
     const p = productOf(i.name, products);
     if (!p || isWeighed(p) || isLoose(p) || normalizeSize(usualVersion(p)?.size)) continue;
-    out.set(p.id, { id: p.id, name: p.name });
+    // Lo que se come entero (huevos) se cuenta por unidades; lo demás, por gramos
+    out.set(p.id, { id: p.id, name: p.name, ...(i.whole ? { units: true } : {}) });
   }
   return [...out.values()];
 }

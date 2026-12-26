@@ -11,6 +11,7 @@
  * La receta guardada manda: si vuelve a decir el mismo plato, se usa su versión.
  */
 
+import { usualVersion, normalizeSize, sizeLabel } from "./productVersions.js?v=2145";
 import { claudeCallParams, claudeReplyText } from "../services/claudeModels.js";
 
 export const RECIPE_MODEL = "claude-haiku-5-5";
@@ -147,10 +148,20 @@ export function looksLikeMealPlan(text = "") {
 
 // ─── IA ───────────────────────────────────────────────────────────────────────
 
+/** «S/ 6.8 el paquete de 12 u (S/ 0.57 cada uno)»: sin eso la IA toma el paquete por un solo huevo. */
+function packPrice(p) {
+  if (/kg|kilo/i.test(String(p.unit || "")) || p.loose) return "";
+  const v = usualVersion(p);
+  const s = normalizeSize(v?.size);
+  if (!s || !(Number(v.price) > 0)) return "";
+  const one = s.u === "u" ? `S/ ${round2(v.price / s.n)} cada uno` : `S/ ${round2((v.price / s.n) * 100)} por 100 ${s.u}`;
+  return `S/ ${round2(v.price)} el paquete de ${sizeLabel(s)} (${one})`;
+}
+
 /** Contexto corto para la IA: precios de la Biblioteca, recetas guardadas y costumbres. */
 export function buildBreakdownContext({ text, products = [], recipes = loadRecipes(), habits = loadHabits(), today = "", eaten = false, usual = null } = {}) {
   const lib = (products || []).filter((p) => p && p.name && Number(p.price) > 0).slice(0, 220)
-    .map((p) => `${p.name}: S/ ${round2(p.price)}${p.unit ? ` por ${p.unit}` : ""}`);
+    .map((p) => `${p.name}: ${packPrice(p) || `S/ ${round2(p.price)}${p.unit ? ` por ${p.unit}` : ""}`}`);
   const guardadas = recipes.slice(0, 25).map((r) => ({
     plato: r.name, porciones: r.portions,
     ingredientes: r.ingredients.map((i) => `${i.name}${i.qty ? ` ${i.qty}` : ""} (S/ ${i.cost})`),
@@ -170,7 +181,7 @@ Reglas:
 - Si un plato está en "recetas_de_la_casa", usa esa receta tal cual (es la versión del usuario), ajustando solo la cantidad a las porciones.
 - Sigue "costumbres": usa sus condimentos usuales (por ejemplo Doña Gusta, sillao) donde encajen; nunca pongas lo que "suele_quitar"; agrega lo que "suele_agregar" si encaja.
 - Si algo no está claro (¿va empanizado?), elige lo más probable según sus costumbres y dilo en "supuestos".
-- "costo" = lo que cuesta la cantidad usada, con los precios de "biblioteca" (precio por unidad o por kg). Para sal, condimentos y aceite pon la fracción que se gasta (céntimos). Si no está en la biblioteca, estima un precio normal de Lima.
+- "costo" = lo que cuesta la cantidad usada, con los precios de "biblioteca" (precio por unidad, por kg o por paquete; si dice de cuánto es el paquete, cobra solo la parte usada). Para sal, condimentos y aceite pon la fracción que se gasta (céntimos). Si no está en la biblioteca, estima un precio normal de Lima.
 - "porciones": si el usuario no dice, 2. "dia" y "comida" salen del pedido ("mañana almorzamos" → manana, almuerzo).
 - Si "modo" es "ya_comido", el usuario cuenta lo que YA comieron. "dia" es "hoy", "ayer", "anteayer" o el día pasado que diga ("anoche" → ayer); si escribe una fecha AAAA-MM-DD, devuelve esa fecha. Puede contar varias comidas juntas: agrega a CADA plato "comida": "desayuno"|"almuerzo"|"merienda"|"cena". Agrega también "lugar": "calle" si lo compraron hecho (menú, delivery, restaurante, puesto) o "casa" si lo cocinaron, y "sobras": true si dice que era lo que quedó de otra comida. Para "calle" deja "ingredientes" vacío.
 - En "ya_comido", si dice quién comió qué ("yo dos panes, Fergis dos, ambos con mantequilla y queso; Luis un pan con ketchup"), haz un plato por cada preparación distinta ("Pan con mantequilla y queso", "Pan con ketchup") y agrégale "unidad": "pan"|"vaso"|"plato"|… y "comen": [{"persona": "yo", "cantidad": 2}, {"persona": "Fergis", "cantidad": 2}]. "Ambos" o "los dos" son las personas que nombró justo antes. "porciones" es la suma. Si no dice quién ni cuántos, no pongas "comen".
