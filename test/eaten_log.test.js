@@ -204,3 +204,9 @@ test("ingrediente sin compra: se dice por qué, se deshace y no se pierde al vol
   log = E.setIngredientSource(log, id, "Arroz", "");
   assert.equal(why(), "");
 });
+
+test("«S/. 15» es un gasto y la merienda se guarda como merienda", () => {
+  for (const t of ["Hoy almorcé un menú S/. 15", "Hoy almorcé un menú S/.15", "Hoy almorcé un menú S/ 15"]) assert.equal(E.looksLikeEaten(t), false);
+  assert.equal(R.looksLikeMealPlan("Mañana vamos a almorzar un menú S/. 15"), false);
+  assert.equal(R.saveRecipeFromDish({ name: "Fruta", mealType: "merienda", portions: 1, ingredients: [ing("Plátano", "1", 0.5)] }).mealType, "merienda");
+});
