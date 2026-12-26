@@ -98,7 +98,7 @@ export function recipeTotals(ingredients = [], portions = 1) {
  * Guarda (o actualiza) la receta corregida y aprende de las correcciones.
  * @returns {object} la receta guardada
  */
-export function saveRecipeFromDish(dish, { proposed = null, now = Date.now() } = {}) {
+export function saveRecipeFromDish(dish, { proposed = null, now = Date.now(), eaten = false } = {}) {
   const recipes = loadRecipes();
   const key = normName(dish.name);
   const ingredients = (dish.ingredients || []).filter((i) => i && String(i.name || "").trim()).map((i) => ({
@@ -120,7 +120,8 @@ export function saveRecipeFromDish(dish, { proposed = null, now = Date.now() } =
     ingredients,
     totalCost: total,
     costPerPortion: perPortion,
-    timesPlanned: (existing?.timesPlanned || 0) + 1,
+    timesPlanned: (existing?.timesPlanned || 0) + (eaten ? 0 : 1),
+    timesEaten: (existing?.timesEaten || 0) + (eaten ? 1 : 0),
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   };
@@ -147,14 +148,14 @@ export function looksLikeMealPlan(text = "") {
 // ─── IA ───────────────────────────────────────────────────────────────────────
 
 /** Contexto corto para la IA: precios de la Biblioteca, recetas guardadas y costumbres. */
-export function buildBreakdownContext({ text, products = [], recipes = loadRecipes(), habits = loadHabits(), today = "" } = {}) {
+export function buildBreakdownContext({ text, products = [], recipes = loadRecipes(), habits = loadHabits(), today = "", eaten = false } = {}) {
   const lib = (products || []).filter((p) => p && p.name && Number(p.price) > 0).slice(0, 220)
     .map((p) => `${p.name}: S/ ${round2(p.price)}${p.unit ? ` por ${p.unit}` : ""}`);
   const guardadas = recipes.slice(0, 25).map((r) => ({
     plato: r.name, porciones: r.portions,
     ingredientes: r.ingredients.map((i) => `${i.name}${i.qty ? ` ${i.qty}` : ""} (S/ ${i.cost})`),
   }));
-  return { hoy: today, pedido: text, recetas_de_la_casa: guardadas, costumbres: kitchenHabits(recipes, habits), biblioteca: lib };
+  return { hoy: today, ...(eaten ? { modo: "ya_comido" } : {}), pedido: text, recetas_de_la_casa: guardadas, costumbres: kitchenHabits(recipes, habits), biblioteca: lib };
 }
 
 const SYSTEM = `Eres el Chef de una casa en Lima (soles, S/). El usuario te dice qué van a comer y tú desglosas cada plato en lo que de verdad lleva al cocinarlo en su casa.
@@ -170,7 +171,10 @@ Reglas:
 - Sigue "costumbres": usa sus condimentos usuales (por ejemplo Doña Gusta, sillao) donde encajen; nunca pongas lo que "suele_quitar"; agrega lo que "suele_agregar" si encaja.
 - Si algo no está claro (¿va empanizado?), elige lo más probable según sus costumbres y dilo en "supuestos".
 - "costo" = lo que cuesta la cantidad usada, con los precios de "biblioteca" (precio por unidad o por kg). Para sal, condimentos y aceite pon la fracción que se gasta (céntimos). Si no está en la biblioteca, estima un precio normal de Lima.
-- "porciones": si el usuario no dice, 2. "dia" y "comida" salen del pedido ("mañana almorzamos" → manana, almuerzo).`;
+- "porciones": si el usuario no dice, 2. "dia" y "comida" salen del pedido ("mañana almorzamos" → manana, almuerzo).
+- Si "modo" es "ya_comido", el usuario cuenta lo que YA comieron. "dia" es "hoy", "ayer", "anteayer" o el día pasado que diga ("anoche" → ayer); si escribe una fecha AAAA-MM-DD, devuelve esa fecha. Puede contar varias comidas juntas: agrega a CADA plato "comida": "desayuno"|"almuerzo"|"merienda"|"cena". Agrega también "lugar": "calle" si lo compraron hecho (menú, delivery, restaurante, puesto) o "casa" si lo cocinaron, y "sobras": true si dice que era lo que quedó de otra comida. Para "calle" deja "ingredientes" vacío.`;
+
+const EATEN_MEAL_RE = /^(desayuno|almuerzo|merienda|cena)$/;
 
 /** Valida y limpia el desglose. */
 export function parseBreakdown(text = "") {
@@ -192,12 +196,15 @@ export function parseBreakdown(text = "") {
       method: String(p.metodo || "").trim().slice(0, 30),
       portions: Math.max(1, Math.round(Number(p.porciones) || 2)),
       ingredients,
+      ...(EATEN_MEAL_RE.test(normName(p.comida)) ? { mealType: normName(p.comida) } : {}),
+      ...(normName(p.lugar) === "calle" ? { place: "calle" } : {}),
+      ...(p.sobras === true ? { leftover: true } : {}),
       assumptions: (Array.isArray(p.supuestos) ? p.supuestos : []).map((s) => String(s).trim()).filter(Boolean).slice(0, 4),
     };
-  }).filter(Boolean).slice(0, 6);
+  }).filter(Boolean).slice(0, 10);
   if (!platos.length) return null;
   const comida = MEAL_TYPES.includes(normName(obj.comida)) ? normName(obj.comida) : "almuerzo";
-  return { day: normName(obj.dia) || "hoy", mealType: comida, dishes: platos, note: String(obj.nota || "").trim().slice(0, 200) };
+  return { day: /^\d{4}-\d{2}-\d{2}$/.test(String(obj.dia || "").trim()) ? String(obj.dia).trim() : normName(obj.dia) || "hoy", mealType: comida, dishes: platos, note: String(obj.nota || "").trim().slice(0, 200) };
 }
 
 /**

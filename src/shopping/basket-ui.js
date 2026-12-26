@@ -21,6 +21,9 @@ import { MEAL_TYPES, mealLabel, mealEmoji, guessMealType, runway, impact, street
 import { looksLikeRoutine, parseRoutineText, routinesOf, daysLabel, WEEKDAYS, ALL_DAYS } from "../finance/routines.js";
 import { loadAgenda, updateAgenda } from "../agenda/agendaStore.js";
 import { pendingPurchases, visitPrefill, linkPurchase, dismissVisit, movementsForVisit, linkedMovementIds, linkMovements, hmOf } from "../places/placesEngine.js?v=2126";
+import { allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js";
+import { loadRecipes } from "./homeRecipes.js";
+import { loadMealSchedule } from "./mealSchedule.js";
 import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js";
 
 const SKIPS_KEY = "memorycarl_street_skips_v1";
@@ -216,8 +219,10 @@ const saveChat = (c) => saveJson(CHAT_KEY, c.slice(-60));
 function learn(state) {
   const history = Array.isArray(state.shoppingHistory) ? state.shoppingHistory : [];
   const products = Array.isArray(state.products) ? state.products : [];
-  const rhythm = learnRhythm(history, { products });
-  return { history, products, rhythm, minimum: weeklyMinimum(rhythm) };
+  // El ritmo también aprende de lo anotado en el Chat de compras de Finanzas (el gasto por semana no)
+  const purchases = allPurchases({ history, movements: state.financeLedger || [], products });
+  const rhythm = learnRhythm(purchases, { products });
+  return { history, purchases, products, rhythm, minimum: weeklyMinimum(rhythm) };
 }
 
 // ---------- Gráficos (SVG simple, una sola serie, con detalle al tocar) ----------
@@ -361,6 +366,45 @@ let MF_KEEP_SCROLL = false; // tocar la lista no debe saltar al final del chat
 const loadMissing = () => normalizeMissing(loadJson(MISSING_KEY, []));
 const saveMissing = (list) => saveJson(MISSING_KEY, normalizeMissing(list));
 
+// ---------- 📆 La compra de la semana ----------
+
+/**
+ * Arma la compra de los próximos 7 días (semana estándar + lo planeado con el Chef + lo que ya toca
+ * + "Lo que falta") y la deja en el chat para corregirla. También la llama el Chef.
+ * @returns {boolean} false si todavía no hay nada que poner
+ */
+export function pushWeeklyList(state) {
+  const L = learn(state);
+  const { items: rows, sources } = buildWeeklyList({
+    log: loadEaten(), recipes: loadRecipes(), schedule: loadMealSchedule(), purchases: L.purchases,
+    rhythm: L.rhythm, missing: pendingMissing(loadMissing()), products: L.products, today: todayISO(),
+  });
+  const say = (m) => { const c = loadChat(); c.push({ id: mid(), ts: Date.now(), ...m }); saveChat(c); };
+  if (!rows.length) {
+    say({ role: "carl", type: "text", text: "Todavía no tengo con qué armar la semana. Cuéntale al Chef lo que van comiendo y guarda tus compras aquí." });
+    return false;
+  }
+  const a = analyzeList(rows.map((r) => ({ raw: r.name, name: r.name, qty: r.qty, unit: r.unit })), { products: L.products, rhythm: L.rhythm });
+  const weekly = {};
+  const off = [];
+  a.items.forEach((it, i) => {
+    const r = rows[i];
+    weekly[it.id] = { key: r.key, qty: r.qty };
+    it.reason = it.group === "espera" ? `${r.why} · ${it.reason}` : r.why;
+    if (r.missing && it.group !== "sinprecio") it.group = "falta";
+    if (r.off) off.push(it.id);
+  });
+  const from = [
+    sources.standard ? `${sources.standard} platos de su semana estándar` : "",
+    sources.planned ? `${sources.planned} plato${sources.planned === 1 ? "" : "s"} que planearon` : "",
+    "lo que ya les toca",
+  ].filter(Boolean).join(", ");
+  const learning = sources.missingDays ? ` Aún no uso lo que comen: me falta${sources.missingDays === 1 ? "" : "n"} ${sources.missingDays} día${sources.missingDays === 1 ? "" : "s"} anotado${sources.missingDays === 1 ? "" : "s"} con el Chef.` : "";
+  say({ role: "carl", type: "analysis", text: `Compra para 7 días, con ${from}.${learning} Quita, agrega o cambia cantidades: cuando guardes la compra aprendo de lo que corregiste.`, data: { ...a, missing: [], off, weekly } });
+  const ui = loadJson(UI_KEY, {}); ui.dashClosed = true; delete ui.view; saveJson(UI_KEY, ui);
+  return true;
+}
+
 // ---------- 📍 Estuviste en una tienda (de la ubicación de la app de widgets) ----------
 
 function pendingVisits(now = Date.now()) {
@@ -501,6 +545,7 @@ function analysisCard(msg) {
   const footer = d.saved
     ? `<div class="bkSaved">✅ Compra guardada: ${esc(soles(d.savedTotal))}${d.savedBuyer ? ` · compró ${esc(d.savedBuyer === "fergis" ? "Fergis" : "Tú")}` : ""}${d.savedStore ? ` · ${esc(d.savedStore)}` : ""}</div>`
     : `<div class="bkTotalRow"><span>Lo marcado</span><b>${esc(soles(total))}</b></div>
+       ${d.weekly ? `<div class="bkFormRow"><input class="bkInput" data-bk-additem-in="${esc(msg.id)}" list="bkLibList" placeholder="Agregar algo… (huevos, 2 leches)" autocomplete="off"/><button class="bkBtn" data-bk-additem="${esc(msg.id)}">＋</button></div>` : ""}
        <div class="bkActions">
          <button class="bkBtn bkBtnPrimary" data-bk-buy="${esc(msg.id)}">🧾 Ya lo compré</button>
        </div>
@@ -727,6 +772,7 @@ export function renderBasket(state, env = {}) {
       ${renderDashboard(state, L, chat.length > 0)}
       <div class="bkLog" id="bkLog">${intro}${chat.map(messageHtml).join("")}<div class="bkTyping" id="bkTyping" hidden>Carl está pensando…</div></div>
       <div class="bkQuick">
+        <button class="bkChipBtn bkChipHot" data-bk-quick="week">📆 Compra de la semana</button>
         <button class="bkChipBtn bkChipHot" data-bk-quick="check">🍔 ¿Me alcanza?</button>
         <button class="bkChipBtn" data-bk-quick="routines">🛡️ Mi rutina</button>
         <button class="bkChipBtn" data-bk-quick="due">🔔 ¿Qué toca comprar?</button>
@@ -1058,6 +1104,7 @@ export function wireBasket(root, ctx) {
     const L = learn(state);
     push({ role: "user", text: t });
     const lower = t.toLowerCase();
+    if (/^(arma(r|me)?\s+)?(la\s+)?(compra|lista)s?\s+(de\s+(la|esta)\s+semana|semanal(es)?)\b/.test(lower)) { pushWeeklyList(state); rerender(); return; }
     if (/^(armar|arma la lista|armala)/.test(lower)) {
       const due = [...L.rhythm.values()].filter((s) => s.intervalDays && s.confidence !== "baja" && s.dueInDays <= 3);
       const parsed = due.map((s) => ({ raw: s.name, name: s.name, qty: s.avgQty, unit: "" }));
@@ -1178,6 +1225,7 @@ export function wireBasket(root, ctx) {
     const q = b.dataset.bkQuick;
     const L = learn(state);
     if (q === "clear") { if (confirm("¿Limpiar el chat? Las compras guardadas no se borran.")) { saveChat([]); rerender(); } return; }
+    if (q === "week") { pushWeeklyList(state); rerender(); return; }
     if (q === "routines") { push({ role: "carl", type: "routines" }); rerender(); return; }
     if (q === "check") {
       push({ role: "carl", type: "check", data: { amount: "", desc: "", mealType: guessMealType("", new Date()), who: "yo", decided: null } });
@@ -1318,6 +1366,29 @@ export function wireBasket(root, ctx) {
     });
     rerender();
   }));
+
+  // 📆 Agregar algo a la compra de la semana
+  root.querySelectorAll("[data-bk-additem]").forEach((b) => {
+    const inp = root.querySelector(`[data-bk-additem-in="${CSS.escape(b.dataset.bkAdditem)}"]`);
+    const add = () => {
+      const text = inp?.value.trim();
+      if (!text) return;
+      const L = learn(state);
+      let parsed = parseListText(text);
+      if (!parsed.length) parsed = [{ raw: text, name: text }];
+      const a = analyzeList(parsed, { products: L.products, rhythm: L.rhythm });
+      update(b.dataset.bkAdditem, (m) => {
+        for (const it of a.items) {
+          const same = m.data.items.find((x) => (it.productId ? x.productId === it.productId : x.name.toLowerCase() === it.name.toLowerCase()));
+          if (same) { m.data.off = (m.data.off || []).filter((x) => x !== same.id); continue; }
+          m.data.items.push({ ...it, id: mid(), group: it.group === "sinprecio" ? "sinprecio" : "falta", reason: "Lo agregaste tú" });
+        }
+      });
+      rerender();
+    };
+    b.addEventListener("click", add);
+    inp?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } });
+  });
 
   // Corregir un producto de la lista (nombre, cantidad, precio) antes de comprar
   root.querySelectorAll("[data-bk-edit-item]").forEach((b) => b.addEventListener("click", (e) => {
@@ -1603,6 +1674,11 @@ export function wireBasket(root, ctx) {
       } else if (prod.routine) {
         delete prod.routine;
       }
+    }
+    // 📆 Compra de la semana: aprende lo que quitó y las cantidades que cambió
+    if (msg.data.weekly) {
+      const bought = new Map(items.map((x) => [x.srcId, Number(x.pieces) || (Number(x.weight_g) > 0 ? x.weight_g / 1000 : Number(x.qty) || 0)]));
+      saveEaten(learnFromList(loadEaten(), Object.entries(msg.data.weekly).map(([itemId, w]) => ({ ...w, off: !bought.has(itemId), boughtQty: bought.get(itemId) }))));
     }
     const total = Math.round(items.reduce((s, it) => s + it.price * it.qty, 0) * 100) / 100;
     const byCategory = {};
