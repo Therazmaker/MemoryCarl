@@ -6,20 +6,22 @@
  * ctx = { state, persist, toast, uid, onChange }
  */
 
-import { PICS, UI } from "./productIconData.js?v=2152";
+import { PICS, UI } from "./productIconData.js?v=2155";
 import {
   pictureOf, groupPicture, groupTint, libraryStats, lastPriceChange, wentUp, pricePoints, chartsPaid, hasSizes, reviewReasons, selectProducts, groupSections,
   agoText, priceUnit, formValues, applyForm, purchasesWithoutKg, fixPurchases, solesAsKilos, noBrand, fold,
-} from "./libraryView.js?v=2152";
+} from "./libraryView.js?v=2155";
 import { PRODUCT_GROUPS, classifyProductName } from "./productGroups.js";
-import { isWeighed, isLoose } from "./productMatch.js?v=2152";
-import { liveVersions, usualVersion, versionLabel, comparePrice, bestValue, sizeLabel, typedSize, storeKey, piecesIn, piecePrice, untaggedGroups, assignPurchases } from "./productVersions.js?v=2152";
-import { openVersions, openJoin, openJoinPicker, repeatedCardHtml, repeatedGroups, handleLibraryClick } from "./productVersions-ui.js?v=2152";
-import { loadEaten, saveEaten, allPurchases } from "./eatenLog.js?v=2152";
-import { lastGrams } from "./portions.js?v=2152";
-import { stockBook, setLeft, leftText } from "./stock.js?v=2152";
-import { markHave, clearHave } from "./atHome.js?v=2152";
-import { MISSING_KEY, normalizeMissing } from "./missingList.js?v=2152";
+import { isWeighed, isLoose } from "./productMatch.js?v=2155";
+import { liveVersions, usualVersion, versionLabel, comparePrice, bestValue, sizeLabel, typedSize, storeKey, piecesIn, piecePrice, untaggedGroups, assignPurchases } from "./productVersions.js?v=2155";
+import { openVersions, openJoin, openJoinPicker, repeatedCardHtml, repeatedGroups, handleLibraryClick } from "./productVersions-ui.js?v=2155";
+import { loadEaten, saveEaten, allPurchases } from "./eatenLog.js?v=2155";
+import { lastGrams } from "./portions.js?v=2155";
+import { stockBook, setLeft, leftText } from "./stock.js?v=2155";
+import { markHave, clearHave } from "./atHome.js?v=2155";
+import { loadDeleted, saveDeleted, deleteProducts, restoreDeleted, deletedList } from "./deletedProducts.js?v=2155";
+import { confirmDelete } from "../services/massDelete.js";
+import { MISSING_KEY, normalizeMissing } from "./missingList.js?v=2155";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (n) => `S/ ${(Number(n) || 0).toFixed(2)}`;
@@ -132,6 +134,46 @@ const localDay = () => { const d = new Date(); return `${d.getFullYear()}-${Stri
 const purchasesOf = (state) => allPurchases({ history: state.shoppingHistory || [], movements: state.financeLedger || [], products: state.products || [] });
 const bookOf = (state) => stockBook({ log: loadEaten(), products: state.products || [], purchases: purchasesOf(state), today: localDay() });
 
+/** Pregunta y borra. Se puede recuperar desde «Productos borrados». */
+function askDelete(ids, ctx) {
+  const names = ids.map((id) => (ctx.state.products || []).find((p) => p.id === id)?.name).filter(Boolean);
+  if (!names.length) return false;
+  const what = names.length === 1 ? `«${names[0]}»` : `${names.length} productos`;
+  const list = names.length > 1 ? `\n${names.slice(0, 6).join(", ")}${names.length > 6 ? ` y ${names.length - 6} más` : ""}` : "";
+  if (!confirmDelete(names.length, `¿Borrar ${what} de la biblioteca?${list}\n\nTus compras y gastos no cambian. Lo puedes recuperar en «Productos borrados».`)) return false;
+  const r = deleteProducts(ctx.state.products, ids, loadDeleted());
+  saveDeleted(r.deleted);
+  ctx.state.products = r.products;
+  ctx.persist();
+  ctx.toast?.(names.length === 1 ? `🗑️ Borré ${names[0]}` : `🗑️ Borré ${names.length} productos`);
+  return true;
+}
+
+/** Productos borrados, para recuperarlos. */
+function openDeleted(ctx) {
+  const panel = openPanel("", { label: "Productos borrados" });
+  const draw = () => {
+    const list = deletedList(loadDeleted());
+    if (!list.length) { panel.close(); return; }
+    panel.body.innerHTML = `<h2>Productos borrados</h2>
+      <p class="libSoft">Vuelven con sus precios y tamaños, tal como estaban.</p>
+      ${list.map((d) => `<div class="libRow"><span><b>${esc(d.product.name)}</b><small>Borrado el ${dayMonth(d.at)}</small></span><button class="btn ghost" data-back="${esc(d.id)}">${ico("undo-2")}Recuperar</button></div>`).join("")}`;
+  };
+  panel.body.addEventListener("click", (e) => {
+    const id = e.target.closest("[data-back]")?.dataset.back;
+    if (!id) return;
+    const r = restoreDeleted(ctx.state.products || [], id, loadDeleted());
+    if (!r.restored) return;
+    saveDeleted(r.deleted);
+    ctx.state.products = r.products;
+    ctx.persist();
+    ctx.refresh?.();
+    ctx.toast?.(`${r.restored.name} volvió a la biblioteca`);
+    draw();
+  });
+  draw();
+}
+
 /** El estante de productos. Devuelve { render }. */
 export function mountShelf(host, ctx) {
   const ui = { q: "", cat: "", focus: "", sort: "group", layout: "grid", ...loadView(), picked: null };
@@ -193,6 +235,7 @@ export function mountShelf(host, ctx) {
         <button data-pick-join ${n > 1 ? "" : "disabled"}>${ico("link")}Unir</button>
         <button data-pick-group ${n ? "" : "disabled"}>${ico("layers")}Grupo</button>
         <button data-pick-miss ${n ? "" : "disabled"}>${ico("shopping-basket")}Falta</button>
+        <button class="libKill" data-pick-del ${n ? "" : "disabled"} aria-label="Borrar">${ico("trash-2")}</button>
       </div>`;
   }
 
@@ -241,6 +284,8 @@ export function mountShelf(host, ctx) {
     else if (!list.length) shelf.innerHTML = `<div class="libEmpty">${pic("package")}<b>${ui.q ? `No encontré «${esc(ui.q)}»` : "Nada por aquí"}</b><span>${ui.q ? "Puedes agregarlo con ese nombre." : "Prueba con otro grupo."}</span>${ui.q ? `<button class="btn primary" data-new="${esc(ui.q)}">＋ Agregar «${esc(ui.q)}»</button>` : ""}<button class="btn ghost" data-clear>Ver todo</button></div>`;
     else if (ui.sort === "group" && !ui.q && !ui.cat) shelf.innerHTML = groupSections(list).map((g) => `<section><h3 style="${tint(g.id)}">${pic(groupPicture(g.id))}${esc(g.id)}<i>${g.products.length}</i></h3>${wrap(g.products)}</section>`).join("");
     else shelf.innerHTML = wrap(list);
+    const gone = ui.picked || ui.q || ui.cat || ui.focus ? 0 : deletedList(loadDeleted()).length;
+    if (gone) shelf.insertAdjacentHTML("beforeend", `<button class="libLink libGone" data-deleted>${ico("trash-2")}Productos borrados (${gone})</button>`);
     drawPickBar();
 
     if (first && list.length && window.anime && !calm()) {
@@ -292,6 +337,8 @@ export function mountShelf(host, ctx) {
     else if (hit("[data-clear]")) { ui.q = ""; ui.cat = ""; ui.focus = ""; input.value = ""; redraw(); }
     else if (hit("#libNewBtn")) openForm(null, { ...inner, category: ui.cat });
     else if ((b = hit("[data-new]"))) openForm(null, { ...inner, name: b.dataset.new, category: ui.cat });
+    else if (hit("[data-deleted]")) openDeleted(inner);
+    else if (hit("[data-pick-del]")) { if (askDelete([...ui.picked], ctx)) { ui.picked = null; changed(); } }
     else if (hit("[data-pick-start]")) { ui.picked = new Set(); redraw(); }
     else if (hit("[data-pick-end]")) { ui.picked = null; redraw(); }
     else if (hit("[data-pick-join]")) openJoin([...ui.picked], { ...inner, refresh: () => { ui.picked = null; changed(); } });
@@ -454,7 +501,8 @@ export function openProduct(id, ctx) {
       ${stores.length ? `<section class="libBox"><h3>${ico("store")}En cada tienda</h3>${stores.map((x, i) => `<div class="libRow"><span><b>${esc(x.name)}</b>${stores.length > 1 && i === 0 && x.price < stores[1].price ? `<i class="libTag">Más barato</i>` : ""}</span><b>${money(x.price)}</b></div>`).join("")}</section>` : ""}
       ${showPaid ? `<section class="libBox"><h3>${ico("receipt")}Lo que pagaste cada vez</h3><div class="libChart" data-chart="paid"><canvas role="img" aria-label="Pagado: ${esc(paid.map((x) => `${dayMonth(`${x.date}T12:00:00`)} ${money(x.paid)}`).join(", "))}"></canvas></div>${paid.some((x) => x.kg) ? `<p class="libSoft">Toca un punto para ver cuántos kilos fueron.</p>` : ""}</section>` : ""}
       ${showCurve ? `<section class="libBox"><h3>${ico("trending-up")}Cómo ha cambiado el precio</h3><div class="libPickSize" role="group" aria-label="De cuál">${curves.map((v) => `<button type="button" class="libChip ${v === curve ? "on" : ""}" data-curve="${esc(v.id)}" aria-pressed="${v === curve}">${esc(versionLabel(v))}</button>`).join("")}</div><div class="libChart" data-chart="size"><canvas role="img" aria-label="Precios: ${esc(curvePts.map((x) => `${x.label} ${money(x.value)}`).join(", "))}"></canvas></div></section>` : ""}
-      ${showChart ? `<section class="libBox"><h3>${ico("trending-up")}Cómo ha cambiado el precio${isWeighed(p) ? " del kilo" : ""}</h3><div class="libChart" data-chart="price"><canvas role="img" aria-label="Precios: ${esc(pts.map((x) => money(x.price)).join(", "))}"></canvas></div></section>` : ""}`;
+      ${showChart ? `<section class="libBox"><h3>${ico("trending-up")}Cómo ha cambiado el precio${isWeighed(p) ? " del kilo" : ""}</h3><div class="libChart" data-chart="price"><canvas role="img" aria-label="Precios: ${esc(pts.map((x) => money(x.price)).join(", "))}"></canvas></div></section>` : ""}
+      <button class="libLink libKillLink" data-do="del">${ico("trash-2")}Borrar de la biblioteca</button>`;
     clear();
     if (showPaid) charts.push(drawChart(body.querySelector("[data-chart=paid] canvas"), paid.map((x) => ({ label: dayMonth(`${x.date}T12:00:00`), value: x.paid, note: x.kg ? `${x.estimated ? "≈ " : ""}${x.kg} kg` : "" })), { dots: true }));
     if (showCurve) charts.push(drawChart(body.querySelector("[data-chart=size] canvas"), curvePts, { dots: true }));
@@ -491,6 +539,7 @@ export function openProduct(id, ctx) {
       ctx.persist();
       inner.refresh();
     }
+    else if (what === "del") { if (askDelete([id], ctx)) { panel.close(); ctx.refresh?.(); } }
     else if (what === "miss") noteMissing([p.name], ctx);
     else if (what === "group") openGroups(p.category, (g) => { p.category = g; ctx.persist(); inner.refresh(); ctx.toast?.(`${p.name} va en ${g}`); });
   });

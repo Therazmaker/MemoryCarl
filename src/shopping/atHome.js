@@ -7,8 +7,8 @@
  * Se guarda en el registro de comidas (eatenLog), que ya se sincroniza.
  */
 
-import { normalizeLog, daysBetween } from "./eatenLog.js?v=2152";
-import { learnRhythm } from "./basketEngine.js?v=2152";
+import { normalizeLog, daysBetween } from "./eatenLog.js?v=2155";
+import { learnRhythm } from "./basketEngine.js?v=2155";
 
 /** Si todavía no se sabe cada cuánto lo compran. */
 const NO_RHYTHM_DAYS = 14;

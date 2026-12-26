@@ -10,7 +10,7 @@
  */
 
 import { DEFAULT_GEMINI_MODEL, resolveGeminiModel, geminiThinkingConfig } from "../ai/geminiModels.js";
-import { liveVersions, versionLabel, normalizeSize } from "./productVersions.js?v=2152";
+import { liveVersions, versionLabel, normalizeSize } from "./productVersions.js?v=2155";
 import { GROUP_IDS, classifyProductName } from "./productGroups.js";
 
 export const BRAIN_INTENTS = ["compra", "lista", "me_alcanza", "rutina", "pregunta"];
