@@ -12,7 +12,8 @@
  */
 
 import { classifyProductName } from "../shopping/productGroups.js";
-import { matchProduct, isWeighed, isLoose } from "../shopping/basketEngine.js?v=2124";
+import { matchProduct, isWeighed, isLoose } from "../shopping/basketEngine.js?v=2143";
+import { identify, priceAt, normalizeSize, learnPurchase, findVersion, versionLabel } from "../shopping/productVersions.js?v=2143";
 
 export const PURCHASE_MODEL = "claude-haiku-5-5";
 export const PURCHASE_CATS_KEY = "memorycarl_purchase_cats_v1";
@@ -140,17 +141,26 @@ export function kgOf(qty, unit) {
  * aceitunas 150g» con el kilo a S/ 40 → S/ 6), o precio de uno × cuántos. Lo escrito siempre manda.
  * Marca libHint para mostrar de dónde salió el precio.
  */
-export function fillPricesFromLibrary(items = [], products = []) {
+export function fillPricesFromLibrary(items = [], products = [], store = "") {
   const lib = (products || []).filter((p) => p && p.name && Number(p.price) > 0);
   if (!lib.length) return items;
   return (items || []).map((it) => {
     if (!it || Number(it.price) > 0) return it;
+    // Con marca o tamaño, o si el producto tiene versiones: el precio de esa, en esa tienda
+    const known = it.productId ? lib.find((p) => p.id === it.productId) : null;
+    if (known && !isWeighed(known) && (it.versionId || it.brand || it.size)) {
+      const v = findVersion(known, it.versionId);
+      const each = v ? priceAt(v, store) : 0;
+      if (!(each > 0)) return it;
+      const n = Number(it.qty) > 0 ? Number(it.qty) : 1;
+      return { ...it, price: round2(n * each), libHint: `${n} × S/ ${each.toFixed(2)}` };
+    }
     let { qty, unit } = it;
     let name = it.name;
     // «Pan de aceitunas 150g» con el peso dentro del nombre
     const tm = String(name || "").match(/\s+(\d+(?:[.,]\d+)?)\s*(kg|kilos?|g|gr|grs|gramos?)\.?$/i);
     if (tm && !unit) { qty = Number(tm[1].replace(",", ".")); unit = tm[2]; name = name.slice(0, tm.index).trim(); }
-    const product = matchProduct(name, lib);
+    const product = known || matchProduct(name, lib);
     if (!product) return it;
     const up = Number(product.price);
     const kg = kgOf(qty, unit);
@@ -162,6 +172,42 @@ export function fillPricesFromLibrary(items = [], products = []) {
     const n = Number(qty) > 0 ? Number(qty) : 1;
     return { ...it, name, price: round2(n * up), libHint: `${n} × S/ ${up.toFixed(2)}${isLoose(product) ? " c/u" : ""}` };
   });
+}
+
+/**
+ * Qué producto y versión es cada línea, por lo escrito o por la tienda y el precio
+ * («pepsi 3.6» en la frutería → Pepsi 500 ml). Lo elegido a mano (pick) no se toca.
+ */
+export function tagVersions(items = [], products = [], store = "") {
+  return (items || []).map((it) => {
+    if (!it?.name || it.pick) return it;
+    const { productId: _p, versionId: _v, versionLabel: _l, askVersion: _a, ...clean } = it;
+    const r = identify({ ...clean, price: it.libHint ? null : it.price }, products, { store, line: true });
+    if (!r.product) return { ...clean, ...(r.label ? { versionLabel: r.label } : {}) };
+    return {
+      ...clean, qty: r.qty || 1, unit: r.unit, productId: r.product.id,
+      ...(r.version ? { versionId: r.version.id } : {}),
+      // Lo dicho (marca, tamaño) se guarda para volver a mirar si cambia la tienda
+      ...(r.told ? { brand: (r.version || r).brand || "", size: (r.version || r).size || null } : {}),
+      ...(r.label ? { versionLabel: r.label } : {}), ...(r.ask ? { askVersion: true } : {}),
+    };
+  });
+}
+
+/** Al guardar: cada versión aprende su precio en esa tienda. Sin versión no se toca la biblioteca. */
+export function learnFromChat(items = [], products = [], { store = "", date = "" } = {}) {
+  let n = 0;
+  for (const it of items || []) {
+    const p = it?.productId ? (products || []).find((x) => x.id === it.productId) : null;
+    if (!p || !(it.versionId || it.brand || normalizeSize(it.size))) continue;
+    const paid = Number(it.price) || 0;
+    const qty = Number(it.qty) || 1;
+    const kg = kgOf(it.qty, it.unit);
+    const price = it.libHint ? 0 : isWeighed(p) ? (kg > 0 ? paid / kg : 0) : isLoose(p) ? (qty > 1 ? paid / qty : 0) : paid / qty;
+    const v = learnPurchase(p, { versionId: it.versionId, brand: it.brand, size: it.size, price, store, date });
+    if (v) { it.versionId = v.id; it.versionLabel = versionLabel(v); n++; }
+  }
+  return n;
 }
 
 // ─── Lugares ──────────────────────────────────────────────────────────────────
@@ -227,8 +273,9 @@ export function buildPurchasePrompt({ text, categories = [], journal = [], learn
   return {
     system: `Ordenas compras para la app de finanzas de una persona en Lima (Perú, soles). Te escribe lo que compró en texto libre.
 Responde SOLO un JSON:
-{"items":[{"name":"...","qty":1,"unit":"","price":null,"category":"..."}],"total":null,"where":null,"when":null,"journalId":null}
-- items: un producto por elemento. name corto y claro en español con su marca si la dijo ("Leche Gloria", "Pollo"), qty número, unit ("kg", "lata", "paquete"… o ""), price = lo que pagó por esa línea en soles (no el unitario) o null si no lo dijo.
+{"items":[{"name":"...","qty":1,"unit":"","brand":null,"size":null,"price":null,"category":"..."}],"total":null,"where":null,"when":null,"journalId":null}
+- items: un producto por elemento. name corto y claro en español sin marca ni tamaño ("Leche", "Pollo"), qty número, unit ("kg", "lata", "paquete"… o ""), price = lo que pagó por esa línea en soles (no el unitario) o null si no lo dijo.
+- brand y size: la marca y el tamaño del empaque SOLO si los dijo ("mantequilla Laive de 200 g" → name "Mantequilla", brand "Laive", size "200 g"; "pepsi 2L" → size "2 L"). Si no los dijo, null: no los adivines. "Pollo 1 kg" es cantidad (qty 1, unit "kg"), no size.
 - category: SOLO una de estas categorías de Finanzas: ${cats.join(", ")}. Comida y bebidas → la de alimentos; limpieza y cosas de casa → hogar; medicinas → salud. Si no encaja ninguna, "Otros".
 - total: el total si lo dijo, si no null.
 - where: dónde compró (tienda, mercado, bodega…) si lo dice el texto o la bitácora, si no null.
@@ -257,7 +304,7 @@ export function parsePurchaseReply(raw, { categories = [], journal = [], learned
     const price = Number(it.price) > 0 ? round2(it.price) : null;
     const fixed = learned[norm(name).trim()];
     const category = (fixed && matchCategory(fixed, categories)) || matchCategory(it.category, categories) || localCategory(name, categories, learned);
-    return { name, qty, unit: String(it.unit || "").trim().slice(0, 12), price, category };
+    return { name, qty, unit: String(it.unit || "").trim().slice(0, 12), price, category, ...(it.brand ? { brand: String(it.brand).trim().slice(0, 40) } : {}), ...(normalizeSize(it.size) ? { size: normalizeSize(it.size) } : {}) };
   }).filter(Boolean);
   if (!items.length) return null;
   const ids = new Set(journalCandidates(journal, now).map((e) => e.id));
@@ -289,7 +336,8 @@ export function resolveMoment(parsed, journal = [], now = Date.now()) {
 
 export function itemLabel(it) {
   const q = it.qty && it.qty !== 1 ? `${it.qty}${it.unit ? ` ${it.unit}` : ""} ` : it.unit ? `1 ${it.unit} ` : "";
-  return `${q}${it.name}`.trim();
+  const v = it.versionLabel && !norm(it.name).includes(norm(it.versionLabel)) ? ` ${it.versionLabel}` : "";
+  return `${q}${it.name}${v}`.trim();
 }
 
 /** «Leche Gloria ×2, Pollo 1 kg…» corto para el nombre del movimiento. */
@@ -358,7 +406,7 @@ export function splitByItem(items = [], amount = 0) {
   return items.map((it, i) => ({
     category: it.category || "Otros",
     amount: amounts[i],
-    items: [{ name: it.name, qty: it.qty || 1, unit: it.unit || "", price: it.price ?? null, amount: amounts[i] }],
+    items: [{ name: it.name, qty: it.qty || 1, unit: it.unit || "", price: it.price ?? null, amount: amounts[i], ...(it.versionId ? { productId: it.productId, versionId: it.versionId } : {}), ...(!it.versionId && it.brand ? { brand: it.brand } : {}), ...(!it.versionId && it.size ? { size: it.size } : {}) }],
     name: itemLabel(it),
   }));
 }

@@ -10,8 +10,9 @@
  * La lista la corrige el usuario; lo que quita o cambia se recuerda para la próxima.
  */
 
-import { matchProduct, itemKey, isWeighed } from "./basketEngine.js";
-import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js?v=2142";
+import { matchProduct, itemKey, isWeighed } from "./basketEngine.js?v=2143";
+import { resolveProduct, defaultVersion, findVersion, withMergedIds } from "./productVersions.js?v=2143";
+import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js?v=2143";
 
 export const EATEN_KEY = "memorycarl_eaten_log_v1";
 export const EATEN_MEALS = ["desayuno", "almuerzo", "merienda", "cena"];
@@ -155,7 +156,8 @@ export function allPurchases({ history = [], movements = [], products = [] } = {
     if (m?.type !== "expense" || !Array.isArray(m.items) || !m.items.length || m.archived) continue;
     if (!HOME_CATS.test(normName(m.category))) continue;
     const items = m.items.map((it) => {
-      const p = matchProduct(it?.name, products);
+      const r = resolveProduct({ name: it?.name, brand: it?.brand, size: it?.size, productId: it?.productId }, products);
+      const p = r.product;
       if (!p) return null;
       const paid = Number(it.amount) || Number(it.price) || 0;
       const base = { name: p.name, productId: p.id, category: p.category || "", qty: 1, price: paid };
@@ -164,11 +166,13 @@ export function allPurchases({ history = [], movements = [], products = [] } = {
         return kg > 0 ? { ...base, weight_g: Math.round(kg * 1000) } : base;
       }
       const qty = Math.max(1, Number(it.qty) || 1);
-      return { ...base, qty, price: round2(paid / qty) };
+      const each = round2(paid / qty);
+      const v = findVersion(p, it.versionId) || r.version || (r.brand || r.size ? null : defaultVersion(p, each, m.store));
+      return { ...base, qty, price: each, ...(v ? { versionId: v.id } : {}) };
     }).filter(Boolean);
     if (items.length) extra.push({ id: `fin_${m.id}`, date: isoOf(new Date(m.date).getTime()), store: m.store || "", buyer: "", items, fromFinance: true });
   }
-  return [...(history || []), ...extra];
+  return [...withMergedIds(history || [], products), ...extra];
 }
 
 // ─── Cruce: lo que comieron con lo que compraron ──────────────────────────────
@@ -176,7 +180,7 @@ export function allPurchases({ history = [], movements = [], products = [] } = {
 const cleanIng = (name) => String(name || "").replace(/\(.*?\)/g, " ")
   .replace(/\s+(para|al gusto|picad[oa]s?|cocid[oa]s?|rallad[oa]s?|fresc[oa]s?|molid[oa] fresc[oa])\b.*$/i, "").trim();
 /** El producto de la biblioteca de un ingrediente ("Aceite para freír" → "Aceite"). */
-export const productOf = (name, products = []) => matchProduct(name, products) || matchProduct(cleanIng(name), products);
+export const productOf = (name, products = []) => matchProduct(name, products) || matchProduct(cleanIng(name), products) || resolveProduct({ name: cleanIng(name) }, products).product;
 
 /** Cuántos días antes se busca la compra: lo fresco dura poco, los condimentos y el aceite, meses. */
 const lookback = (ing) => (ing.kind === "base" ? 21 : 75);

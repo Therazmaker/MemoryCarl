@@ -9,22 +9,24 @@
  * - Preguntas libres van a Claude con el contexto de lo aprendido.
  */
 
-import { parseListText, learnRhythm, weeklyMinimum, analyzeList, weeklySpend, categorySpend, matchProduct, isWeighed, weighedLine, weighedHistoryFields, isLoose, looseLine, looseHistoryFields } from "./basketEngine.js?v=2124";
+import { parseListText, learnRhythm, weeklyMinimum, analyzeList, weeklySpend, categorySpend, matchProduct, isWeighed, weighedLine, weighedHistoryFields, isLoose, looseLine, looseHistoryFields } from "./basketEngine.js?v=2143";
+import { learnPurchase, editVersion, findVersion, liveVersions, identify, priceAt, versionLabel } from "./productVersions.js?v=2143";
+import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./versionPicker.js?v=2143";
 import { enrichProductData } from "./productIntelligence.js";
 import { callClaude } from "./shoppingAi.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
-import { askBrain, brainContext, brainItemsToParsed, classifyWithAi } from "./basketBrain.js";
+import { askBrain, brainContext, brainItemsToParsed, classifyWithAi } from "./basketBrain.js?v=2143";
 import { SPLIT_MAIN, SPLIT_SKIP, initialChoices, rememberChoices, buildFinanceGroups, namesNote } from "./purchaseSplit.js";
 import { classifyProductName, proposeGroups, groupEmoji, isGroup, GROUP_IDS } from "./productGroups.js";
 import { MEAL_TYPES, mealLabel, mealEmoji, guessMealType, runway, impact, streetPatterns, streetEntries, parseSpendIntent } from "../finance/streetFood.js";
 import { looksLikeRoutine, parseRoutineText, routinesOf, daysLabel, WEEKDAYS, ALL_DAYS } from "../finance/routines.js";
 import { loadAgenda, updateAgenda } from "../agenda/agendaStore.js";
 import { pendingPurchases, visitPrefill, linkPurchase, dismissVisit, movementsForVisit, linkedMovementIds, linkMovements, hmOf } from "../places/placesEngine.js?v=2126";
-import { productOf, allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js?v=2142";
-import { loadRecipes } from "./homeRecipes.js?v=2142";
+import { productOf, allPurchases, buildWeeklyList, loadEaten, saveEaten, learnFromList } from "./eatenLog.js?v=2143";
+import { loadRecipes } from "./homeRecipes.js?v=2143";
 import { loadMealSchedule } from "./mealSchedule.js";
-import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js";
+import { MISSING_KEY, normalizeMissing, addMissing, toggleGot, removeMissing, clearGot, pendingMissing, missingText, removeBought } from "./missingList.js?v=2143";
 
 const SKIPS_KEY = "memorycarl_street_skips_v1";
 // Datos de Finanzas que pasa main.js (caja real y obligaciones del mes)
@@ -540,7 +542,7 @@ function analysisCard(msg) {
           <label class="bkItem ${off.has(it.id) ? "bkItemOff" : ""}">
             <input type="checkbox" data-bk-toggle="${esc(msg.id)}" data-item="${esc(it.id)}" ${off.has(it.id) ? "" : "checked"} ${d.saved ? "disabled" : ""}/>
             <div class="bkItemMain">
-              <div class="bkItemName">${esc(it.name)}${it.loose && it.pieces ? ` <span class="bkQty">× ${it.piecesEstimated ? "≈" : ""}${esc(it.pieces)}</span>` : it.qty && it.qty !== 1 ? ` <span class="bkQty">× ${esc(it.qty)}${esc(it.unit ? ` ${it.unit}` : "")}</span>` : ""}</div>
+              <div class="bkItemName">${esc(it.name)}${it.versionLabel ? ` <span class="bkQty">${esc(it.versionLabel)}</span>` : it.askVersion ? ` <span class="bkQty">❓ ¿cuál?</span>` : ""}${it.loose && it.pieces ? ` <span class="bkQty">× ${it.piecesEstimated ? "≈" : ""}${esc(it.pieces)}</span>` : it.qty && it.qty !== 1 ? ` <span class="bkQty">× ${esc(it.qty)}${esc(it.unit ? ` ${it.unit}` : "")}</span>` : ""}</div>
               <div class="bkItemWhy">${esc(it.reason)}</div>
             </div>
             <div class="bkItemPrice">${it.price ? esc(soles(it.price * it.qty)) : "—"}</div>
@@ -571,7 +573,7 @@ const FIN_KEY = "memorycarl_basket_finance_v1";
 const REASON_LABEL = { planificado: "📋 Planificado", normal: "🙂 Normal", impulso: "⚡ Impulso", emergencia: "🚨 Emergencia" };
 const nowHM = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 export function purchaseNote(items = [], store = "") {
-  const names = items.map((it) => String(it.name || "").trim()).filter(Boolean);
+  const names = items.map((it) => [it.name, it.versionLabel].filter(Boolean).join(" ").trim()).filter(Boolean);
   const list = names.slice(0, 6).join(", ") + (names.length > 6 ? ` y ${names.length - 6} más` : "");
   return `🧺 ${list || "Compra"}${store ? ` · ${store}` : ""}`;
 }
@@ -650,6 +652,7 @@ function buyForm(msg, ctx) {
   // Una compra olvidada trae su propia fecha: no es la visita de hoy
   const visit = d.prefill?.date ? null : visitPrefill(visitForPurchase(pendingVisits(), loadJson(UI_KEY, {})?.visitPick || ""));
   const store = d.prefill?.store || visit?.store || "";
+  const picker = (it) => versionPickerHtml(it, { products: ctx.state.products || [], store });
   return `
     ${visit ? `<div class="bkFormRow bkVisitChip" data-visit-chip><input type="hidden" data-f="visit" value="${esc(visit.visitId)}"/><span>📍 Vinculada a tu visita: <b>${esc(visit.label)}</b></span><button class="bkMiniBtn" data-visit-off title="No es esta visita">✕</button></div>` : ""}
     <div class="bkFormRow">
@@ -664,17 +667,20 @@ function buyForm(msg, ctx) {
         <input class="bkInput bkNum" type="number" step="0.001" min="0" data-f="kg" placeholder="¿kg?" value="${it.kgWritten ? esc(it.qty) : ""}" aria-label="Kilos (si lo sabes)"/>
         <input class="bkInput bkNum" type="number" step="0.01" min="0" data-f="paid" placeholder="Pagué S/" value="${esc(it.paid || "")}" aria-label="Lo que pagaste"/>
         <span class="bkWeighHint" data-weigh-hint>${(it.ppk ?? it.price) ? `Pon lo que pagaste; los kg son opcionales (S/ ${esc(it.ppk ?? it.price)}/kg)` : "Pon lo que pagaste y los kg para aprender el precio por kg"}</span>
+        ${picker(it)}
       </div>` : it.loose ? `
       <div class="bkFormItem bkWeighed bkLoose" data-item="${esc(it.id)}" data-upp="${esc(it.upp || 0)}">
         <span class="bkFormName">${esc(it.name)} <span class="bkQty">suelto</span></span>
         <input class="bkInput bkNum" type="number" step="1" min="0" data-f="count" placeholder="¿cuántos?" value="${it.pieces && !it.piecesEstimated ? esc(it.pieces) : ""}" aria-label="Cuántos (si lo sabes)"/>
         <input class="bkInput bkNum" type="number" step="0.01" min="0" data-f="paid" placeholder="Pagué S/" value="${esc(it.paid || "")}" aria-label="Lo que pagaste en total"/>
         <span class="bkWeighHint" data-loose-hint>${it.upp ? `Pon lo que pagaste en total; cuántos es opcional (S/ ${esc(Number(it.upp).toFixed(2))} c/u)` : "Pon lo que pagaste y cuántos, para aprender el precio de uno"}</span>
+        ${picker(it)}
       </div>` : `
       <div class="bkFormItem" data-item="${esc(it.id)}">
         <input class="bkInput bkFormName" data-f="name" value="${esc(it.name)}" aria-label="Producto"/>
         <input class="bkInput bkNum" type="number" step="0.01" min="0" data-f="qty" value="${esc(it.qty || 1)}" aria-label="Cantidad"/>
         <input class="bkInput bkNum" type="number" step="0.01" min="0" data-f="price" value="${esc(it.price || "")}" placeholder="S/" aria-label="Precio por unidad"/>
+        ${picker(it)}
       </div>`).join("")}
     ${routineSection(ctx.state, picked)}
     ${hasFinance ? financeBlock(ctx.state, picked, store, visit?.time) : ""}
@@ -702,17 +708,17 @@ function purchaseEditor(e) {
     <div class="bkFormRow"><input class="bkInput" data-f="store" placeholder="Tienda" value="${esc(e.store || "")}"/><input class="bkInput" type="date" data-f="date" value="${esc(e.date || todayISO())}"/></div>
     ${(e.items || []).map((it, i) => Number(it.weight_g) > 0 ? `
       <div class="bkFormItem bkEdItem" data-idx="${i}" data-weighed="1">
-        <span class="bkFormName">${esc(it.name)} <span class="bkQty">${it.weightEstimated ? "≈" : ""}kg · pagado</span></span>
+        <span class="bkFormName">${esc(it.name)} ${esc(it.versionLabel || "")} <span class="bkQty">${it.weightEstimated ? "≈" : ""}kg · pagado</span></span>
         <input class="bkInput bkNum" type="number" step="0.001" min="0" data-f="kg" value="${it.weightEstimated ? "" : esc(Number(it.weight_g) / 1000)}" placeholder="${esc(Math.round(Number(it.weight_g)) / 1000)}" aria-label="Kilos"/>
         <span class="bkPriceCell"><input class="bkInput bkNum" type="number" step="0.01" min="0" data-f="price" value="${esc(it.price ?? 0)}" aria-label="Pagado"/><button class="bkX" data-bk-rmitem="${i}" title="Quitar">✕</button></span>
       </div>` : Number(it.pieces) > 0 ? `
       <div class="bkFormItem bkEdItem" data-idx="${i}" data-loose="1">
-        <span class="bkFormName">${esc(it.name)} <span class="bkQty">${it.piecesEstimated ? "≈" : ""}${esc(it.pieces)} u · pagado</span></span>
+        <span class="bkFormName">${esc(it.name)} ${esc(it.versionLabel || "")} <span class="bkQty">${it.piecesEstimated ? "≈" : ""}${esc(it.pieces)} u · pagado</span></span>
         <input class="bkInput bkNum" type="number" step="1" min="0" data-f="count" value="${it.piecesEstimated ? "" : esc(it.pieces)}" placeholder="${esc(it.pieces)}" aria-label="Cuántos"/>
         <span class="bkPriceCell"><input class="bkInput bkNum" type="number" step="0.01" min="0" data-f="price" value="${esc(it.price ?? 0)}" aria-label="Pagado"/><button class="bkX" data-bk-rmitem="${i}" title="Quitar">✕</button></span>
       </div>` : `
       <div class="bkFormItem bkEdItem" data-idx="${i}">
-        <span class="bkFormName">${esc(it.name)}</span>
+        <span class="bkFormName">${esc(it.name)} ${esc(it.versionLabel || "")}</span>
         <input class="bkInput bkNum" type="number" step="0.01" min="0" data-f="qty" value="${esc(it.qty ?? 1)}" aria-label="Cantidad"/>
         <span class="bkPriceCell"><input class="bkInput bkNum" type="number" step="0.01" min="0" data-f="price" value="${esc(it.price ?? 0)}" aria-label="Precio"/><button class="bkX" data-bk-rmitem="${i}" title="Quitar">✕</button></span>
       </div>`).join("")}
@@ -741,7 +747,7 @@ function renderPurchases(state, ui) {
             <div><b>${label}</b> · <span class="bkBuyerChip ${e.buyer ? "" : "bkBuyerNone"}">${buyerLabel(e.buyer)}</span>${e.store ? ` · ${esc(e.store)}` : ""}</div>
             <b>${esc(soles(entryTotal(e)))}</b>
           </div>
-          <div class="bkPItems">${items.slice(0, 6).map((it) => `${esc(it.name)}${Number(it.qty) && Number(it.qty) !== 1 ? ` ×${esc(it.qty)}` : ""}`).join(" · ")}${items.length > 6 ? ` · +${items.length - 6} más` : ""}</div>
+          <div class="bkPItems">${items.slice(0, 6).map((it) => `${esc(it.name)}${it.versionLabel ? ` ${esc(it.versionLabel)}` : ""}${Number(it.qty) && Number(it.qty) !== 1 ? ` ×${esc(it.qty)}` : ""}`).join(" · ")}${items.length > 6 ? ` · +${items.length - 6} más` : ""}</div>
           <div class="bkActions">
             <button class="bkBtn" data-bk-edit="${esc(e.id)}">✏️ Editar</button>
             <button class="bkBtn" data-bk-del="${esc(e.id)}">🗑️ Borrar</button>
@@ -962,6 +968,13 @@ export function wireBasket(root, ctx) {
         target.buyer = box.querySelector(`input[name="bkEdBuyer_${CSS.escape(e.id)}"]:checked`)?.value || "";
         target.store = box.querySelector('[data-f="store"]').value.trim();
         target.date = box.querySelector('[data-f="date"]').value || target.date;
+        // Con versiones, el precio corregido es solo de la que se compró
+        const fixVersionPrice = (product, it, price, entry) => {
+          if (!liveVersions(product).length) return false;
+          const v = findVersion(product, it.versionId);
+          if (v && String(entry.date) >= String(v.lastDate || "")) editVersion(product, v.id, { price, store: entry.store, date: entry.date });
+          return true;
+        };
         // Si es la compra más reciente de un producto, el precio corregido pasa a la biblioteca
         const before = new Map((target.items || []).map((it) => [it.id, Number(it.price) || 0]));
         for (const it of draft.items) {
@@ -970,6 +983,7 @@ export function wireBasket(root, ctx) {
             if (!it.productId || it.piecesEstimated || !(it.unitPrice > 0)) continue;
             const newerL = (state.shoppingHistory || []).some((h) => h.id !== target.id && String(h.date) > String(target.date) && (h.items || []).some((x) => x.productId === it.productId));
             const prodL = (state.products || []).find((p) => p.id === it.productId);
+            if (fixVersionPrice(prodL, it, it.unitPrice, target)) continue;
             if (newerL || !prodL || Math.abs(Number(prodL.price || 0) - it.unitPrice) < 0.01) continue;
             prodL.history = Array.isArray(prodL.history) ? prodL.history : [];
             prodL.history.push({ price: prodL.price, date: new Date().toISOString() });
@@ -981,6 +995,7 @@ export function wireBasket(root, ctx) {
             if (!it.productId || it.weightEstimated || !(it.pricePerKg > 0)) continue;
             const newerW = (state.shoppingHistory || []).some((h) => h.id !== target.id && String(h.date) > String(target.date) && (h.items || []).some((x) => x.productId === it.productId));
             const prodW = (state.products || []).find((p) => p.id === it.productId);
+            if (fixVersionPrice(prodW, it, it.pricePerKg, target)) continue;
             if (newerW || !prodW || Math.abs(Number(prodW.price || 0) - it.pricePerKg) < 0.01) continue;
             prodW.history = Array.isArray(prodW.history) ? prodW.history : [];
             prodW.history.push({ price: prodW.price, date: new Date().toISOString() });
@@ -991,6 +1006,7 @@ export function wireBasket(root, ctx) {
           if (isLoose((state.products || []).find((p) => p.id === it.productId))) continue; // un total viejo no es el precio de uno
           const newer = (state.shoppingHistory || []).some((h) => h.id !== target.id && String(h.date) > String(target.date) && (h.items || []).some((x) => x.productId === it.productId));
           const product = (state.products || []).find((p) => p.id === it.productId);
+          if (fixVersionPrice(product, it, it.price, target)) continue;
           if (newer || !product || Math.abs(Number(product.price || 0) - it.price) < 0.01) continue;
           product.history = Array.isArray(product.history) ? product.history : [];
           product.history.push({ price: product.price, date: new Date().toISOString() });
@@ -1092,7 +1108,7 @@ export function wireBasket(root, ctx) {
     const tag = provider ? ` · 🧠 ${provider}` : "";
     if ((r.intent === "compra" || r.intent === "lista") && r.items.length) {
       const parsed = brainItemsToParsed(r.items, L.products);
-      const a = analyzeList(parsed, { products: L.products, rhythm: L.rhythm });
+      const a = analyzeList(parsed, { products: L.products, rhythm: L.rhythm, store: r.store || "" });
       push({
         role: "carl", type: "analysis",
         text: (r.reply || `Revisé ${a.items.length} cosa${a.items.length === 1 ? "" : "s"}. Total ${soles(a.totals.all)}.`) + tag,
@@ -1268,7 +1284,7 @@ export function wireBasket(root, ctx) {
         if (!p) {
           p = enrichProductData({ id: ctx.uid("p"), name: it.name, price: it.price, category: label === "Trabajo" ? "Trabajo" : "", history: [] });
           state.products.push(p);
-        } else if (Math.abs(Number(p.price || 0) - it.price) > 0.009) {
+        } else if (!liveVersions(p).length && Math.abs(Number(p.price || 0) - it.price) > 0.009) {
           p.history = Array.isArray(p.history) ? p.history : [];
           p.history.push({ price: p.price, date: new Date().toISOString() });
           p.price = it.price;
@@ -1393,7 +1409,7 @@ export function wireBasket(root, ctx) {
       const a = analyzeList(parsed, { products: L.products, rhythm: L.rhythm });
       update(b.dataset.bkAdditem, (m) => {
         for (const it of a.items) {
-          const same = m.data.items.find((x) => (it.productId ? x.productId === it.productId : x.name.toLowerCase() === it.name.toLowerCase()));
+          const same = m.data.items.find((x) => (it.productId ? x.productId === it.productId && (!it.told || x.versionId === it.versionId) : x.name.toLowerCase() === it.name.toLowerCase()));
           if (same) { m.data.off = (m.data.off || []).filter((x) => x !== same.id); continue; }
           m.data.items.push({ ...it, id: mid(), group: it.group === "sinprecio" ? "sinprecio" : "falta", reason: "Lo agregaste tú" });
         }
@@ -1446,7 +1462,7 @@ export function wireBasket(root, ctx) {
       }
       update(id, (m) => {
         const it = m.data.items.find((x) => x.id === row.dataset.item);
-        if (it && forceNew) { it.forceNew = true; it.productId = ""; it.weighed = false; delete it.paid; delete it.ppk; }
+        if (it && forceNew) { it.forceNew = true; it.productId = ""; it.weighed = false; for (const k of ["paid", "ppk", "versionId", "versionLabel", "askVersion", "told", "brand", "size", "suggestId"]) delete it[k]; }
         if (it && it.loose && (forceNew || (name && name !== it.name))) {
           for (const k of ["loose", "paid", "pieces", "upp", "piecesEstimated", "looseGuess"]) delete it[k];
         }
@@ -1459,7 +1475,12 @@ export function wireBasket(root, ctx) {
           return;
         }
         if (it) {
-          if (name && name !== it.name) { it.name = name; it.written = name; it.productId = ""; }
+          if (name && name !== it.name) {
+            for (const k of ["versionId", "versionLabel", "askVersion", "told", "brand", "size", "suggestId"]) delete it[k];
+            const r = forceNew ? null : identify({ name, price }, state.products || []);
+            it.name = r?.product?.name || r?.name || name; it.written = name; it.productId = r?.product?.id || "";
+            if (r) Object.assign(it, { ...(r.version ? { versionId: r.version.id } : {}), ...(r.brand ? { brand: r.brand } : {}), ...(r.size ? { size: r.size } : {}), ...(r.label ? { versionLabel: r.label } : {}), ...(r.told ? { told: true } : {}), ...(r.suggest ? { suggestId: r.suggest.id } : {}) });
+          }
           it.qty = qty;
           it.price = Math.round(price * 100) / 100;
           it.line = Math.round(it.price * qty * 100) / 100;
@@ -1478,6 +1499,7 @@ export function wireBasket(root, ctx) {
     const L = learn(state);
     update(b.dataset.bkAddmissing, (m) => {
       const parsed = [...m.data.items.map((it) => ({ raw: it.written, name: it.written, qty: it.qty, unit: it.unit,
+          ...(it.productId ? { productId: it.productId } : {}), ...(it.versionId ? { versionId: it.versionId } : {}), ...(it.brand ? { brand: it.brand } : {}), ...(it.size ? { size: it.size } : {}),
           // Por peso, lo escrito es lo pagado (no el precio por kg)
           ...(it.loose ? { qty: it.pieces && !it.piecesEstimated ? it.pieces : null } : {}),
           ...((it.weighed || it.loose) && it.paid ? { price: it.paid } : it.writtenPrice && !it.weighed ? { price: it.price } : {}) })),
@@ -1520,6 +1542,33 @@ export function wireBasket(root, ctx) {
       };
       row.querySelectorAll("input").forEach((x) => x.addEventListener("input", upd));
     });
+    // Cuál versión es: sigue a la tienda y al precio hasta que se elige a mano
+    const pickers = msg.data.items.map((it) => {
+      const row = box.querySelector(`.bkFormItem[data-item="${CSS.escape(it.id)}"]`);
+      const verBox = row?.querySelector("[data-ver]");
+      if (!verBox) return null;
+      const val = (f) => Number(row.querySelector(`[data-f="${f}"]`)?.value) || 0;
+      const priceEl = row.querySelector('[data-f="price"]');
+      let written = Boolean(it.writtenPrice);
+      priceEl?.addEventListener("input", (e) => { if (e.isTrusted) written = true; });
+      const w = wireVersionPicker(verBox, {
+        products: () => state.products || [],
+        getStore: () => box.querySelector('[data-f="store"]')?.value || "",
+        getPrice: () => (it.weighed ? (val("kg") ? val("paid") / val("kg") : 0) : it.loose ? (val("count") ? val("paid") / val("count") : 0) : written ? val("price") : 0),
+        onPick: (v) => {
+          const price = priceAt(v, box.querySelector('[data-f="store"]')?.value || "");
+          if (!price) return;
+          if (it.weighed) row.dataset.ppk = price;
+          else if (it.loose) row.dataset.upp = price;
+          else if (!written) priceEl.value = price;
+          (priceEl || row.querySelector('[data-f="paid"]')).dispatchEvent(new Event("input", { bubbles: true }));
+        },
+      });
+      row.querySelectorAll('[data-f="price"], [data-f="paid"], [data-f="kg"], [data-f="count"]').forEach((x) => x.addEventListener("change", w.refresh));
+      return w;
+    }).filter(Boolean);
+    box.querySelector('[data-f="store"]')?.addEventListener("change", () => pickers.forEach((w) => w.refresh()));
+
     // 📍 "No es esta visita": la compra se guarda sin vincular (y sin la hora de la visita)
     box.querySelector("[data-visit-off]")?.addEventListener("click", () => {
       const chip = box.querySelector("[data-visit-chip]");
@@ -1536,6 +1585,7 @@ export function wireBasket(root, ctx) {
     box.querySelector('[data-f="store"]')?.addEventListener("input", (e) => {
       if (noteEl && noteEl.dataset.auto === "1") { const st = e.target.value.trim(); noteEl.value = `${noteEl.dataset.base}${st ? ` · ${st}` : ""}`; }
     });
+    pickers.forEach((w) => w.refresh()); // la tienda pudo venir de la visita
     const syncBuyer = () => {
       const fergis = box.querySelector(`input[name="bkBuyer_${CSS.escape(msg.id)}"]:checked`)?.value === "fergis";
       const acc = box.querySelector("[data-fin-acc]"); if (acc) acc.hidden = fergis;
@@ -1592,13 +1642,23 @@ export function wireBasket(root, ctx) {
     const sourceListId = `basket_${id}`;
     const items = [];
     const looseLearned = [];
+    // El precio va a la versión comprada (y a esa tienda); sin versiones, al producto como siempre
+    const learnBuy = (product, pick, price) => {
+      const v = learnPurchase(product, {
+        ...pick, price, store, date,
+        prior: (state.shoppingHistory || []).filter((h) => (h.items || []).some((x) => x.productId === product.id && !x.versionId)).length,
+      });
+      return v ? { versionId: v.id, versionLabel: versionLabel(v) } : {};
+    };
+    const productFor = (it, pick) => (state.products || []).find((p) => p.id === (pick.productId || it.productId)) || null;
     for (const it of msg.data.items.filter((x) => !off.has(x.id))) {
       const row = box.querySelector(`.bkFormItem[data-item="${CSS.escape(it.id)}"]`);
+      let pick = readVersionPicker(row?.querySelector("[data-ver]"));
       if (it.loose) {
         // Suelto: lo pagado es el total; con cuántos también aprende el precio real de uno
-        const product = it.productId ? (state.products || []).find((p) => p.id === it.productId) : matchProduct(it.name, state.products || []);
+        const product = productFor(it, pick) || matchProduct(it.name, state.products || []);
         const line = looseLine({
-          unitPrice: Number(product?.price) || it.upp,
+          unitPrice: priceAt(findVersion(product, pick.versionId), store) || Number(product?.price) || it.upp,
           paid: row?.querySelector('[data-f="paid"]')?.value,
           count: row?.querySelector('[data-f="count"]')?.value,
         });
@@ -1609,11 +1669,7 @@ export function wireBasket(root, ctx) {
           }
           continue;
         }
-        if (product && !line.estimated && line.unitPrice > 0 && Math.abs(Number(product.price || 0) - line.unitPrice) > 0.009) {
-          product.history = Array.isArray(product.history) ? product.history : [];
-          product.history.push({ price: product.price, date: new Date().toISOString() });
-          product.price = line.unitPrice;
-        }
+        const ver = product ? learnBuy(product, pick, line.estimated ? 0 : line.unitPrice) : {};
         // Se anotó el total de varios: la biblioteca lo recuerda como suelto y no pisa el precio de uno
         if (product && !product.loose && it.looseGuess) {
           product.loose = true;
@@ -1621,16 +1677,16 @@ export function wireBasket(root, ctx) {
           looseLearned.push(`${product.name} (S/ ${Number(product.price).toFixed(2)} c/u)`);
         }
         items.push({
-          id: ctx.uid("i"), srcId: it.id, name: product?.name || it.name, bought: true, ...looseHistoryFields(line),
+          id: ctx.uid("i"), srcId: it.id, name: product?.name || it.name, ...ver, bought: true, ...looseHistoryFields(line),
           productId: product?.id || "", category: groupOfItem({ productId: product?.id, name: product?.name || it.name, category: it.category }, state.products || []), essential: Boolean(product?.essential), unit: "u", sourceListId,
         });
         continue;
       }
       if (it.weighed) {
         // Por peso: basta con lo pagado; con los kg también aprende el precio real por kg
-        const product = it.productId ? (state.products || []).find((p) => p.id === it.productId) : matchProduct(it.name, state.products || []);
+        const product = productFor(it, pick) || matchProduct(it.name, state.products || []);
         const line = weighedLine({
-          pricePerKg: Number(product?.price) || it.price,
+          pricePerKg: priceAt(findVersion(product, pick.versionId), store) || Number(product?.price) || it.price,
           paid: row?.querySelector('[data-f="paid"]')?.value,
           kg: row?.querySelector('[data-f="kg"]')?.value,
         });
@@ -1641,13 +1697,9 @@ export function wireBasket(root, ctx) {
           }
           continue;
         }
-        if (product && !line.estimated && line.pricePerKg > 0 && Math.abs(Number(product.price || 0) - line.pricePerKg) > 0.009) {
-          product.history = Array.isArray(product.history) ? product.history : [];
-          product.history.push({ price: product.price, date: new Date().toISOString() });
-          product.price = line.pricePerKg;
-        }
+        const ver = product ? learnBuy(product, pick, line.estimated ? 0 : line.pricePerKg) : {};
         items.push({
-          id: ctx.uid("i"), srcId: it.id, name: product?.name || it.name, bought: true, ...weighedHistoryFields(line),
+          id: ctx.uid("i"), srcId: it.id, name: product?.name || it.name, ...ver, bought: true, ...weighedHistoryFields(line),
           productId: product?.id || "", category: groupOfItem({ productId: product?.id, name: product?.name || it.name, category: it.category }, state.products || []), essential: Boolean(product?.essential), sourceListId,
         });
         continue;
@@ -1657,19 +1709,27 @@ export function wireBasket(root, ctx) {
       // La biblioteca aprende el precio real (o el producto nuevo)
       const typedName = row?.querySelector('[data-f="name"]')?.value?.trim() || it.name;
       const renamed = typedName !== it.name;
-      let product = it.productId && !renamed ? (state.products || []).find((p) => p.id === it.productId) : (it.forceNew ? null : matchProduct(typedName, state.products || []));
+      let product = null;
+      let newName = typedName;
+      if (!renamed && (pick.productId || it.productId)) product = productFor(it, pick);
+      else if (!it.forceNew) {
+        // Otro nombre escrito a mano: se vuelve a mirar qué producto y cuál versión es
+        const r = identify({ name: typedName, price }, state.products || [], { store });
+        product = r.product;
+        if (renamed && r.version) pick = { versionId: r.version.id };
+        else if (renamed && (r.brand || r.size)) pick = { brand: r.brand, size: r.size };
+        else if (pick.versionId && product?.id !== it.productId) pick = {};
+        if (!product && !r.suggest) newName = r.name;
+      }
       if (!product && price > 0) {
         // Producto nuevo: entra a la biblioteca ya en su grupo (Bebidas, Frutas, Pollo…)
-        product = enrichProductData({ id: ctx.uid("p"), name: typedName, price, category: it.category || classifyProductName(typedName) || "", history: [], store });
+        product = enrichProductData({ id: ctx.uid("p"), name: newName, price, category: it.category || classifyProductName(newName) || "", history: [], store });
         if (!Array.isArray(state.products)) state.products = [];
         state.products.push(product);
-      } else if (product && price > 0 && Math.abs(Number(product.price || 0) - price) > 0.009) {
-        product.history = Array.isArray(product.history) ? product.history : [];
-        product.history.push({ price: product.price, date: new Date().toISOString() });
-        product.price = price;
       }
+      const ver = product ? learnBuy(product, pick, price) : {};
       items.push({
-        id: ctx.uid("i"), srcId: it.id, name: product?.name || typedName, price, qty, bought: true,
+        id: ctx.uid("i"), srcId: it.id, name: product?.name || typedName, ...ver, price, qty, bought: true,
         productId: product?.id || "", category: groupOfItem({ productId: product?.id, name: product?.name || typedName, category: it.category }, state.products || []), essential: Boolean(product?.essential), unit: it.unit || "", sourceListId,
       });
     }
@@ -1864,6 +1924,7 @@ function css() {
   .bkFormRow { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:12.5px; }
   .bkFormHint { font-size:11px; opacity:.6; }
   .bkFormItem { display:grid; grid-template-columns: 1fr 64px 76px; gap:6px; align-items:center; font-size:12.5px; }
+  ${VERSION_CSS}
   .bkWeighHint { grid-column: 1 / -1; font-size:11px; opacity:.7; margin-top:-2px; }
   .bkFormName { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .bkInput { background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.12); color:inherit; border-radius:8px; padding:7px 8px; font-size:13px; min-width:0; flex:1; }

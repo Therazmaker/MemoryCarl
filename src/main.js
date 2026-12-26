@@ -95,21 +95,24 @@ import { createMealBundle, consumeMealPortion, getActiveMealInventory, loadMealB
 import { generateDailyBriefing, buildDailyFlowContext, computeDailyLiquidity, getLimaDate, getLimaDateString } from "./services/dailyFlowEngine.js";
 import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
-import { renderBasket, wireBasket, pushWeeklyList, pushForgottenPurchase } from "./shopping/basket-ui.js?v=2142";
-import { looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2142";
-import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2142";
+import { renderBasket, wireBasket, pushWeeklyList, pushForgottenPurchase } from "./shopping/basket-ui.js?v=2143";
+import { looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2143";
+import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2143";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
 import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
 import { uploadStatsToday, fmtBytes } from "./services/syncTransfer.js";
 import { renderAgenda, wireAgenda, agendaWidgetTasks, agendaWidgetInfo, applyAgendaFromWidget } from "./agenda/agenda-ui.js";
-import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js?v=2124";
+import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js?v=2143";
+import { liveVersions, usualVersion, editVersion, versionLabel } from "./shopping/productVersions.js?v=2143";
+import { repeatedCardHtml, handleLibraryClick } from "./shopping/productVersions-ui.js?v=2143";
+import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./shopping/versionPicker.js?v=2143";
 import { proposeGroups, groupEmoji, classifyProductName } from "./shopping/productGroups.js";
-import { classifyWithAi } from "./shopping/basketBrain.js";
+import { classifyWithAi } from "./shopping/basketBrain.js?v=2143";
 import { getClaudeSettings } from "./services/claudeClient.js";
 import {
-  PURCHASE_MODEL, PURCHASE_CATS_KEY, buildPurchasePrompt, parsePurchaseReply, localParsePurchase, resolveMoment, fillPricesFromLibrary,
+  PURCHASE_MODEL, PURCHASE_CATS_KEY, buildPurchasePrompt, parsePurchaseReply, localParsePurchase, resolveMoment, fillPricesFromLibrary, tagVersions, learnFromChat,
   splitByCategory, splitByItem, itemsSummary, itemsTotal, allPriced, itemLabel, learnCategory, localParts,
-} from "./finance/purchaseChat.js?v=2125";
+} from "./finance/purchaseChat.js?v=2143";
 import { loadAgenda, updateAgenda } from "./agenda/agendaStore.js";
 import { findPurchaseVisit, linkMovements } from "./places/placesEngine.js?v=2126";
 import { getNeuroChatSettings } from "./settings/neurochatSettings.js";
@@ -140,7 +143,7 @@ import {
 import {
   RECIPE_MODEL, ING_KINDS, loadRecipes, saveRecipes, loadHabits, saveHabits, findRecipe, deleteRecipe, recipeTotals, saveRecipeFromDish,
   looksLikeMealPlan, buildBreakdownContext, breakdownMeal, scheduleDishes, pruneExpiredDishes, resolvePlanDay,
-} from "./shopping/homeRecipes.js?v=2142";
+} from "./shopping/homeRecipes.js?v=2143";
 import { recordUsage } from "./services/tokenUsage.js";
 
 try {
@@ -14489,6 +14492,7 @@ function openProductLibrary(){
               </div>
               <div class="libCardActions">
                 <button class="libActBtn libActChart" data-lib-chart="${p.id}">📈</button>
+                <button class="libActBtn" data-lib-versions="${p.id}" title="Marcas y tamaños">🏷️${liveVersions(p).length ? ` ${liveVersions(p).length}` : ""}</button>
                 <button class="libActBtn libActEdit" data-lib-edit="${p.id}">✏️ Editar</button>
               </div>
             </div>
@@ -14660,6 +14664,7 @@ function openProductLibrary(){
           }).join("")}
         </div>
 
+        <div id="libSame"></div>
         <div id="libCards" class="libGrid"></div>
       </div>
 
@@ -14686,6 +14691,9 @@ function openProductLibrary(){
   const searchEl = sheet.querySelector("#libSearch");
   const cardsEl = sheet.querySelector("#libCards");
   const catRow = sheet.querySelector("#libCatRow");
+  const sameEl = sheet.querySelector("#libSame");
+  const versionsCtx = { state, persist, toast, uid, refresh: ()=>render() };
+  sameEl.addEventListener("click", e=>{ handleLibraryClick(e, versionsCtx); });
   const mealsEl = sheet.querySelector("#libMealsContainer");
   const learnedEl = sheet.querySelector("#libLearnedContainer");
 
@@ -14697,6 +14705,7 @@ function openProductLibrary(){
         b.classList.toggle("slCatActive", b.dataset.libcat===activeCat);
       });
       cardsEl.innerHTML = cards;
+      sameEl.innerHTML = searchEl.value || activeCat ? "" : repeatedCardHtml(state.products || []);
     } else if(currentTab === "meals"){
       mealsEl.innerHTML = buildMealsHTML();
     } else if(currentTab === "learned"){
@@ -14851,6 +14860,7 @@ function openProductLibrary(){
 
   // Acciones en tarjetas de productos
   cardsEl.addEventListener("click", e=>{
+    if(handleLibraryClick(e, versionsCtx)) return;
     const chartBtn = e.target.closest("[data-lib-chart]");
     if(chartBtn){ openProductChart(chartBtn.dataset.libChart); return; }
     const editBtn = e.target.closest("[data-lib-edit]");
@@ -16229,6 +16239,9 @@ function editProductDetails(productId){
       if(Number(p.price||0) !== np){
         p.history = p.history || [];
         p.history.push({ price: Number(p.price||0), date:new Date().toISOString() });
+        // El precio del producto es el de su versión habitual
+        const usual = usualVersion(p);
+        if(usual) editVersion(p, usual.id, { price: np });
       }
       p.price = np;
 
@@ -20841,6 +20854,13 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
     const groups = splitByCategory(c.items, Number(total) || c.items.length);
     if (groups[0]) { draft.category = groups[0].category; renderCatGrid(draft.category); }
   };
+  // Qué versión compró, por la tienda y el precio («pepsi 3.6» en la frutería). Los precios que
+  // puso la biblioteca se vuelven a sacar, porque dependen de la tienda.
+  const retagChat = (c) => {
+    const store = chatStore(c) || '';
+    const items = c.items.map(it => { if (!it.libHint) return it; const { libHint, ...rest } = it; return { ...rest, price: null }; });
+    c.items = fillPricesFromLibrary(tagVersions(items, state.products || [], store), state.products || [], store);
+  };
   const renderChat = () => {
     if (!chatOut) return;
     const c = draft.chat;
@@ -20856,16 +20876,18 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
     ].filter(Boolean).join(' · ') : '';
     const fromTxt = m?.from === 'bitacora' && m.entry ? `de tu bitácora: «${escapeHtml(String(m.entry.text).slice(0, 60))}»` : m?.from === 'texto' ? 'de lo que escribiste' : '';
     chatOut.innerHTML = `
+      <style>${VERSION_CSS} .finChatItem { flex-wrap: wrap; } .finChatItem .verPick { flex: 1 1 100%; }</style>
       ${c.error ? `<div class="finChatNote warn">${escapeHtml(c.error)}</div>` : ''}
       <div class="finChatItems">
         ${c.items.map((it, i) => `
           <div class="finChatItem">
-            <div class="finChatItemName">${escapeHtml(itemLabel(it))}${it.libHint ? `<small style="display:block;opacity:.7;">📦 ${escapeHtml(it.libHint)}</small>` : ''}</div>
+            <div class="finChatItemName">${escapeHtml(itemLabel({ ...it, versionLabel: '' }))}${it.libHint ? `<small style="display:block;opacity:.7;">📦 ${escapeHtml(it.libHint)}</small>` : ''}</div>
             <input class="finChatItemPrice" data-i="${i}" inputmode="decimal" placeholder="S/" value="${it.price ?? ''}">
             <select class="finChatItemCat" data-i="${i}">
               ${cats.map(cat => `<option value="${escapeHtml(cat.name)}" ${cat.name===it.category?'selected':''}>${cat.icon} ${escapeHtml(cat.name)}</option>`).join('')}
             </select>
             <button type="button" class="finChatItemDel" data-i="${i}" title="Quitar">✕</button>
+            ${it.productId && (liveVersions((state.products||[]).find(p=>p.id===it.productId)).length || it.brand || it.size) ? versionPickerHtml(it, { products: state.products || [], store: chatStore(c) || '' }) : ''}
           </div>`).join('')}
       </div>
       ${where ? `
@@ -20890,8 +20912,26 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
       const v = financeParseAmount(inp.value);
       it.price = v > 0 ? v : null;
       delete it.libHint;
+      retagChat(c);
       applyChatToForm(); renderChat();
     }));
+    // Cuál versión es: lo elegido a mano ya no cambia con el precio
+    chatOut.querySelectorAll('.finChatItem').forEach((row, i) => {
+      const it = c.items[i];
+      const box = row.querySelector('[data-ver]');
+      if (!it || !box) return;
+      wireVersionPicker(box, {
+        products: () => state.products || [], getStore: () => chatStore(c) || '', getPrice: () => 0,
+        onPick: () => {
+          for (const k of ['versionId', 'brand', 'size', 'versionLabel', 'askVersion', 'told']) delete it[k];
+          Object.assign(it, readVersionPicker(box), { pick: true });
+          const v = liveVersions((state.products||[]).find(p=>p.id===it.productId)).find(x=>x.id===it.versionId);
+          if (v) it.versionLabel = versionLabel(v);
+          if (v && it.libHint) { it.price = null; delete it.libHint; [c.items[i]] = fillPricesFromLibrary([it], state.products || [], chatStore(c) || ''); applyChatToForm(); renderChat(); }
+        },
+      });
+      box.querySelectorAll('input').forEach(inp => inp.addEventListener('input', () => Object.assign(it, readVersionPicker(box), { pick: true })));
+    });
     chatOut.querySelectorAll('.finChatItemDel').forEach(b => b.addEventListener('click', () => {
       c.items.splice(Number(b.dataset.i), 1);
       if (!c.items.length) { draft.chat = null; renderChat(); return; }
@@ -20899,6 +20939,7 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
     }));
     chatOut.querySelector('#finChatUseMoment')?.addEventListener('change', (e) => {
       c.useMoment = !!e.target.checked;
+      retagChat(c); // la tienda sale de la bitácora: sin ella puede ser otra versión
       applyChatToForm(); renderChat();
     });
   };
@@ -20927,8 +20968,6 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
       error = 'Sin clave de Claude lo ordeno con reglas simples (configúrala en Ajustes).';
     }
     if (!parsed) parsed = localParsePurchase(text, cats, learned);
-    // Lo que no trae precio lo saca de la biblioteca (por kg × peso, o precio de uno × cuántos)
-    parsed.items = fillPricesFromLibrary(parsed.items, state.products || []);
     if (!parsed.items.length) {
       draft.chat = null;
       if (chatOut) chatOut.innerHTML = `<div class="finChatNote warn">No entendí productos ahí. Prueba: «2 leches 8.40, pan 3».</div>`;
@@ -20936,6 +20975,8 @@ function openFinanceEntryModal(existingId=null, typeOverride=null){
     }
     const moment = resolveMoment(parsed, journal, now);
     draft.chat = { ...parsed, text, moment, useMoment: moment.from !== 'ahora', learned: {}, error };
+    // Reconoce la versión y pone de la biblioteca el precio que falte (por kg × peso, o de uno × cuántos)
+    retagChat(draft.chat);
     applyChatToForm();
     renderChat();
     // En el teléfono: que se vea la lista completa
@@ -21065,6 +21106,8 @@ backdrop.querySelector('#finEntrySave')?.addEventListener('click', ()=>{
     const c = draft.chat;
     const store = chatStore(c);
     const journalId = c.useMoment && c.moment?.entry ? c.moment.entry.id : null;
+    // Cada versión aprende lo que costó en esa tienda
+    if (learnFromChat(c.items, state.products || [], { store: store || '', date: dval })) persist();
     const groups = splitByItem(c.items, amount);
     // Si José cambió a mano la categoría del formulario y todo es de una sola categoría, manda la suya
     if (groups.length === 1 && draft.category && draft.category !== groups[0].category) groups[0].category = draft.category;
