@@ -11,19 +11,12 @@
  * No toca localStorage ni la red.
  */
 
+import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2143";
+import { withMergedIds, identify, priceAt, normalizeSize } from "./productVersions.js?v=2143";
+
+export { norm, matchProduct, isWeighed, isLoose };
+
 const DAY = 86_400_000;
-
-export const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")
-  .replace(/[^a-z0-9ñ\s]/g, " ").replace(/\s+/g, " ").trim();
-
-/** Singular aproximado para comparar ("huevos" → "huevo", "panes" → "pan"). */
-function singular(w) {
-  if (w.length > 4 && /[^aeiou]es$/.test(w)) return w.slice(0, -2);
-  if (w.length > 3 && w.endsWith("s")) return w.slice(0, -1);
-  return w;
-}
-const keyWords = (s) => norm(s).split(" ").filter((w) => w.length >= 2 && !FILLER.has(w)).map(singular);
-const FILLER = new Set(["de", "del", "la", "el", "los", "las", "un", "una", "unos", "unas", "y", "con", "para", "por", "mas", "x"]);
 
 export const itemKey = (it) => (it?.productId ? `p:${it.productId}` : `n:${keyWords(it?.name).join(" ")}`);
 
@@ -37,9 +30,6 @@ const UNIT_WORDS = {
 const NUMBER_WORDS = { un: 1, una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, medio: 0.5, media: 0.5 };
 
 // ---- Productos por peso (precio por kg en la biblioteca) ----
-
-/** ¿El producto se vende por peso? (en la biblioteca su precio es por kg) */
-export const isWeighed = (product) => /kg|kilo/i.test(String(product?.unit || ""));
 
 /**
  * Una línea pesada a partir de lo que se sepa: lo pagado, los kg, o ambos.
@@ -74,12 +64,6 @@ export function weighedHistoryFields(line) {
 }
 
 // ---- Productos sueltos (pan, queso en tajadas…): precio por unidad en la biblioteca ----
-
-/**
- * ¿El producto se compra suelto? En la biblioteca su precio es POR UNIDAD (un pan, S/ 0.30) y lo
- * que se anota al comprar es el TOTAL pagado (S/ 5 de pan), no el precio de uno.
- */
-export const isLoose = (product) => Boolean(product?.loose) && !isWeighed(product);
 
 /**
  * ¿Lo escrito parece el total de varias unidades y no el precio de una? Para productos que aún no
@@ -168,6 +152,7 @@ export function parseListText(text = "") {
     if (!(price > 0)) price = null;
     let qty = null;
     let unit = "";
+    let size = null; // "2 mantequillas de 200 g": lo del empaque, aparte de cuántas
     let bareTail = false;
     // "(6)" o "x6" o "x 6" al final
     let m = s.match(/(?:\(\s*(\d+(?:[.,]\d+)?)\s*\)|\bx\s*(\d+(?:[.,]\d+)?))\s*$/i);
@@ -198,13 +183,17 @@ export function parseListText(text = "") {
       s = m[1].trim();
     } else if (m && m[1] && (!m[3] || UNIT_WORDS[m[3].toLowerCase()])) {
       if (qty == null && !m[3]) bareTail = true; // "Queso 9": ¿cantidad o precio? se decide con toda la lista
-      qty = qty ?? parseQty(m[2]);
-      unit = unit || (m[3] ? UNIT_WORDS[m[3].toLowerCase()] : "");
+      const tailUnit = m[3] ? UNIT_WORDS[m[3].toLowerCase()] : "";
+      if (qty != null && !unit && /^(g|kg|ml|l)$/.test(tailUnit)) size = normalizeSize(`${m[2]} ${tailUnit}`);
+      else {
+        qty = qty ?? parseQty(m[2]);
+        unit = unit || tailUnit;
+      }
       s = m[1].trim();
     }
-    const name = s.replace(/\s+/g, " ").replace(/^(de|del)\s+/i, "").trim();
+    const name = s.replace(/\s+/g, " ").replace(/^(de|del)\s+/i, "").replace(/\s+(de|del)$/i, "").trim();
     if (!name || !/[a-zñáéíóú]/i.test(name)) continue;
-    out.push({ raw, name: name.charAt(0).toUpperCase() + name.slice(1), qty, unit, ...(price ? { price: Math.round(price * 100) / 100 } : {}), ...(bareTail ? { _bare: true } : {}) });
+    out.push({ raw, name: name.charAt(0).toUpperCase() + name.slice(1), qty, unit, ...(size ? { size } : {}), ...(price ? { price: Math.round(price * 100) / 100 } : {}), ...(bareTail ? { _bare: true } : {}) });
   }
   // Si en la lista hay precios escritos ("Pepsi 5.5"), un número entero suelto al final también es
   // precio ("Queso 9", "Nutella 8"); si no hay ninguno, sigue siendo cantidad ("huevos 12").
@@ -214,35 +203,6 @@ export function parseListText(text = "") {
     delete i._bare;
   }
   return out;
-}
-
-/** Busca el producto de la biblioteca que corresponde a un nombre escrito. */
-export function matchProduct(name, products = []) {
-  const target = keyWords(name);
-  if (!target.length) return null;
-  const tKey = target.join(" ");
-  let best = null;
-  let bestScore = 0;
-  for (const p of products) {
-    if (!p || !p.name) continue;
-    const pw = keyWords(p.name);
-    if (!pw.length) continue;
-    const pKey = pw.join(" ");
-    let score = 0;
-    if (pKey === tKey) score = 1;
-    else {
-      const set = new Set(pw);
-      const common = target.filter((w) => set.has(w)).length;
-      if (!common) continue;
-      // todas las palabras escritas están en el producto ("arroz" → "Arroz Costeño 5kg")
-      const coverage = common / target.length;
-      const precision = common / pw.length;
-      score = coverage * 0.75 + precision * 0.25;
-      if (pw[0] === target[0]) score += 0.05;
-    }
-    if (score > bestScore) { bestScore = score; best = p; }
-  }
-  return bestScore >= 0.7 ? best : null;
 }
 
 const median = (arr) => {
@@ -264,7 +224,7 @@ const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 export function learnRhythm(history = [], { now = new Date(), products = [] } = {}) {
   const byKey = new Map();
   const productById = new Map(products.map((p) => [p.id, p]));
-  for (const entry of history || []) {
+  for (const entry of withMergedIds(history || [], products)) {
     const day = toDay(entry?.date);
     if (!day) continue;
     for (const it of entry.items || []) {
@@ -372,16 +332,20 @@ export function weeklyMinimum(rhythm) {
  *   gusto  → producto marcado como gusto/premio o categoría de antojos,
  *   sinprecio → no está en la biblioteca y nunca se compró: no se sabe el precio.
  */
-export function analyzeList(parsed = [], { products = [], rhythm = new Map() } = {}) {
-  const items = parsed.map((p, i) => {
-    const product = matchProduct(p.name, products);
+export function analyzeList(parsed = [], { products = [], rhythm = new Map(), store = "" } = {}) {
+  const items = parsed.map((p0, i) => {
+    // Marca, tamaño, tienda y precio: el producto es uno solo y esto dice cuál versión
+    const r = identify(p0, products, { store });
+    const { product, version, told } = r;
+    const p = { ...p0, qty: r.qty, unit: r.unit };
     const key = product ? `p:${product.id}` : `n:${keyWords(p.name).join(" ")}`;
     let stat = rhythm.get(key);
     if (!stat && product) stat = rhythm.get(`n:${keyWords(product.name).join(" ")}`);
     if (!stat) for (const s of rhythm.values()) if (matchProduct(p.name, [{ id: s.key, name: s.name }])) { stat = s; break; }
     // El precio escrito en el mensaje manda; si no, el de la biblioteca o el de la última compra
     const written = Number(p.price) > 0 ? Number(p.price) : 0;
-    const ppk = Number(product?.price) || 0;
+    // Una versión que no se conocía no tiene precio todavía: el del producto es de otra
+    const ppk = version ? priceAt(version, store) : told && product?.versions?.length ? 0 : Number(product?.price) || 0;
     const weighed = isWeighed(product);
     const paidWritten = weighed && written ? written : 0;
     let price;
@@ -396,7 +360,7 @@ export function analyzeList(parsed = [], { products = [], rhythm = new Map() } =
       else if (paidWritten && perKg) { qty = round3(paidWritten / perKg); price = perKg; }
       else if (paidWritten) { qty = 1; price = paidWritten; } // sin precio por kg: al guardar pide los kg
       else { qty = kgWritten ?? stat?.avgQty ?? 1; price = perKg; }
-    } else if (product && (isLoose(product) || looksLikeTotal(product, written, p.qty))) {
+    } else if (product && (isLoose(product) || (!told && !product?.versions?.length && looksLikeTotal(product, written, p.qty)))) {
       // Suelto: lo escrito es lo pagado (S/ 5 de pan), salvo que sea el precio de uno ("pan x10 a 0.30")
       const up = ppk || stat?.lastPrice || 0;
       const perUnit = written && up > 0 && written < up * 2 && Number(p.qty) > 1;
@@ -412,7 +376,7 @@ export function analyzeList(parsed = [], { products = [], rhythm = new Map() } =
       price = written || ppk || stat?.lastPrice || 0;
       qty = written ? (p.qty || 1) : (p.qty || stat?.avgQty || 1);
     }
-    const name = product?.name || stat?.name || p.name;
+    const name = product?.name || (r.brand || r.size ? "" : stat?.name) || r.name || p.name;
     let group = "falta";
     let reason = "";
     if (isTreat(product || stat)) {
@@ -435,6 +399,13 @@ export function analyzeList(parsed = [], { products = [], rhythm = new Map() } =
       id: `li${i}`,
       name,
       written: p.name,
+      ...(version ? { versionId: version.id } : {}),
+      ...(!version && r.brand ? { brand: r.brand } : {}),
+      ...(!version && r.size ? { size: r.size } : {}),
+      ...(r.label ? { versionLabel: r.label } : {}),
+      ...(r.ask ? { askVersion: true } : {}),
+      ...(told ? { told: true } : {}),
+      ...(r.suggest ? { suggestId: r.suggest.id } : {}),
       productId: product?.id || stat?.productId || "",
       category: product?.category || stat?.category || p.category || "",
       qty: weighed ? round3(qty) : round2(qty),

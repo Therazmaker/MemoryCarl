@@ -10,6 +10,7 @@
  */
 
 import { DEFAULT_GEMINI_MODEL, resolveGeminiModel, geminiThinkingConfig } from "../ai/geminiModels.js";
+import { liveVersions, versionLabel, normalizeSize } from "./productVersions.js?v=2143";
 import { GROUP_IDS, classifyProductName } from "./productGroups.js";
 
 export const BRAIN_INTENTS = ["compra", "lista", "me_alcanza", "rutina", "pregunta"];
@@ -23,7 +24,7 @@ const money = (n) => `S/ ${(Math.round((Number(n) || 0) * 100) / 100).toFixed(2)
 /** Contexto compacto para la IA. */
 export function brainContext({ products = [], rhythm = new Map(), runway = null, routines = [], chat = [], now = new Date(), apartHabits = "" } = {}) {
   const lib = (products || []).filter((p) => p && p.name).slice(0, 400)
-    .map((p) => `${p.id}|${str(p.name, 60)}|${Number(p.price) || 0}|${/kg|kilo/i.test(String(p.unit || "")) ? "kg" : (p.unit || "u")}|${str(p.category, 30)}`).join("\n");
+    .map((p) => `${p.id}|${str(p.name, 60)}|${Number(p.price) || 0}|${/kg|kilo/i.test(String(p.unit || "")) ? "kg" : (p.unit || "u")}|${str(p.category, 30)}${liveVersions(p).length ? `|${liveVersions(p).slice(0, 8).map((v) => `${versionLabel(v)} ${Number(v.price) || 0}`).join("; ")}` : ""}`).join("\n");
   const due = [...(rhythm?.values?.() || [])].filter((s) => s.intervalDays).sort((a, b) => (a.dueInDays ?? 99) - (b.dueInDays ?? 99)).slice(0, 25)
     .map((s) => `${s.name}: cada ~${s.intervalDays} días, última hace ${s.daysSince} días${s.dueInDays <= 0 ? " (ya toca)" : ""}`).join("\n");
   const rw = runway
@@ -36,7 +37,7 @@ export function brainContext({ products = [], rhythm = new Map(), runway = null,
     `Hoy: ${DOW[now.getDay()]} ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}. Moneda: soles (S/), Perú.`,
     `Dinero: ${rw}`,
     rt ? `Rutinas protegidas (no se cuestionan): ${rt}` : "",
-    `Biblioteca de productos (id|nombre|precio|unidad|categoría; si la unidad es kg el precio es por kg):\n${lib || "(vacía)"}`,
+    `Biblioteca de productos (id|nombre|precio|unidad|categoría|versiones con su precio; si la unidad es kg el precio es por kg):\n${lib || "(vacía)"}`,
     due ? `Ritmo de compra aprendido:\n${due}` : "",
     apartHabits ? `En Finanzas registra aparte (no con la compra): ${apartHabits}` : "",
     recent ? `Conversación reciente:\n${recent}` : "",
@@ -47,7 +48,7 @@ export const BRAIN_SYSTEM = `Eres Carl, el asistente de compras de una familia e
 
 {
   "intent": "compra" | "lista" | "me_alcanza" | "rutina" | "pregunta",
-  "items": [{ "name": "texto", "productId": "id de la biblioteca o null", "qty": número, "unit": "u" | "kg" | "g" | "l" | "ml" | "paq", "price": número o null, "paid": número o null, "group": "grupo" }],
+  "items": [{ "name": "texto", "productId": "id de la biblioteca o null", "brand": "marca o null", "size": "tamaño o null", "qty": número, "unit": "u" | "kg" | "g" | "l" | "ml" | "paq", "price": número o null, "paid": número o null, "group": "grupo" }],
   "buyer": "yo" | "fergis" | null,
   "store": "texto" | null,
   "spend": { "amount": número, "desc": "texto", "mealType": "desayuno" | "almuerzo" | "cena" | "snack_trabajo" | "merienda_ninos" | "otro", "who": "yo" | "fergis" } | null,
@@ -67,6 +68,7 @@ Reglas para items:
 - "price" es el precio por unidad (o por kg si es por peso). "paid" es lo que se pagó por toda la línea.
 - "1 sol de pan" = paid 1. "2 leches a 4.20" = qty 2, price 4.20.
 - Si el producto está en la biblioteca, pon su productId (busca por significado: "coca" puede ser "Coca-Cola 3L", "palta" = "aguacate") y usa como name el nombre de la biblioteca.
+- Marca y tamaño del empaque van en brand y size, no en name: "mantequilla laive 200g a 9.50" = name "Mantequilla", brand "Laive", size "200 g", qty 1, price 9.50. Solo si los dijo; si no, null (la app deduce cuál fue por la tienda y el precio). Otra marca u otro tamaño es el MISMO producto; pero leche condensada no es leche.
 - Para productos que en la biblioteca son por kg y solo dicen cuánto se pagó, pon paid y deja qty en null.
 - NUNCA inventes precios: si no se dijo y no está en la biblioteca, price null.
 - Limpia los nombres (sin "compré", "un", "a").
@@ -94,6 +96,8 @@ export function parseBrainReply(raw) {
     unit: ["u", "kg", "g", "l", "ml", "paq"].includes(it?.unit) ? it.unit : "",
     price: num(it?.price),
     paid: num(it?.paid),
+    ...(it?.brand ? { brand: str(it.brand, 40) } : {}),
+    ...(normalizeSize(it?.size) ? { size: normalizeSize(it.size) } : {}),
     group: GROUP_IDS.includes(it?.group) ? it.group : null,
   })).filter((it) => it.name);
   const sp = j.spend && typeof j.spend === "object" ? j.spend : null;
@@ -135,11 +139,12 @@ export function brainItemsToParsed(items = [], products = []) {
       price = it.paid || (it.price && it.qty ? Math.round(it.price * it.qty * 100) / 100 : null);
       if (unit !== "kg" && unit !== "g") { qty = null; unit = ""; }
     } else {
-      price = it.price || (it.paid ? Math.round((it.paid / (it.qty || 1)) * 100) / 100 : null);
-      if (unit === "kg" || unit === "g") unit = ""; // no es por peso en la biblioteca
+      // "200 g" en algo que no va por peso es el tamaño del empaque (lo separa identify), no 200 unidades
+      const n = /^(g|ml|kg|l)$/.test(unit) ? 1 : it.qty || 1;
+      price = it.price || (it.paid ? Math.round((it.paid / n) * 100) / 100 : null);
     }
     const category = prod?.category || it.group || classifyProductName(name) || "";
-    return { raw: it.name, name, qty: qty || null, unit: unit || "", ...(price ? { price } : {}), ...(category ? { category } : {}) };
+    return { raw: it.name, name, qty: qty || null, unit: unit || "", ...(prod ? { productId: prod.id } : {}), ...(it.brand ? { brand: it.brand } : {}), ...(it.size ? { size: it.size } : {}), ...(price ? { price } : {}), ...(category ? { category } : {}) };
   });
 }
 

@@ -10,6 +10,8 @@
  * Lógica pura.
  */
 
+import { mergeVersions, absorbedIds } from "./productVersions.js?v=2143";
+
 const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
 const stamp = (p) => String(p?.updatedAt || p?.history?.[p.history.length - 1]?.date || "");
 
@@ -19,13 +21,16 @@ const stamp = (p) => String(p?.updatedAt || p?.history?.[p.history.length - 1]?.
  * @returns {{ products: object[], added: number, updated: number }}
  */
 export function mergeProducts(local = [], cloud = []) {
-  const out = (Array.isArray(local) ? local : []).filter(Boolean).map((p) => ({ ...p }));
+  // Los productos que se unieron a otro (aquí o en otro teléfono) no vuelven
+  const absorbed = absorbedIds([...(Array.isArray(local) ? local : []), ...(Array.isArray(cloud) ? cloud : [])].filter(Boolean));
+  const all = (Array.isArray(local) ? local : []).filter(Boolean);
+  const out = all.filter((p) => !absorbed.has(String(p.id))).map((p) => ({ ...p }));
   const byId = new Map(out.filter((p) => p.id).map((p) => [String(p.id), p]));
   const byName = new Map(out.map((p) => [norm(p.name), p]));
   let added = 0;
-  let updated = 0;
+  let updated = all.length - out.length;
   for (const c of Array.isArray(cloud) ? cloud : []) {
-    if (!c || !c.name) continue;
+    if (!c || !c.name || absorbed.has(String(c.id))) continue;
     const mine = (c.id && byId.get(String(c.id))) || byName.get(norm(c.name));
     if (!mine) {
       const copy = { ...c };
@@ -41,10 +46,16 @@ export function mergeProducts(local = [], cloud = []) {
     const mergedHist = hist.filter((h) => { const k = `${h?.date}|${h?.price}`; if (seen.has(k)) return false; seen.add(k); return true; })
       .sort((a, b) => String(a?.date || "").localeCompare(String(b?.date || "")));
     let touched = false;
+    const before = JSON.stringify([mine.versions || [], mine.mergedFrom || []]);
+    const versions = mergeVersions(mine.versions, c.versions);
+    const mergedFrom = [...new Map([...(mine.mergedFrom || []), ...(c.mergedFrom || [])].map((m) => [m.id, m])).values()];
     if (stamp(c) > stamp(mine)) {
       Object.assign(mine, { ...c, id: mine.id || c.id });
       touched = true;
     }
+    if (versions.length) mine.versions = versions;
+    if (mergedFrom.length) mine.mergedFrom = mergedFrom;
+    if (JSON.stringify([versions, mergedFrom]) !== before) touched = true;
     if (mergedHist.length !== (mine.history || []).length) { mine.history = mergedHist; touched = true; }
     if (touched) updated++;
   }
