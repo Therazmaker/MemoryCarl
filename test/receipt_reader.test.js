@@ -26,7 +26,8 @@ test("boleta: el precio es del renglón, el total no es producto y la basura del
   assert.deepEqual(r.unread, []);
   assert.deepEqual(r.items.map((i) => [i.name, i.qty, i.paid]).slice(2, 5), [["Fideos tornillo", 2, 1.8], ["Caldo de gallina", 1, 1.7], ["Filete de pechuga", 2, 27]]);
   assert.deepEqual(r.items[2].size, { n: 250, u: "g" });
-  assert.equal(r.items[0].name, "Huevos de granja x12");
+  assert.equal(r.items[0].name, "Huevos de granja");
+  assert.deepEqual([r.items[0].size, r.items[0].qty], [{ n: 12, u: "u" }, 1]);
   assert.equal(cleanPasted("pan [cite: 3]"), "pan ");
 });
 

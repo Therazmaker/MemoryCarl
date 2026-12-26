@@ -10,9 +10,9 @@
 import {
   loadEaten, saveEaten, removeEaten, setIngredientSource, setDishPerWeek, weekCalendar, dishEmoji, allPurchases, crossEntry, unusedPurchases,
   daysBetween, EATEN_MEALS, MEAL_EMOJI, MIN_DAYS,
-} from "./eatenLog.js?v=2144";
-import { eatersText } from "./portions.js?v=2144";
-import { loadRecipes } from "./homeRecipes.js?v=2144";
+} from "./eatenLog.js?v=2145";
+import { eatersText } from "./portions.js?v=2145";
+import { loadRecipes } from "./homeRecipes.js?v=2145";
 import { loadMealSchedule } from "./mealSchedule.js";
 
 const UI_KEY = "memorycarl_week_standard_ui_v1";

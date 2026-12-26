@@ -49,6 +49,20 @@ export function normalizeSize(v) {
   return base && n > 0 ? { n: round2(n * base[1]), u: base[0] } : null;
 }
 
+/**
+ * Lo que una persona escribe en la casilla del tamaño. Además de "200 g", entiende los paquetes por
+ * unidades: "12", "x12", "12 huevos", "docena". Un número grande solo ("200") puede ser gramos: null.
+ */
+export function typedSize(v) {
+  const direct = normalizeSize(v);
+  if (direct) return direct;
+  const t = norm(v);
+  if (/^media docena\b/.test(t)) return { n: 6, u: "u" };
+  if (/^(una |1 )?docena\b/.test(t)) return { n: 12, u: "u" };
+  const m = t.match(/^(?:(?:pack|paquete|caja|bandeja)\s+)?(?:de\s+)?x?\s*(\d{1,2})(?:\s*(?:un|unids?|huevos?|panes|rollos?|piezas?|sobres?|bolsitas?|latas?|botellas?|tajadas?|pa[nñ]ales))?$/);
+  return m && Number(m[1]) > 0 ? { n: Number(m[1]), u: "u" } : null;
+}
+
 export function sizeLabel(size) {
   const s = normalizeSize(size);
   if (!s) return "";

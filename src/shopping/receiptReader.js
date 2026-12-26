@@ -11,7 +11,7 @@
  * del renglón entero o el de cada uno, y para avisar si algo no cuadra.
  */
 
-import { normalizeSize } from "./productVersions.js?v=2143";
+import { normalizeSize } from "./productVersions.js?v=2145";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const PRICE_RE = /[\s\-–—:=.]*(?:s\/\.?|soles|pen)\s*(\d{1,3}(?:[,.]\d{3})+[.,]\d{1,2}|\d+(?:[.,]\d{1,2})?)\s*(c\/u|cada un[oa])?\s*$/i;
@@ -46,7 +46,7 @@ function readLine(raw, bare) {
   if (!m) return null;
   let s = raw.slice(0, m.index).replace(/^\s*(?:[-*•·▪◦✓✔☐☑✅⬜]|\[\s?[xX]?\s?\]|\d+[.)]\s)\s*/, "").trim();
   let qty = 1;
-  // «(x2)» o «2 x» = cuántos llevó. «Vasos x4» sin paréntesis es lo que trae el paquete: queda en el nombre
+  // «(x2)» o «2 x» = cuántos llevó. «Vasos x4» sin paréntesis es lo que trae el paquete
   const q = s.match(/\(\s*x\s*(\d+)\s*\)|\(\s*(\d+)\s*(?:u|und|unid|unidades)?\.?\s*\)/i);
   if (q) { qty = Number(q[1] || q[2]) || 1; s = `${s.slice(0, q.index)} ${s.slice(q.index + q[0].length)}`; }
   else {
@@ -59,6 +59,11 @@ function readLine(raw, bare) {
     const n = Number(z[2].replace(",", ".")) * (Number(z[1]) || 1);
     size = normalizeSize(`${round2(n)} ${z[3]}`);
     if (size) s = `${s.slice(0, z.index)} ${s.slice(z.index + z[0].length)}`;
+  }
+  else {
+    // «Huevos x12»: lo que trae el paquete. En «Tortillas x8 240g» manda el peso
+    const pk = s.match(/\sx\s*(\d{1,3})(?:\s*(?:u|und|unid|unidades)\b\.?)?(?=\s|$)/i);
+    if (pk && Number(pk[1]) > 1) { size = { n: Number(pk[1]), u: "u" }; s = `${s.slice(0, pk.index)} ${s.slice(pk.index + pk[0].length)}`; }
   }
   const name = s.replace(/\s+/g, " ").replace(/[\s\-–—:=,.]+$/, "").trim().slice(0, 80);
   if (!/[a-zñáéíóú]/i.test(name)) return null;

@@ -90,32 +90,32 @@ import { viewNeuroChat, wireNeuroChat, initNeuroChat } from "./chat/neurochat-ui
 import { viewDayCalendar, wireDayCalendar, viewDayDetail, wireDayDetail, dayUiState } from "./day/day-calendar-ui.js";
 import { getAllDays as getDaysForEngine } from "./day/dayStore.js";
 import { viewSemana, wireSemana, seedSemana } from "./semana/semana.js";
-import { readReceipt } from "./shopping/receiptReader.js?v=2144";
+import { readReceipt } from "./shopping/receiptReader.js?v=2145";
 import { sendShoppingAiMessage, generateDaySummary, formatDayLabel, todayISO, getChefAiSettings, saveChefAiSettings, callClaude, explainAiError } from "./shopping/shoppingAi.js";
 import { createMealBundle, consumeMealPortion, getActiveMealInventory, loadMealBundles, updateMealBundle, deleteMealBundle, saveMealBundles } from "./shopping/mealBundles.js";
 import { generateDailyBriefing, buildDailyFlowContext, computeDailyLiquidity, getLimaDate, getLimaDateString } from "./services/dailyFlowEngine.js";
 import { enrichProductData } from "./shopping/productIntelligence.js";
 // Con versión: así el teléfono no se queda con una copia vieja de La Canasta
-import { renderBasket, wireBasket, pushWeeklyList, pushForgottenPurchase } from "./shopping/basket-ui.js?v=2144";
-import { applyPortions, editPortion, editCost, rememberPortions, learnedUse, cleanEaters, personName, eatersText, missingSizes, saysUsual, onlyUsual, usualMeal, usualByPerson } from "./shopping/portions.js?v=2144";
-import { MISSING_KEY } from "./shopping/missingList.js?v=2144";
-import { allPurchases, looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2144";
-import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2144";
+import { renderBasket, wireBasket, pushWeeklyList, pushForgottenPurchase } from "./shopping/basket-ui.js?v=2145";
+import { applyPortions, editPortion, editCost, rememberPortions, learnedUse, cleanEaters, personName, eatersText, missingSizes, saysUsual, onlyUsual, usualMeal, usualByPerson } from "./shopping/portions.js?v=2145";
+import { MISSING_KEY } from "./shopping/missingList.js?v=2145";
+import { allPurchases, looksLikeEaten, resolvePastDay, addEaten, loadEaten, saveEaten, markRecipeDeleted, EATEN_MEALS } from "./shopping/eatenLog.js?v=2145";
+import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekStandard-ui.js?v=2145";
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
 import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
 import { uploadStatsToday, fmtBytes } from "./services/syncTransfer.js";
 import { renderAgenda, wireAgenda, agendaWidgetTasks, agendaWidgetInfo, applyAgendaFromWidget } from "./agenda/agenda-ui.js";
-import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js?v=2143";
-import { liveVersions, usualVersion, editVersion, upsertVersion, normalizeSize, versionLabel } from "./shopping/productVersions.js?v=2143";
-import { repeatedCardHtml, handleLibraryClick } from "./shopping/productVersions-ui.js?v=2143";
-import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./shopping/versionPicker.js?v=2143";
+import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js?v=2145";
+import { liveVersions, usualVersion, editVersion, upsertVersion, typedSize, versionLabel } from "./shopping/productVersions.js?v=2145";
+import { repeatedCardHtml, handleLibraryClick } from "./shopping/productVersions-ui.js?v=2145";
+import { versionPickerHtml, readVersionPicker, wireVersionPicker, VERSION_CSS } from "./shopping/versionPicker.js?v=2145";
 import { proposeGroups, groupEmoji, classifyProductName } from "./shopping/productGroups.js";
-import { classifyWithAi } from "./shopping/basketBrain.js?v=2144";
+import { classifyWithAi } from "./shopping/basketBrain.js?v=2145";
 import { getClaudeSettings } from "./services/claudeClient.js";
 import {
   PURCHASE_MODEL, PURCHASE_CATS_KEY, buildPurchasePrompt, parsePurchaseReply, localParsePurchase, resolveMoment, fillPricesFromLibrary, tagVersions, learnFromChat,
   splitByCategory, splitByItem, itemsSummary, itemsTotal, allPriced, itemLabel, learnCategory, localParts,
-} from "./finance/purchaseChat.js?v=2144";
+} from "./finance/purchaseChat.js?v=2145";
 import { loadAgenda, updateAgenda } from "./agenda/agendaStore.js";
 import { findPurchaseVisit, linkMovements } from "./places/placesEngine.js?v=2126";
 import { getNeuroChatSettings } from "./settings/neurochatSettings.js";
@@ -146,7 +146,7 @@ import {
 import {
   RECIPE_MODEL, ING_KINDS, loadRecipes, saveRecipes, loadHabits, saveHabits, findRecipe, deleteRecipe, recipeTotals, saveRecipeFromDish,
   looksLikeMealPlan, buildBreakdownContext, breakdownMeal, scheduleDishes, pruneExpiredDishes, resolvePlanDay,
-} from "./shopping/homeRecipes.js?v=2144";
+} from "./shopping/homeRecipes.js?v=2145";
 import { recordUsage } from "./services/tokenUsage.js";
 
 try {
@@ -17477,8 +17477,8 @@ function renderEatenDraft(d, box){
   }).join("");
   const sizes = missingSizes(d.dishes.filter(x => mbKind(x) === "casa"), state.products || []).slice(0, 2).map(p => `
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px;color:#fde68a;">
-        <span style="flex:1 1 150px;">📦 ¿De cuánto es el paquete de ${escapeHtml(p.name)}?</span>
-        <input class="input" data-mb-size="${escapeHtml(p.id)}" placeholder="200 g" aria-label="Tamaño del paquete de ${escapeHtml(p.name)}" style="width:78px;font-size:12px;padding:4px 6px;">
+        <span style="flex:1 1 150px;">📦 ${p.units ? "¿Cuántos trae el paquete de" : "¿De cuánto es el paquete de"} ${escapeHtml(p.name)}?</span>
+        <input class="input" data-mb-size="${escapeHtml(p.id)}" ${p.units ? "data-units" : ""} placeholder="${p.units ? "12" : "200 g"}" aria-label="Tamaño del paquete de ${escapeHtml(p.name)}" style="width:78px;font-size:12px;padding:4px 6px;">
         <button class="btn ghost" data-mb-sizeok="${escapeHtml(p.id)}" style="font-size:11.5px;padding:4px 9px;">OK</button>
       </div>`).join("");
   return `
@@ -17586,8 +17586,10 @@ function wireMealBreakdownCard(root){
   // De cuánto es el paquete: se pregunta una sola vez y queda en la biblioteca
   card.querySelectorAll("[data-mb-sizeok]").forEach(el => el.addEventListener("click", () => {
     const p = (state.products || []).find(x => x.id === el.dataset.mbSizeok);
-    const size = normalizeSize(card.querySelector(`[data-mb-size="${CSS.escape(el.dataset.mbSizeok)}"]`)?.value);
-    if (!p || !size || size.u === "u") { toast("Escríbelo así: 200 g, 1 kg o 500 ml"); return; }
+    const sizeEl = card.querySelector(`[data-mb-size="${CSS.escape(el.dataset.mbSizeok)}"]`);
+    const units = sizeEl?.dataset.units !== undefined;
+    const size = typedSize(sizeEl?.value);
+    if (!p || !size || (size.u === "u") !== units) { toast(units ? "Escribe cuántos trae: 12" : "Escríbelo así: 200 g, 1 kg o 500 ml"); return; }
     const usual = usualVersion(p);
     if (usual) editVersion(p, usual.id, { size });
     else { const v = upsertVersion(p, { size, price: p.price }); if (v) v.bought = 1; }

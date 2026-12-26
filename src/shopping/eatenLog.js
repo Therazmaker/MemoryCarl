@@ -10,9 +10,9 @@
  * La lista la corrige el usuario; lo que quita o cambia se recuerda para la próxima.
  */
 
-import { matchProduct, itemKey, isWeighed } from "./basketEngine.js?v=2144";
-import { resolveProduct, defaultVersion, findVersion, usualVersion, normalizeSize, withMergedIds } from "./productVersions.js?v=2143";
-import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js?v=2144";
+import { matchProduct, itemKey, isWeighed } from "./basketEngine.js?v=2145";
+import { resolveProduct, defaultVersion, findVersion, usualVersion, normalizeSize, withMergedIds } from "./productVersions.js?v=2145";
+import { normName, loadRecipes, saveRecipes, loadHabits, saveHabits } from "./homeRecipes.js?v=2145";
 
 export const EATEN_KEY = "memorycarl_eaten_log_v1";
 export const EATEN_MEALS = ["desayuno", "almuerzo", "merienda", "cena"];
@@ -317,7 +317,7 @@ export function parseQty(q) {
   if (!(n > 0)) return null;
   if (/^(kg|kgs|kilos?)$/.test(unit)) return { kg: n };
   if (/^(g|gr|grs|gramos?)$/.test(unit)) return { kg: n / 1000 };
-  if (!unit || /^(u|und|unid|unidad|unidades)$/.test(unit)) return { u: n };
+  if (!unit || /^(u|und|unid|unidad|unidades|huevos?)$/.test(unit)) return { u: n };
   return null;
 }
 
@@ -351,6 +351,7 @@ function addNeeds(needs, dishes, products) {
     if (q?.kg) n.kg += q.kg * times;
     if (q?.u) n.u += q.u * times;
     if (!q?.kg) n.loosely = true; // "1 taza": los gramos no cuentan todo
+    if (!q?.u) n.notCounted = true; // ni las unidades
     if (i.kind === "base") n.kind = "base";
     n.dishes.add(d.name);
     needs.set(k, n);
@@ -365,6 +366,8 @@ function buyQty(n) {
   // Se sabe de cuánto es el paquete y cuántos gramos van: 120 g de una de 200 g es una
   const size = normalizeSize(usualVersion(n.product)?.size);
   if (size && size.u !== "u" && n.kg && !n.loosely) return Math.max(1, Math.ceil((n.kg * 1000) / size.n - 0.15));
+  // 17 huevos en paquetes de 12 son dos
+  if (size?.u === "u" && n.u && !n.notCounted) return Math.max(1, Math.ceil(n.u / size.n - 0.15));
   // Se tolera un pequeño exceso: 1.1 paquetes no obliga a comprar dos
   if (price && n.cost) return Math.max(1, Math.ceil(n.cost / price - 0.15));
   return 1;

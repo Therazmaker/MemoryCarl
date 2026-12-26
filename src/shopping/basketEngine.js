@@ -12,8 +12,8 @@
  */
 
 import { norm, keyWords, matchProduct, isWeighed, isLoose } from "./productMatch.js?v=2143";
-import { cleanPasted } from "./receiptReader.js?v=2144";
-import { withMergedIds, identify, priceAt, normalizeSize } from "./productVersions.js?v=2143";
+import { cleanPasted } from "./receiptReader.js?v=2145";
+import { withMergedIds, identify, priceAt, normalizeSize } from "./productVersions.js?v=2145";
 
 export { norm, matchProduct, isWeighed, isLoose };
 
