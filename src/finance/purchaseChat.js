@@ -13,7 +13,7 @@
 
 import { classifyProductName } from "../shopping/productGroups.js";
 import { matchProduct, isWeighed, isLoose } from "../shopping/basketEngine.js?v=2143";
-import { identify, priceAt, normalizeSize, learnPurchase, findVersion, versionLabel } from "../shopping/productVersions.js?v=2143";
+import { identify, priceAt, normalizeSize, learnPurchase, findVersion, liveVersions, versionLabel } from "../shopping/productVersions.js?v=2143";
 
 export const PURCHASE_MODEL = "claude-haiku-5-5";
 export const PURCHASE_CATS_KEY = "memorycarl_purchase_cats_v1";
@@ -162,7 +162,10 @@ export function fillPricesFromLibrary(items = [], products = [], store = "") {
     if (tm && !unit) { qty = Number(tm[1].replace(",", ".")); unit = tm[2]; name = name.slice(0, tm.index).trim(); }
     const product = known || matchProduct(name, lib);
     if (!product) return it;
-    const up = Number(product.price);
+    // Por kg también cambia con la marca y la tienda; de una marca nueva no se sabe
+    const v = known ? findVersion(known, it.versionId) : null;
+    const up = v ? priceAt(v, store) : it.brand && liveVersions(product).length ? 0 : Number(product.price);
+    if (!(up > 0)) return it;
     const kg = kgOf(qty, unit);
     if (isWeighed(product)) {
       if (!(kg > 0)) return it; // sin el peso no se sabe cuánto fue

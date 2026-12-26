@@ -251,3 +251,14 @@ test("chat de Finanzas: lo dicho se conserva al volver a mirar", () => {
 test("receta que dice la marca encuentra el producto", () => {
   assert.equal(productOf("Mantequilla Gloria", lib()).id, "m");
 });
+
+test("por kg: el precio que falta es el de esa marca en esa tienda", () => {
+  const q = { id: "q", name: "Queso", price: 40, unit: "kg" };
+  learnPurchase(q, { brand: "Laive", price: 40, store: "Tambo", date: "2026-12-01" });
+  learnPurchase(q, { brand: "Laive", price: 40, store: "Tambo", date: "2026-12-05" });
+  learnPurchase(q, { brand: "Gloria", price: 60, store: "Tambo", date: "2026-12-10" });
+  const fill = (brand) => fillPricesFromLibrary(tagVersions([{ name: "Queso", brand, qty: 500, unit: "g", price: null }], [q], "Tambo"), [q], "Tambo")[0];
+  assert.equal(fill("Gloria").price, 30);
+  assert.equal(fill("Laive").price, 20);
+  assert.equal(fill("Braedt").price, null, "de una marca nueva no se inventa");
+});
