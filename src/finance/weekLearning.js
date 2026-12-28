@@ -11,7 +11,7 @@
  * a partir de un resumen corto (no del detalle crudo).
  */
 
-import { classifyLines, MEAL_LABEL, norm } from "./weekBreakdown.js?v=2139";
+import { classifyLines, MEAL_LABEL, norm } from "./weekBreakdown.js?v=2156";
 import { claudeCallParams, claudeReplyText } from "../services/claudeModels.js";
 
 export const LEARN_MODEL = "claude-haiku-5-5";
@@ -19,6 +19,7 @@ const LEARN_KEY = "memorycarl_week_learning_v1";
 const MANUAL_KEY = "memorycarl_week_vital_manual_v1";
 const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
 const RELEARN_DAYS = 6;
+const FULL_WEEK_DAYS = 5;   // días anotados para que una semana sirva de comparación
 
 export const BLOCKS = [
   { id: "trabajo",       emoji: "💼", label: "Trabajo" },
@@ -64,8 +65,17 @@ export function prepareWeeks(weeks = [], ctx = {}) {
     const dayKeys = Object.keys(w.days || {}).sort();
     const lines = classifyLines(w.days, ctx);
     const byDay = dayKeys.map((dk) => round2(lines.filter((l) => l.day === dk).reduce((s, l) => s + l.amount, 0)));
-    return { weekKey: w.weekKey, dayKeys, lines, byDay, total: round2(byDay.reduce((s, x) => s + x, 0)) };
+    // Sin saber qué días se anotaron (ctx.noted), cuentan los que tienen algún gasto
+    const notedCount = dayKeys.filter((dk) => (ctx.noted ? ctx.noted.has(dk) : (w.days[dk] || []).length > 0)).length;
+    return { weekKey: w.weekKey, notedCount, dayKeys, lines, byDay, total: round2(byDay.reduce((s, x) => s + x, 0)) };
   });
+}
+
+/** Semanas anteriores que sirven para comparar: un día sin anotar no es un día de S/ 0. */
+export function fairPast(prepared = []) {
+  const past = prepared.slice(0, -1).filter((w) => w.total > 0);
+  const full = past.filter((w) => w.notedCount >= FULL_WEEK_DAYS);
+  return full.length >= 2 ? full : [];
 }
 
 /**
@@ -75,7 +85,7 @@ export function prepareWeeks(weeks = [], ctx = {}) {
 export function thermometer(prepared = [], todayKey = "") {
   if (!prepared.length) return null;
   const cur = prepared[prepared.length - 1];
-  const past = prepared.slice(0, -1).filter((w) => w.total > 0);
+  const past = fairPast(prepared);
   if (!past.length) return null;
   let dayIdx = cur.dayKeys.indexOf(todayKey);
   if (dayIdx < 0) dayIdx = 6;
@@ -94,7 +104,7 @@ export function thermometer(prepared = [], todayKey = "") {
 export function blockStats(prepared = []) {
   if (!prepared.length) return [];
   const cur = prepared[prepared.length - 1];
-  const past = prepared.slice(0, -1).filter((w) => w.total > 0);
+  const past = fairPast(prepared);
   return BLOCKS.map((b) => {
     const of = (w) => w.lines.filter((l) => blockOf(l) === b.id);
     const series = prepared.map((w) => round2(of(w).reduce((s, l) => s + l.amount, 0)));
@@ -219,7 +229,7 @@ export function buildDigest(prepared = [], opts = {}) {
   const weeks = prepared.filter((w) => w.total > 0).map((w) => {
     const per = {};
     for (const b of BLOCKS) { const v = round2(w.lines.filter((l) => blockOf(l) === b.id).reduce((s, l) => s + l.amount, 0)); if (v) per[b.id] = v; }
-    return { semana: w.weekKey, total: w.total, ...per };
+    return { semana: w.weekKey, dias_anotados: w.notedCount, total: w.total, ...per };
   });
   const bloques = {};
   for (const b of stats) {
@@ -242,6 +252,7 @@ const SYSTEM = `Eres el analista de gastos de una familia en Lima (montos en sol
 Devuelve SOLO un JSON válido, sin markdown, con esta forma:
 {"bloques": {"<bloque>": "<frase>"}, "etiquetas": {"<nombre exacto>": "vital" | "util" | "gusto"}, "consejo": "<frase>"}
 Reglas:
+- "dias_anotados" es de 7: un día sin anotar no es un día sin gasto, así que no compares semanas incompletas.
 - Una frase por bloque que tenga datos, de máximo 120 caracteres, en segunda persona ("sueles…", "casi siempre…"), que diga cómo se resuelve ese bloque con montos del resumen. No inventes montos ni productos.
 - "etiquetas": solo para los nombres de "sin_etiqueta". vital = necesario para comer, moverse, la casa o trabajar; util = ayuda pero se puede ajustar; gusto = antojo o se puede dejar. Sigue el criterio de "correcciones_del_usuario".
 - "consejo": una sola frase concreta para organizar mejor la próxima semana.`;
@@ -311,7 +322,7 @@ export async function learnWithAI({ digest, apiKey, previous = null, fetchImpl =
 export function idealWeek(prepared = [], opts = {}) {
   if (!prepared.length) return null;
   const cur = prepared[prepared.length - 1];
-  const past = prepared.slice(0, -1).filter((w) => w.total > 0);
+  const past = fairPast(prepared);
   if (past.length < 2) return null;
   const GUSTO_ALLOWANCE = 0.3;
   const blocks = BLOCKS.map((b) => {

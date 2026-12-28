@@ -10,7 +10,7 @@
 import {
   buildCoachModel, buildFlow, buildCoachDigest, ruleMessage, coachDailyMessage, coachChat,
   estimateUnrecordedSplit, matchItem, normalizeCoachMeta, niceDate, niceDay, effectiveDue, COACH_MODEL, isSpendableAccount, isSavingsAccount, parseQuickSpends, quickCategory,
-} from "./coach.js?v=8";
+} from "./coach.js?v=9";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { recordUsage } from "../services/tokenUsage.js";
 
