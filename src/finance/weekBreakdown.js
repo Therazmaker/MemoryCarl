@@ -93,6 +93,13 @@ function entryName(e) {
 
 const pickGroup = (p) => `${p.emoji} ${p.label}`;
 
+/** Grupo de un gasto de mercado: el nombre dice más que una categoría como «Alimentos» o «Merienda». */
+function marketGroup(cat, name, classCache) {
+  const g = isGroup(cat) && cat !== "Otros" ? cat : classifyProductName(name) || classCache[name.toLowerCase()] || classifyProductName(cat);
+  if (isGroup(g)) return g;
+  return /merienda/i.test(cat) ? "Snacks y dulces" : "Compras sin detalle";
+}
+
 /** Dónde va un gasto suelto: categoría de arriba + grupo. */
 function placeEntry(e, classCache) {
   const type = String(e._type || "otro");
@@ -100,13 +107,15 @@ function placeEntry(e, classCache) {
   const name = entryName(e);
   const pick = WEEK_PICK_MAP.get(type);
   if (pick) return { top: pick.place, group: pickGroup(pick) };
+  // Una compra (pan, pollo, Pepsi…) no es comida en la calle, salvo que se haya anotado así
+  const bought = e.source === "shopping" && !e.weekType && !/comida en la calle/i.test(cat) && !/en casa/i.test(cat);
+  if (bought && ["desayuno", "almuerzo", "cena"].includes(type)) return { top: "mercado", group: marketGroup(cat, name, classCache) };
   if (["desayuno", "almuerzo", "cena"].includes(type)) {
     const home = /en casa/i.test(cat);
     return { top: home ? "casa_comida" : "calle", group: MEAL_LABEL[type] };
   }
   if (type === "mercado") {
-    const g = isGroup(cat) ? cat : classifyProductName(name) || classCache[name.toLowerCase()];
-    return { top: "mercado", group: isGroup(g) ? g : "Compras sin detalle" };
+    return { top: "mercado", group: marketGroup(cat, name, classCache) };
   }
   const top = TOP_MAP.has(type) ? type : "otro";
   return { top, group: cat || "Sin categoría" };

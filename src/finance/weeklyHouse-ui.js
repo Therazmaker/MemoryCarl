@@ -11,13 +11,19 @@ import {
   currentWeekKey, prevWeekKey, nextWeekKey,
   weekRangeLabel, mondayOfWeek, sundayOfWeek, isoWeekKey, fmtPen,
   localDateKey, parseLocalDate,
-} from "./weeklyHouseEngine.js?v=2139";
+} from "./weeklyHouseEngine.js?v=2156";
 import { WEEK_PICKS, WEEK_PICK_MAP } from "./weekPicks.js";
-import { buildWeekBreakdown, pickTotals } from "./weekBreakdown.js?v=2139";
+import { buildWeekBreakdown, pickTotals } from "./weekBreakdown.js?v=2156";
 import {
   prepareWeeks, thermometer, blockStats, fallbackPhrase, vitalSplit, idealWeek, LABELS, LEARN_MODEL,
   loadLearning, saveLearning, loadManualLabels, setManualLabel, shouldRelearn, buildDigest, learnWithAI,
-} from "./weekLearning.js?v=2139";
+} from "./weekLearning.js?v=2156";
+import {
+  buildWeekPlan, comparableWeeks, gapDays, HABITS, ideaProgress, notedDays, quickButtons, weekClose, weekIdea, workDayFn,
+} from "./weekPlan.js?v=2156";
+import { normalizeWeekPlan } from "./weekPlanStore.js";
+import { loadAgenda } from "../agenda/agendaStore.js";
+import { settingsWithDays } from "../agenda/journalActivity.js";
 import { getClaudeSettings } from "../services/claudeClient.js";
 import { recordUsage } from "../services/tokenUsage.js";
 
@@ -33,6 +39,12 @@ let _editingItem = null;
 let _openCats = new Set();       // categorías abiertas en el clasificador
 let _openGroups = new Set();     // "cat|grupo" abiertos (muestran productos)
 let _renderedGroups = {};        // cat → ids de grupo en el orden dibujado (para los clics)         // "entryId:idx" del producto que se está editando
+let _folds = { plata: false, dias: false };   // secciones de detalle abiertas (en la semana actual)
+let _registerOpen = false;       // «＋ Otro» abierto
+let _quick = [];                 // botones de un toque dibujados (para los clics)
+let _lastQuick = null;           // { id, text } del último gasto anotado con un toque, para deshacer
+let _lastNoSpend = null;         // día recién marcado «No gasté», para deshacer
+let _planEditing = null;         // renglón del plan que se está cambiando
 let _registerTipo = "otro";
 let _registerPerson = "me";
 let _registerSinPrecio = false;
@@ -101,7 +113,7 @@ function ensureStyles() {
 .wh-grand-amt { font-size:24px; font-weight:900; color:#a78bfa; }
 .wh-grand-delta { font-size:12px; padding:4px 10px; border-radius:20px; font-weight:700; }
 .wh-delta-down { background:rgba(16,185,129,.15); color:#10b981; }
-.wh-delta-up   { background:rgba(239,68,68,.12);  color:#ef4444; }
+.wh-delta-up   { background:rgba(251,191,36,.12);  color:#fbbf24; }
 .wh-delta-eq   { background:rgba(100,116,139,.1); color:#94a3b8; }
 
 /* Person chips in grand total */
@@ -299,6 +311,29 @@ function ensureStyles() {
 .wh-entry-info { cursor:pointer; }
 .wh-edit-input-date { width:130px; }
 .wh-edit-lbl { font-size:10px; color:#64748b; display:flex; flex-direction:column; gap:2px; }
+
+/* De aquí al domingo */
+.wh-card { background:#111a2e; border:1px solid #1e293b; border-radius:16px; padding:14px; margin-bottom:10px; }
+.wh-card-t { font-size:15px; font-weight:700; color:#e2e8f0; margin-bottom:3px; }
+.wh-card-t small { font-size:12px; font-weight:500; color:#94a3b8; margin-left:4px; }
+.wh-card-s { font-size:13px; color:#94a3b8; line-height:1.45; }
+.wh-card-m { font-size:14px; color:#e2e8f0; line-height:1.45; margin:5px 0; }
+.wh-big { font-size:27px; font-weight:800; color:#a78bfa; margin:2px 0 3px; }
+.wh-chips { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+.wh-chip { background:#1b2542; border:1px solid #33406b; color:#e2e8f0; border-radius:12px; min-height:40px; padding:8px 12px; font-size:13px; font-weight:600; cursor:pointer; }
+.wh-chip.on { background:#6d4fe0; border-color:#6d4fe0; color:#fff; }
+.wh-undo { margin-top:10px; font-size:13px; color:#6ee7b7; }
+.wh-undo button, .wh-hid button { background:none; border:none; color:#a78bfa; font-size:13px; font-weight:700; text-decoration:underline; cursor:pointer; padding:6px; }
+.wh-pds { display:grid; grid-template-columns:repeat(7,1fr); gap:5px; margin:12px 0 10px; }
+.wh-pd { background:#1b2542; border:1px solid transparent; border-radius:10px; padding:7px 0 5px; text-align:center; color:#94a3b8; cursor:pointer; min-width:0; }
+.wh-pd span { display:block; font-size:11px; } .wh-pd b { display:block; font-size:14px; color:#e2e8f0; margin:2px 0; } .wh-pd i { display:block; font-style:normal; font-size:11px; }
+.wh-pd.now { border-color:#7c5cff; } .wh-pd.gap { background:none; border:1px dashed #64748b; }
+.wh-pr { display:flex; align-items:center; gap:10px; width:100%; min-height:44px; padding:8px 0; background:none; border:none; border-top:1px solid #1e293b; color:#e2e8f0; font-size:14px; text-align:left; }
+button.wh-pr { cursor:pointer; }
+.wh-pr i { font-style:normal; font-size:18px; } .wh-pr span { flex:1; min-width:0; } .wh-pr small { display:block; color:#94a3b8; font-size:12px; margin-top:1px; }
+.wh-pr-btns { margin:0 0 10px; } .wh-foot { padding-top:8px; border-top:1px solid #1e293b; } .wh-hid { padding-top:6px; }
+.wh-fold { display:flex; justify-content:space-between; width:100%; background:none; border:1px solid #1e293b; border-radius:14px; color:#cbd5e1; font-size:14px; font-weight:600; padding:13px 14px; margin-bottom:8px; cursor:pointer; }
+.wh-card .wh-register { padding:12px 0 0; margin-top:12px; background:none; border:none; border-top:1px solid #1e293b; border-radius:0; }
 
 /* Productos de una compra */
 .wh-items-chip { display:inline-block; font-size:10px; font-weight:700; padding:1px 7px; border-radius:10px; background:rgba(16,185,129,.12); color:#10b981; border:1px solid rgba(16,185,129,.3); cursor:pointer; }
@@ -502,7 +537,7 @@ function maybeLearn(prepared, force = false) {
   if (force) rerender();
 }
 
-function renderLearning(prepared) {
+function renderLearning(prepared, noted) {
   const learning = loadLearning();
   const manual = loadManualLabels();
   const products = state.products || [];
@@ -512,8 +547,10 @@ function renderLearning(prepared) {
 
   // Termómetro
   const th = thermometer(prepared, localDateKey(new Date()));
-  const thCfg = { bien: { c: "#34d399", t: "Vas bien" }, atento: { c: "#fbbf24", t: "Un poco arriba" }, alto: { c: "#f87171", t: "Vas alto" } };
-  const thHtml = th ? (() => {
+  const thCfg = { bien: { c: "#34d399", t: "Como siempre o menos" }, atento: { c: "#fbbf24", t: "Un poco más que otras semanas" }, alto: { c: "#fbbf24", t: "Más que otras semanas" } };
+  const today = localDateKey(new Date());
+  const missing = cur.dayKeys.filter((dk) => dk < today && !noted.has(dk)).length;
+  const thHtml = missing ? `<div class="wh-cls-sub" style="text-align:left;margin-bottom:8px">Hay ${missing} ${missing === 1 ? "día" : "días"} sin anotar en esta semana: cuando ${missing === 1 ? "lo completes" : "los completes"}, la comparo con las otras.</div>` : th ? (() => {
     const cfg = thCfg[th.status];
     const pct = Math.min(100, Math.round((th.actual / Math.max(th.weekExpected, th.actual, 1)) * 100));
     const mark = Math.min(100, Math.round((th.expected / Math.max(th.weekExpected, th.actual, 1)) * 100));
@@ -523,7 +560,7 @@ function renderLearning(prepared) {
         <div class="wh-th-txt">Llevas <b>${fmtPen(th.actual)}</b>; a esta altura sueles llevar ${fmtPen(th.expected)}. Semana típica: ${fmtPen(th.weekExpected)}.</div>
         <div class="wh-th-bar"><div class="wh-th-fill" style="width:${pct}%;background:${cfg.c}"></div><div class="wh-th-mark" style="left:${mark}%"></div></div>
       </div>`;
-  })() : `<div class="wh-cls-sub" style="text-align:left;margin-bottom:8px">Con 2 semanas registradas te digo si vas bien.</div>`;
+  })() : `<div class="wh-cls-sub" style="text-align:left;margin-bottom:8px">Con 2 semanas de al menos 5 días anotados las puedo comparar.</div>`;
 
   // Bloques
   const stats = blockStats(prepared);
@@ -818,7 +855,7 @@ function renderDay(dayKey, entries) {
   const countTxt = entries.length > 0 ? `${entries.length} gasto${entries.length > 1 ? "s" : ""}` : "";
 
   return `
-    <div class="wh-day ${isToday ? "wh-day-today" : ""}">
+    <div class="wh-day ${isToday ? "wh-day-today" : ""}" id="wh-day-${dayKey}">
       <div class="wh-day-header" onclick="weeklyHouseToggleDay('${dayKey}')">
         <div class="wh-day-name-block">
           <div class="wh-day-name ${isToday ? "wh-today" : ""}">${lbl.full}${isToday ? " · hoy" : ""}</div>
@@ -929,15 +966,17 @@ export function renderWeeklyHouseTab() {
   // Las 7 semanas anteriores (de la más vieja a la más nueva) para aprender el ritmo
   const history = [];
   { let wk = _weekKey; for (let i = 0; i < 7; i++) { wk = prevWeekKey(wk); history.unshift({ weekKey: wk, days: i === 0 ? prevDayEntries : buildDayEntries(wk, state) }); } }
-  const learnCtx = { history: state.shoppingHistory || [], products: state.products || [], classCache: loadWeekClassCache() };
+  const plan = weekPlanMeta();
+  const noted = notedDays(state.financeLedger || [], plan);
+  const learnCtx = { noted, history: state.shoppingHistory || [], products: state.products || [], classCache: loadWeekClassCache() };
   const prepared = prepareWeeks([...history, { weekKey: _weekKey, days: dayEntries }], learnCtx);
   if (isCurrentWeek) maybeLearn(prepared);
 
   const grand = Object.values(dayEntries).flat().reduce((s, e) => s + (Number(e.amount) || 0), 0);
   const prevAllEntries = Object.values(prevDayEntries).flat();
-  // Solo comparar si la semana anterior tiene entradas registradas desde esta vista
-  const prevHasWhData = prevAllEntries.some(e => e.source === "weekly_house");
-  const prevGrand = prevHasWhData ? prevAllEntries.reduce((s, e) => s + (Number(e.amount) || 0), 0) : 0;
+  // Solo comparar dos semanas ya terminadas y con todos sus días anotados
+  const allNoted = (byDay) => Object.keys(byDay).every((k) => noted.has(k));
+  const prevGrand = !isCurrentWeek && allNoted(dayEntries) && allNoted(prevDayEntries) ? prevAllEntries.reduce((s, e) => s + (Number(e.amount) || 0), 0) : 0;
 
   // Person totals
   const personTotals = { me: 0, fergis: 0, casa: 0 };
@@ -974,18 +1013,9 @@ export function renderWeeklyHouseTab() {
       </div>`;
   })() : "";
 
-  return `
-    <div class="wh">
-      <div class="wh-nav">
-        <button class="wh-nav-btn" onclick="weeklyHouseNav('prev')">← Ant.</button>
-        <div class="wh-nav-label">
-          <div class="wh-nav-title">🏠 Semana de Casa</div>
-          <div class="wh-nav-sub">${weekRangeLabel(_weekKey)}</div>
-        </div>
-        <button class="wh-nav-btn" onclick="weeklyHouseNav('next')" ${isCurrentWeek ? "disabled" : ""}>Sig. →</button>
-      </div>
-
-      ${pendingBanner}
+  const isWork = weekIsWork(plan);
+  const past = prepared.slice(0, -1).map((w) => ({ weekKey: w.weekKey, total: w.total }));
+  const detail = `
       ${renderBarChart(dayEntries, _weekKey)}
 
       <div class="wh-grand">
@@ -999,15 +1029,199 @@ export function renderWeeklyHouseTab() {
 
       ${renderPicks(prepared[prepared.length - 1].lines)}
 
-      ${renderLearning(prepared)}
+      ${renderLearning(prepared, noted)}
 
-      ${renderClassifier(dayEntries, history.slice(-4).map((w) => w.days))}
-
+      ${renderClassifier(dayEntries, comparableWeeks(history, noted).slice(-4).map((w) => w.days))}`;
+  const dayList = `
       ${days.map(dk => renderDay(dk, dayEntries[dk] || [])).join("")}
 
-      ${renderExcluded(buildExcludedEntries(_weekKey, state))}
+      ${renderExcluded(buildExcludedEntries(_weekKey, state))}`;
 
-      ${renderRegister()}
+  return `
+    <div class="wh">
+      <div class="wh-nav">
+        <button class="wh-nav-btn" onclick="weeklyHouseNav('prev')">← Ant.</button>
+        <div class="wh-nav-label">
+          <div class="wh-nav-title">🏠 Semana de Casa</div>
+          <div class="wh-nav-sub">${weekRangeLabel(_weekKey)}</div>
+        </div>
+        <button class="wh-nav-btn" onclick="weeklyHouseNav('next')" ${isCurrentWeek ? "disabled" : ""}>Sig. →</button>
+      </div>
+
+      ${pendingBanner}
+      ${isCurrentWeek ? `
+      ${renderQuick(isWork)}
+      ${renderPlan(plan, isWork)}
+      ${renderGaps(noted)}
+      ${renderIdea(plan, isWork)}
+      ${renderCurrentClose(plan, isWork, past, grand)}
+      ${renderFold("plata", "🔎 Dónde se fue la plata", detail)}
+      ${renderFold("dias", "📅 Gastos día por día", dayList)}` : `
+      ${renderClose(_weekKey, plan, isWork, past)}
+      ${detail}
+      ${dayList}
+      ${renderRegister()}`}
+    </div>`;
+}
+
+// ─── De aquí al domingo ───────────────────────────────────────────────────────
+
+const soles = (n) => `S/\u00a0${Math.round(Number(n) || 0)}`;
+const times = (n) => `${n} ${n === 1 ? "vez" : "veces"}`;
+
+function weekPlanMeta() {
+  return normalizeWeekPlan(state.financeMeta?.weekPlan);
+}
+
+/** Guarda una decisión de Semana (se sincroniza con Finanzas). */
+function _savePlan(change) {
+  const next = weekPlanMeta();
+  change(next);
+  state.financeMeta = { ...(state.financeMeta || {}), weekPlan: next };
+  try { _ctx().persist?.(); } catch (e) { console.warn("[weeklyHouse] persist:", e); }
+}
+
+/** Qué días se trabaja: el horario y la bitácora de Mi día, los feriados y lo que se tocó aquí. */
+function weekIsWork(plan) {
+  let s = {};
+  try { const a = loadAgenda(); s = settingsWithDays(a.settings, a.journal); } catch (_e) { /* sin agenda: lunes a viernes */ }
+  return workDayFn({ plan, workDays: s.workDays, dayWork: s.dayWork });
+}
+
+function renderFold(id, title, html) {
+  return `
+    <button class="wh-fold" aria-expanded="${_folds[id]}" onclick="weeklyHouseFold('${id}')"><span>${title}</span><span>${_folds[id] ? "▾" : "▸"}</span></button>
+    ${_folds[id] ? html : ""}`;
+}
+
+function renderQuick(isWork) {
+  _quick = quickButtons(state.financeLedger || [], new Date(), isWork);
+  return `
+    <div class="wh-card">
+      <div class="wh-card-t">Anotar con un toque</div>
+      ${_quick.length ? `<div class="wh-card-s">Lo que más repites, con tu precio de siempre</div>` : ""}
+      <div class="wh-chips">
+        ${_quick.map((q, i) => `<button class="wh-chip" onclick="weeklyHouseQuick(${i})">${q.emoji} ${escapeHtml(q.name)} ${q.price.toFixed(2)}</button>`).join("")}
+        <button class="wh-chip ${_registerOpen ? "on" : ""}" onclick="weeklyHouseToggleRegister()">＋ Otro</button>
+      </div>
+      ${_lastQuick ? `<div class="wh-undo">✓ ${escapeHtml(_lastQuick.text)} <button onclick="weeklyHouseQuickUndo()">Deshacer</button></div>` : ""}
+      ${_registerOpen ? renderRegister() : ""}
+    </div>`;
+}
+
+function renderPlan(plan, isWork) {
+  const p = buildWeekPlan({ ledger: state.financeLedger || [], plan, now: new Date(), isWork });
+  if (!p.ready) return `
+    <div class="wh-card">
+      <div class="wh-card-t">De aquí al domingo</div>
+      <div class="wh-card-s">Llevas ${soles(p.spent)}. Con ${p.need} días anotados te digo qué suele faltar para cerrar la semana (vas ${p.noted}).</div>
+    </div>`;
+  const strip = p.days.map((d) => {
+    const lbl = dayLabel(d.day);
+    const free = !d.work && d.holiday ? "🎉" : "";
+    const val = d.past ? (d.noted ? Math.round(d.spent) : "?") : d.today ? Math.round(d.spent) : `~${d.left}`;
+    const hint = d.past ? `Ver ${lbl.full}` : `${lbl.full}: ${d.work ? "trabajas" : "libre"}. Toca para cambiarlo`;
+    return `<button class="wh-pd ${d.today ? "now" : ""} ${d.past && !d.noted ? "gap" : ""} ${d.past || d.today ? "done" : ""}" title="${hint}" aria-label="${hint}" onclick="${d.past || d.today ? `weeklyHouseGoDay('${d.day}')` : `weeklyHouseToggleWork('${d.day}',${!d.work})`}">
+      <span>${lbl.short}</span><b>${val}</b><i>${d.past || d.today ? "&nbsp;" : free || (d.work ? "💼" : "🏠")}</i></button>`;
+  }).join("");
+  const why = (r) => {
+    if (r.own) return "lo pusiste tú";
+    const base = r.key === "mercado" && p.bigBuy ? `menos: el ${dayLabel(p.bigBuy.day).full.toLowerCase()} hubo compra grande` : `unas ${times(r.times)}`;
+    return r.fergis ? `${base} · lo suele poner Fergis` : base;
+  };
+  const rows = p.rows.map((r) => _planEditing === r.key ? `
+      <div class="wh-pr edit">
+        <i>${r.emoji}</i><span>${r.label}<small>¿Cuánto falta esta semana?</small></span>
+        <input id="wh-plan-amt" class="wh-edit-input wh-edit-input-amt" type="number" min="0" step="1" value="${r.amount}" aria-label="Monto de ${r.label}">
+      </div>
+      <div class="wh-chips wh-pr-btns">
+        <button class="wh-chip on" onclick="weeklyHousePlanSave('${r.key}')">Guardar</button>
+        <button class="wh-chip" onclick="weeklyHousePlanSet('${r.key}',0)">Esta semana no</button>
+        ${r.own ? `<button class="wh-chip" onclick="weeklyHousePlanSet('${r.key}',null)">Volver a ~${r.usual}</button>` : ""}
+        <button class="wh-chip" onclick="weeklyHousePlanEdit('')">Cancelar</button>
+      </div>` : `
+      <button class="wh-pr" onclick="weeklyHousePlanEdit('${r.key}')"><i>${r.emoji}</i><span>${r.label}<small>${why(r)}</small></span><b>${r.own ? "" : "~"}${r.amount}</b></button>`).join("");
+  return `
+    <div class="wh-card">
+      <div class="wh-card-t">De aquí al domingo</div>
+      <div class="wh-big">${p.left ? `unos ${soles(p.left)}` : "Nada más por ahora"}</div>
+      <div class="wh-card-s">${p.left ? `Es lo que suele faltar para cerrar la semana.${p.fergis ? ` De eso, unos ${soles(p.fergis)} los suele poner Fergis.` : ""} ` : ""}Llevas ${soles(p.spent)}.</div>
+      <div class="wh-pds">${strip}</div>
+      ${rows}
+      ${p.hidden.length ? `<div class="wh-card-s wh-hid">Esta semana no: ${p.hidden.map((h) => `<button onclick="weeklyHousePlanSet('${h.key}',null)">${h.emoji} ${h.label} ↩</button>`).join(" ")}</div>` : ""}
+      ${p.rows.length ? `<div class="wh-card-s wh-foot">Toca un renglón para cambiarlo, o un día para decir si trabajas.</div>` : ""}
+    </div>`;
+}
+
+function renderGaps(noted) {
+  const gaps = gapDays(noted, localDateKey(new Date())).slice(-4);
+  if (!gaps.length && !_lastNoSpend) return "";
+  const name = (k) => { const l = dayLabel(k); return `${l.full} ${l.date}`; };
+  return `
+    <div class="wh-card">
+      <div class="wh-card-t">Días sin nada anotado</div>
+      <div class="wh-card-s">Mientras estén vacíos no los cuento como días sin gasto.</div>
+      ${gaps.map((k) => `
+      <div class="wh-pr"><i>❔</i><span>${name(k)}</span>
+        <button class="wh-chip" onclick="weeklyHouseNoSpend('${k}',true)">No gasté</button>
+        <button class="wh-chip" onclick="weeklyHouseGoDay('${k}')">Anotar</button></div>`).join("")}
+      ${_lastNoSpend ? `<div class="wh-undo">✓ ${name(_lastNoSpend)}: no gastaste <button onclick="weeklyHouseNoSpend('${_lastNoSpend}',false)">Deshacer</button></div>` : ""}
+    </div>`;
+}
+
+function renderIdea(plan, isWork) {
+  const ledger = state.financeLedger || [];
+  const idea = weekIdea({ ledger, plan, now: new Date(), isWork });
+  if (!idea) return "";
+  if (idea.status === "on") {
+    const g = ideaProgress(idea, { ledger, plan, weekKey: currentWeekKey(), todayKey: localDateKey(new Date()), isWork });
+    return `
+    <div class="wh-card">
+      <div class="wh-card-t">Lo que estás probando</div>
+      <div class="wh-card-m">${idea.emoji} Menos ${idea.label === HABITS.fuera.label ? "comida en la calle" : idea.label.toLowerCase().replace("pepsi", "Pepsi")}: llevas ${times(g.n)}, ${soles(g.amount)}. ${g.days ? `A esta altura sueles llevar unas ${g.usualN}, ${soles(g.usualAmount)}.` : ""}</div>
+      <div class="wh-chips"><button class="wh-chip" onclick="weeklyHouseIdea('off','${idea.key}')">Ya no quiero probarlo</button></div>
+    </div>`;
+  }
+  const small = idea.small ? ` ${idea.small.n} fueron de unos ${fmtPen(idea.small.price)}.` : "";
+  const what = idea.big
+    ? `Idea: si la de ${fmtPen(idea.big.price)} es más grande, llevar de esa dos días y ver cuánto cambia.`
+    : `Idea: dos veces menos esta semana y ver si se siente la diferencia.`;
+  return `
+    <div class="wh-card">
+      <div class="wh-card-t">Una cosa para probar esta semana</div>
+      <div class="wh-card-m">${idea.emoji} En las últimas 4 semanas hubo ${idea.n} ${idea.many}: ${soles(idea.total)}.${small}</div>
+      <div class="wh-card-s">${what}</div>
+      <div class="wh-chips">
+        <button class="wh-chip on" onclick="weeklyHouseIdea('on','${idea.key}')">Lo pruebo</button>
+        ${idea.more ? `<button class="wh-chip" onclick="weeklyHouseIdea('skip','${idea.key}')">Otra idea</button>` : ""}
+        <button class="wh-chip" onclick="weeklyHouseIdea('never','${idea.key}')">Esta no la toques</button>
+      </div>
+    </div>`;
+}
+
+/** Domingo: el cierre de esta semana. Lunes y martes: el de la que acaba de terminar. */
+function renderCurrentClose(plan, isWork, past, grand) {
+  const dow = new Date().getDay();
+  if (dow === 0 && grand > 0) return renderClose(_weekKey, plan, isWork, past);
+  if (dow === 1 || dow === 2) return renderClose(prevWeekKey(_weekKey), plan, isWork, past.slice(0, -1));
+  return "";
+}
+
+function renderClose(weekKey, plan, isWork, past) {
+  const c = weekClose({ ledger: state.financeLedger || [], plan, weekKey, past, todayKey: localDateKey(new Date()), isWork });
+  if (!c) return "";
+  const diff = c.typical ? c.total - c.typical : 0;
+  const compare = !c.typical ? "" : Math.abs(diff) < c.typical * 0.1 ? "Parecida a tus otras semanas." : `${soles(Math.abs(diff))} ${diff > 0 ? "más" : "menos"} que tu semana típica (${soles(c.typical)}).`;
+  const ok = c.idea && c.idea.n < c.idea.usualN;
+  return `
+    <div class="wh-card">
+      <div class="wh-card-t">Cierre de la semana <small>${weekRangeLabel(weekKey)}</small></div>
+      <div class="wh-big">${soles(c.total)}</div>
+      ${compare ? `<div class="wh-card-s">${compare}</div>` : ""}
+      ${c.big.map((b) => `<div class="wh-pr"><i>🛒</i><span>Compra grande del ${dayLabel(b.day).full.toLowerCase()}${b.fergis ? "<small>la puso Fergis</small>" : ""}</span><b>${Math.round(b.amount)}</b></div>`).join("")}
+      ${c.big.length ? `<div class="wh-pr"><i>🧾</i><span>Todo lo demás</span><b>${Math.round(c.total) - c.big.reduce((s, b) => s + Math.round(b.amount), 0)}</b></div>` : ""}
+      ${c.gaps.length ? `<div class="wh-pr"><i>❔</i><span>${c.gaps.length} ${c.gaps.length === 1 ? "día" : "días"} sin anotar<small>la comparo cuando ${c.gaps.length === 1 ? "lo completes" : "los completes"}</small></span></div>` : ""}
+      ${c.idea ? `<div class="wh-pr"><i>${c.idea.emoji}</i><span>Lo que probaste: ${times(c.idea.n)}, ${soles(c.idea.amount)}<small>lo de siempre: unas ${c.idea.usualN}, ${soles(c.idea.usualAmount)}${ok ? " · funcionó 👏" : ""}</small></span></div>` : ""}
     </div>`;
 }
 
@@ -1031,7 +1245,7 @@ window.weeklyHouseRelearn = function() {
   const entries = [];
   let wk = _weekKey;
   for (let i = 0; i < 8; i++) { entries.unshift({ weekKey: wk, days: buildDayEntries(wk, state) }); wk = prevWeekKey(wk); }
-  const ctx = { history: state.shoppingHistory || [], products: state.products || [], classCache: loadWeekClassCache() };
+  const ctx = { noted: notedDays(state.financeLedger || [], weekPlanMeta()), history: state.shoppingHistory || [], products: state.products || [], classCache: loadWeekClassCache() };
   maybeLearn(prepareWeeks(entries, ctx), true);
 };
 
@@ -1134,11 +1348,87 @@ window.weeklyHouseEditStart = function(id) {
     const dk = localDateKey(entry.date);
     if (dk) _expandedDays.add(dk);
   }
+  _folds.dias = true;   // el formulario de edición vive en la lista de días
   rerender();
 };
 
 window.weeklyHouseEditCancel = function() {
   _editingId = null; _confirmDeleteId = null; rerender();
+};
+
+// ─── De aquí al domingo: handlers ─────────────────────────────────────────────
+
+window.weeklyHouseFold = function(id) { _folds[id] = !_folds[id]; rerender(); };
+window.weeklyHouseToggleRegister = function() { _registerOpen = !_registerOpen; rerender(); };
+
+/** Anota con un toque: copia la cuenta y la categoría de la última vez. */
+window.weeklyHouseQuick = function(i) {
+  const q = _quick[i];
+  if (!q || !_finReady()) return;
+  const now = new Date();
+  const time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const t = q.template || {};
+  const id = _saveEntry({ desc: q.name, amt: q.price, dayKey: localDateKey(now), time, person: t.paidBy || "me", tipo: t.weekType || "", category: t.category, accountId: t.accountId });
+  if (!id) return;
+  _lastQuick = { id, text: `${q.name} ${fmtPen(q.price)} anotado` };
+  _toast(`✓ ${q.name} ${fmtPen(q.price)}`, "ok");
+  rerender();
+};
+
+window.weeklyHouseQuickUndo = function() {
+  if (!_lastQuick || !_finReady()) return;
+  window.FINANCE.deleteMovement(_lastQuick.id);
+  _lastQuick = null;
+  _finCommit();
+  rerender();
+};
+
+/** Abre un día en la lista de gastos (aunque sea de otra semana). */
+window.weeklyHouseGoDay = function(dayKey) {
+  _showDay(dayKey);
+  rerender();
+  setTimeout(() => document.getElementById(`wh-day-${dayKey}`)?.scrollIntoView?.({ block: "center" }), 60);
+};
+
+window.weeklyHouseToggleWork = function(dayKey, works) {
+  _savePlan((p) => { p.work[dayKey] = { v: !!works, at: Date.now() }; });
+  _toast(`${dayLabel(dayKey).full}: ${works ? "trabajas" : "libre"}`, "ok");
+  rerender();
+};
+
+window.weeklyHouseNoSpend = function(dayKey, on) {
+  _savePlan((p) => { p.noSpend[dayKey] = { v: !!on, at: Date.now() }; });
+  _lastNoSpend = on ? dayKey : null;
+  rerender();
+};
+
+window.weeklyHousePlanEdit = function(key) { _planEditing = key || null; rerender(); };
+window.weeklyHousePlanSave = function(key) {
+  const raw = String(document.getElementById("wh-plan-amt")?.value ?? "").trim();
+  const v = Number(raw);
+  if (!raw || !Number.isFinite(v) || v < 0) { _toast("Escribe un monto", "err"); return; }
+  window.weeklyHousePlanSet(key, v);
+};
+/** Monto propio para lo que falta esta semana: 0 = esta semana no, null = volver a lo de siempre. */
+window.weeklyHousePlanSet = function(key, amount) {
+  const wk = currentWeekKey();
+  _savePlan((p) => { p.over[wk] = { ...(p.over[wk] || {}), [key]: { amount, at: Date.now() } }; });
+  _planEditing = null;
+  rerender();
+};
+
+window.weeklyHouseIdea = function(action, key) {
+  const wk = currentWeekKey();
+  const plan = weekPlanMeta();
+  const idea = weekIdea({ ledger: state.financeLedger || [], plan, now: new Date(), isWork: weekIsWork(plan) });
+  _savePlan((p) => {
+    const cur = p.ideas[wk] || {};
+    const at = Date.now();
+    if (action === "never") p.never[key] = { v: true, at };
+    else if (action === "on") p.ideas[wk] = { ...cur, key, status: "on", base: idea?.base || { n: 0, amount: 0 }, at };
+    else p.ideas[wk] = { key: "", status: "new", skipped: [...new Set([...(cur.skipped || []), key])], at };
+  });
+  rerender();
 };
 
 // ─── Guardado en Finanzas ─────────────────────────────────────────────────────
@@ -1170,6 +1460,7 @@ function _findMovement(id) {
 function _showDay(dayKey) {
   const wk = isoWeekKey(dayKey);
   if (wk) _weekKey = wk;
+  _folds.dias = true;
   _expandedDays.add(dayKey);
 }
 
@@ -1365,6 +1656,7 @@ window.weeklyHouseRegister = function() {
   if (!_registerSinPrecio) { const a = document.getElementById("wh-reg-amt"); if (a) a.value = ""; }
   _registerSinPrecio = false;
   _registerTipo = "otro";
+  _registerOpen = false;
   if (!_expandedDays.has(date)) _expandedDays.add(date);
   rerender();
 };
@@ -1377,9 +1669,9 @@ function _tipoToCategory(tipo) {
   return "Semana de Casa";
 }
 
-function _saveEntry({ desc, amt, dayKey, time, person, tipo, sinPrecio }) {
+function _saveEntry({ desc, amt, dayKey, time, person, tipo, sinPrecio, category: ownCategory, accountId }) {
   if (!_finReady()) return false;
-  const category = _tipoToCategory(tipo || "otro");
+  const category = ownCategory || _tipoToCategory(tipo || "otro");
   const dateStr = time ? `${dayKey}T${time}:00` : dayKey;
   const entry = {
     id: `wh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1388,15 +1680,15 @@ function _saveEntry({ desc, amt, dayKey, time, person, tipo, sinPrecio }) {
     date: dateStr,
     amount: sinPrecio ? 0 : amt,
     note: desc,
-    accountId: state.financePrimaryAccountId || state.financeLastAccountId || (state.financeAccounts || [])[0]?.id || "",
+    accountId: accountId || state.financePrimaryAccountId || state.financeLastAccountId || (state.financeAccounts || [])[0]?.id || "",
     source: "weekly_house",
     paidBy: person,
     archived: false,
   };
-  const wt = tipo || "otro";
+  const wt = ownCategory ? tipo : tipo || "otro";   // con un toque: si no tenía tipo, sale solo de la categoría
   const mv = window.FINANCE.addMovement(entry);
   // addMovement solo copia campos conocidos: el tipo elegido y "sin precio" van aparte
-  if (mv?.id) window.FINANCE.updateMovement(mv.id, { weekType: wt, ...(sinPrecio ? { pending_price: true } : {}) });
+  if (mv?.id) window.FINANCE.updateMovement(mv.id, { ...(wt ? { weekType: wt } : {}), ...(sinPrecio ? { pending_price: true } : {}) });
   _finCommit();
-  return true;
+  return mv?.id || entry.id;
 }
