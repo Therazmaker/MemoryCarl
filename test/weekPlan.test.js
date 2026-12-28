@@ -103,6 +103,7 @@ test("cierre: no compara mientras haya días sin anotar", () => {
   const past = ["2026-W45", "2026-W46", "2026-W47"].map((weekKey) => ({ weekKey, total: 103 }));
   const args = { weekKey: "2026-W48", past, todayKey: "2026-11-30", isWork };
   assert.equal(P.weekClose({ ledger, ...args }).typical, 103);
+  assert.equal(P.weekClose({ ledger, ...args, todayKey: "2026-11-29" }).typical, null, "el domingo todavía no termina");
   const c = P.weekClose({ ledger: ledger.filter((m) => !m.date.startsWith("2026-11-26")), ...args });
   assert.deepEqual(c.gaps, ["2026-11-26"]);
   assert.equal(c.typical, null);

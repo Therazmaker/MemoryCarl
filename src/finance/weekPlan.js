@@ -369,5 +369,5 @@ export function weekClose({ ledger = [], plan = {}, weekKey, past = [], todayKey
   const typical = fair.length >= 2 ? round2(median(fair.map((w) => w.total))) : null;
   const saved = p.ideas[weekKey];
   const idea = saved?.status === "on" ? { ...HABITS[saved.key], key: saved.key, ...ideaProgress(saved, { ledger, plan: p, weekKey, todayKey, isWork }) } : null;
-  return { total, big, rest: round2(total - sum(big, (b) => b.amount)), gaps, typical: gaps.length ? null : typical, idea };
+  return { total, big, rest: round2(total - sum(big, (b) => b.amount)), gaps, typical: gaps.length || todayKey <= days[6] ? null : typical, idea }; // el domingo aún puede sumar gastos
 }
