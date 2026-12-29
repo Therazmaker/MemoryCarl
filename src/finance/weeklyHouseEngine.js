@@ -217,16 +217,6 @@ function typeDimension(entry, productGroup) {
   if (cat.includes("desayuno")) return "desayuno";
   if (cat.includes("cena")) return "cena";
 
-  // Categorías de Finanzas de todos los días: antes caían todas en «Otros»
-  if (/\b(merienda|pepsi|gaseosas?|bebidas?)\b/.test(cat) || productGroup === "Bebidas" || productGroup === "Snacks y dulces") {
-    // Una bebida o merienda suya en horario de trabajo es del trabajo (se corrige con ✏️)
-    const at = parseLocalDate(entry.date);
-    const atWork = at.getDay() >= 1 && at.getDay() <= 5 && at.getHours() >= 8 && at.getHours() < 18;
-    if (atWork && personDimension(entry) === "me") return /merienda/.test(cat) || productGroup === "Snacks y dulces" ? "trabajo_comida" : "trabajo_bebida";
-    return "mercado";
-  }
-  if (/\b(alimentos|abarrotes|panes?|viveres)\b/.test(cat) || FOOD_GROUPS.has(productGroup)) return "mercado";
-
   return "otro";
 }
 
