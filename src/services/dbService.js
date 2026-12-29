@@ -54,7 +54,6 @@ import {
   refreshNeuronsFromCloud,
   applyNeuronTombstones,
 } from "./cloudRestore.js";
-import { mergeWeekPlan } from "../finance/weekPlanStore.js";
 import { readPullMark, writePullMark, sinceForPull, restoreUrl, nextPullMark } from "./pullMark.js";
 import { readPacing, writePacing, splitQueue, noteModuleSent, noteFailure, noteSuccess, clearFailures } from "./syncPacing.js";
 
@@ -1925,17 +1924,6 @@ export async function pullFromSupabase({ isManual = false, full = isManual } = {
             };
             if (JSON.stringify(merged) !== JSON.stringify(local)) {
               st.financeMeta = { ...(st.financeMeta || {}), habitPrefs: merged };
-              localStorage.setItem("memorycarl_v2_finance_meta", JSON.stringify(st.financeMeta));
-              changed = true;
-            }
-          }
-          // Semana: días sin gasto, cambios al plan e ideas. En cada cosa gana lo último que se tocó
-          const cloudWeek = p?.financeMeta?.weekPlan;
-          if (cloudWeek && typeof cloudWeek === "object") {
-            const localWeek = (st.financeMeta && st.financeMeta.weekPlan) || {};
-            const mergedWeek = mergeWeekPlan(localWeek, cloudWeek);
-            if (JSON.stringify(mergedWeek) !== JSON.stringify(mergeWeekPlan(localWeek, {}))) {
-              st.financeMeta = { ...(st.financeMeta || {}), weekPlan: mergedWeek };
               localStorage.setItem("memorycarl_v2_finance_meta", JSON.stringify(st.financeMeta));
               changed = true;
             }
