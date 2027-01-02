@@ -41,6 +41,8 @@ import {
   addRecall, undoRecall, fixRecall, arrangeDay, recallGaps, recallWhy, estWhy, buildRecallPrompt, parseRecallReply, localRecall,
 } from "./journalRecall.js";
 import { sleepFromLog, sleepWokeOn } from "./journalSleep.js";
+import { whatToAsk } from "../trackers/mediaEngine.js";
+import { whatAskHtml, wireWhatAsk, keepWhatInput } from "../trackers/whatAsk.js";
 import { applyVisit, visitSpot, spotsForWidget } from "../places/placesEngine.js";
 import { viewPlaces, wirePlaces } from "../places/places-ui.js";
 import { callClaude } from "../shopping/shoppingAi.js";
@@ -582,7 +584,7 @@ function journalRow(e, sp, d, inWork = false) {
   const emoji = KINDS[e.kind]?.emoji || "";
   const ctxLine = contextBits(e, PLACES);
   const a = sp ? actOf(d, e) : null;
-  const inner = `<span class="agJrTx">${a ? `${esc(a.emoji)} ` : emoji ? `${emoji} ` : ""}${esc(e.text)}${durTxt ? `<span class="agJrDur">${esc(approx ? durTxt.replace(" · ", " · ≈") : durTxt)}</span>` : ""}${(e.reasons || []).filter((r) => !(e.kind === "distracted" && r === "distraje")).map((r) => `<span class="agJrTag">${esc(shortReason(r).toLowerCase())}</span>`).join("")}${blk && !(e.reasons || []).length ? `<span class="agJrTag q">¿qué te frenó?</span>` : ""}</span>
+  const inner = `<span class="agJrTx">${a ? `${esc(a.emoji)} ` : emoji ? `${emoji} ` : ""}${esc(e.text)}${e.what ? ` <b>${esc(e.what)}</b>` : ""}${durTxt ? `<span class="agJrDur">${esc(approx ? durTxt.replace(" · ", " · ≈") : durTxt)}</span>` : ""}${(e.reasons || []).filter((r) => !(e.kind === "distracted" && r === "distraje")).map((r) => `<span class="agJrTag">${esc(shortReason(r).toLowerCase())}</span>`).join("")}${blk && !(e.reasons || []).length ? `<span class="agJrTag q">¿qué te frenó?</span>` : ""}</span>
     ${e.note ? `<span class="agSkipNote">“${esc(e.note)}”</span>` : ""}
     ${e.slp ? `<span class="agJrCtx">🌙 de tu card de sueño</span>` : ""}
     ${ctxLine.length && blk ? `<span class="agJrCtx">${esc(ctxLine.join(" · "))}</span>` : ""}`;
@@ -761,9 +763,11 @@ function journalCard(d, C, key) {
   const wt = isToday ? workToday(d.journal || [], C.now, d.settings) : null;
   const blk = ui.blocking ? (d.journal || []).find((e) => e && e.id === ui.blocking && !e.deleted) : null;
   const label = isToday ? "hoy" : dateAt(key, 720).toLocaleDateString("es-PE", { weekday: "short", day: "numeric", month: "short" });
+  // 🍥 «¿Qué anime?»: opcional, y una sola pregunta a la vez (los otros avisos esperan)
+  const what = isToday && !blk ? whatToAsk(d, C.now) : null;
   return `<div class="agJr">
-    <div class="agK">📝 Mi bitácora · ${esc(label)}</div>
-    ${isToday && !blk ? journalNudge(d, C) : ""}
+    <div class="agTrkTop"><span class="agK">📝 Mi bitácora · ${esc(label)}</span><button class="agLinkB" data-ag="trackers">🎯 Trackers</button></div>
+    ${isToday && !blk ? (what ? whatAskHtml(what) : journalNudge(d, C)) : ""}
     ${isToday && !blk ? fillCard(d, C) : ""}
     ${isToday && ui.jrAt ? `<div class="agJrAt">🕑 Lo anoto para ${dayKey(ui.jrAt) === C.today ? "hoy" : esc(new Date(ui.jrAt).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" }))} a las <b>${hm(minOfDay(ui.jrAt))}</b> <button class="agLinkB" data-ag="jr-at-clear">✕ mejor ahora</button></div>` : ""}
     ${cur && cur.work ? `<div class="agJrNow w"><span>💼 <b>En el trabajo</b> <small>desde ${hm(minOfDay(cur.start))} · sales ${hm(minOfDay(cur.until))}</small>${cur.extra ? `<br/>↳ ahora: <b>${esc(cur.extra.e.text)}</b> <small>(${fmtDur(cur.extra.dur)})</small>` : ""}</span>
@@ -1266,7 +1270,9 @@ export function wireAgenda(root, ctx) {
   const { state } = ctx;
   const rerender = () => {
     const top = document.querySelector(".agRcC")?.scrollTop;
+    const back = keepWhatInput(); // si estás escribiendo cuál anime, no se pierde al redibujar
     ctx.view();
+    back();
     const c = top != null && document.querySelector(".agRcC"); // el chat de recordar no salta arriba
     if (c) c.scrollTop = top;
   };
@@ -1280,6 +1286,8 @@ export function wireAgenda(root, ctx) {
     rerender();
     return res;
   };
+
+  wireWhatAsk(wrap, { save: (fn) => withData(fn, { plan: false }), toast: ctx.toast });
 
   // 📍 Mis lugares: el mapa
   if (ui.view === "places") wirePlaces(wrap, { load: loadAgenda, withData: (fn) => withData(fn, { plan: false }), rerender, toast: ctx.toast });
@@ -1858,6 +1866,7 @@ export function wireAgenda(root, ctx) {
       case "close-sheet": ui.open = null; ui.skipping = null; ui.openTrk = null; rerender(); break;
       case "trk-add": ui.addingTrk = true; rerender(); setTimeout(() => document.querySelector(".agTrkForm [name=text]")?.focus(), 30); break;
       case "trk-cancel": ui.addingTrk = false; rerender(); break;
+      case "trackers": state.tab = "trackers"; ctx.view(); window.scrollTo(0, 0); break;
       case "trk-open": ui.openTrk = id; ui.open = null; rerender(); break;
       case "trk-log":
         withData((d, now) => { const t = (d.trackers || []).find((x) => x.id === id); if (t) logTracker(t, now, now); });
@@ -1899,6 +1908,13 @@ export function wireAgenda(root, ctx) {
       default: break;
     }
   });
+}
+
+/** Desde 🎯 Trackers: abre Mi Día en un seguimiento, o en «＋ Seguir algo» (sin id). */
+export function showTracker(id = null) {
+  ui.view = "day"; ui.day = null; ui.open = null;
+  ui.openTrk = id;
+  ui.addingTrk = !id;
 }
 
 /** Para los widgets: tareas con hora de la agenda (las próximas 2 semanas). */

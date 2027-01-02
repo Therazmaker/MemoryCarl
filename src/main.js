@@ -105,7 +105,7 @@ import { renderWeekStandardCard, wireWeekStandardCard } from "./shopping/weekSta
 import { renderMagicTodo, wireMagicTodo } from "./todo/magicTodo-ui.js?v=2088";
 import { commitmentDueInMonth, nextDueMonths, needsStartMonth, RECURRENCE_LABELS } from "./finance/commitmentRecurrence.js";
 import { uploadStatsToday, fmtBytes } from "./services/syncTransfer.js";
-import { renderAgenda, wireAgenda, agendaWidgetTasks, agendaWidgetInfo, applyAgendaFromWidget } from "./agenda/agenda-ui.js";
+import { renderAgenda, wireAgenda, agendaWidgetTasks, agendaWidgetInfo, applyAgendaFromWidget, showTracker } from "./agenda/agenda-ui.js";
 import { deletedList, loadDeleted } from "./shopping/deletedProducts.js?v=2155";
 import { mergeProducts, rebuildFromPurchases, stampChangedProducts } from "./shopping/productLibrarySync.js?v=2155";
 import { liveVersions, usualVersion, editVersion, upsertVersion, typedSize, sizeLabel, setPieces, versionLabel } from "./shopping/productVersions.js?v=2155";
@@ -131,6 +131,7 @@ import { renderTrackerVitalClosetWidget, wireTrackerVitalClosetWidget } from "./
 import { renderDailyScalesCard, wireDailyScalesCard } from "./scales/dailyScales-ui.js";
 import { setDayScales } from "./scales/dailyScalesStore.js";
 import { renderYear, wireYear } from "./year/year-ui.js";
+import { renderTrackers, wireTrackers } from "./trackers/trackers-ui.js";
 import { lastNights, renderSleepMoons, wireSleepMoons, resetSleepMoons } from "./sleep/sleepMoons.js?v=2154";
 import {
   MEAL_SLOTS,
@@ -3516,7 +3517,7 @@ function bottomNav(){
   `;
 
   const mkMore = () => `
-    <button class="bn ${(["reminders","calendar","learn","settings","house","year"].includes(state.tab) || state.moreOpen) ? "active" : ""}" data-more="1" aria-label="Más">
+    <button class="bn ${(["reminders","calendar","learn","settings","house","year","trackers"].includes(state.tab) || state.moreOpen) ? "active" : ""}" data-more="1" aria-label="Más">
       <div class="bnIcon">⋯</div>
       <div class="bnLabel">Más</div>
     </button>
@@ -3559,6 +3560,7 @@ function renderMoreModal(){
         </div>
 
         <div class="list" style="margin-top:12px;">
+          ${mk("trackers","🎯","Trackers","Anime, juegos, videos y lo que sigues")}
           ${mk("year","📈","Mi año","Tus días buenos y malos, y cómo va el año")}
           ${mk("house","🧹","Casa","Limpieza y zonas del hogar")}
           ${mk("reminders","✨","Magic ToDo","Tareas que se desarman en pasos")}
@@ -3604,6 +3606,7 @@ function view(){
         ${state.tab==="learn" ? viewLearn() : ""}
         ${state.tab==="insights" ? viewInsights() : ""}
         ${state.tab==="year" ? renderYear(yearCtx()) : ""}
+        ${state.tab==="trackers" ? renderTrackers(trackersCtx()) : ""}
         ${state.tab==="finance" ? viewFinance() : ""}
         ${state.tab==="settings" ? viewSettings() : ""}
         ${state.tab==="football" ? viewFootball() : ""}
@@ -5062,7 +5065,7 @@ function openLiquidityTrainingModal() {
   // FAB action per tab (disabled on Learn)
   const fab = root.querySelector("#fab");
   if(fab){
-    fab.style.display = (state.tab==="year" || state.tab==="learn" || state.tab==="settings" || state.tab==="neurochat" || state.tab==="dayengine" || state.tab==="semana" || state.tab==="weekhouse" || state.tab==="reminders" || state.tab==="agenda") ? "none" : "flex";
+    fab.style.display = (state.tab==="year" || state.tab==="trackers" || state.tab==="learn" || state.tab==="settings" || state.tab==="neurochat" || state.tab==="dayengine" || state.tab==="semana" || state.tab==="weekhouse" || state.tab==="reminders" || state.tab==="agenda") ? "none" : "flex";
     fab.addEventListener("click", ()=>{
     if(state.tab==="home") openMusicModal();
     if(state.tab==="routines") openRoutineModal();
@@ -5190,6 +5193,7 @@ const btnExport = root.querySelector("#btnExport");
 	  if(state.tab==="calendar") wireCalendar(root);
   if(state.tab==="insights") wireInsights(root);
   if(state.tab==="year") wireYear(root, yearCtx());
+  if(state.tab==="trackers") wireTrackers(root, trackersCtx());
   if(state.tab==="finance") wireFinance(root);
   wireHouseZoneSheet(root);
 
@@ -8717,6 +8721,16 @@ function dailyScalesCtx(){
     moodScoreOf: (id) => getMoodScoreById(id),
     isoDate,
     onChange: () => view(),
+  };
+}
+
+// 🎯 Trackers: la bitácora y los seguimientos salen de Mi Día; el Tracker Vital, del Home
+function trackersCtx(){
+  return {
+    vital: (state.lifeTasks || []).filter(t => t && !t.isEvent),
+    markVital: (id) => lifeTaskMarkDone(id),
+    openAgenda: (trackerId) => { if(trackerId !== undefined) showTracker(trackerId); state.tab = "agenda"; view(); window.scrollTo(0, 0); },
+    toast,
   };
 }
 
