@@ -587,7 +587,7 @@ const overlaps = (a0, a1, blocks) => blocks.some((b) => a0 < b.end && a1 > b.sta
  * Busca el mejor hueco para una tarea en un día.
  * @returns {{ start: number, place: string, energy: number, score: number } | null}
  */
-export function bestSlot(task, key, { segments, curve, blocks, settings = DEFAULT_SETTINGS, factor = 1, fromMin = 0, hourPenalty = {} }) {
+export function bestSlot(task, key, { segments, curve, blocks, settings = DEFAULT_SETTINGS, factor = 1, fromMin = 0, hourPenalty = {}, prefer = null }) {
   const s = { ...DEFAULT_SETTINGS, ...settings };
   const dur = realMinutes(task, factor);
   const sleep = parseHM(s.sleep, 1380) || 1440;
@@ -611,6 +611,8 @@ export function bestSlot(task, key, { segments, curve, blocks, settings = DEFAUL
       if (task.energy >= 4) score += (e - need) / 3;
       else score -= Math.max(0, e - 75) / 10; // no gastar la mejor hora en cositas
       score -= hourPenalty[Math.floor(m / 60)] || 0;
+      // A la hora en que sueles hacerlo (bitácora)
+      if (prefer != null) score += Math.max(0, 40 - Math.abs(m - prefer) / 3);
       if (!best || score > best.score) best = { start: m, place: seg.place, energy: e, score };
     }
   }
@@ -626,6 +628,8 @@ export function planTasks(tasks = [], ctx = {}) {
   const { now = Date.now(), settings = DEFAULT_SETTINGS, routines = [], factor = 1, segmentsFor, curveFor, hourPenalty = {} } = ctx;
   // Lo que ya ocupa cada día (p. ej. los seguimientos a la hora que sueles hacerlos)
   const busyFor = typeof ctx.busyFor === "function" ? ctx.busyFor : () => [];
+  // La hora en que sueles hacer esa tarea, si es algo que ya haces (o null)
+  const preferFor = typeof ctx.preferFor === "function" ? ctx.preferFor : () => null;
   const s = { ...DEFAULT_SETTINGS, ...settings };
   const list = tasks.map((t) => ({ ...t }));
   const moved = [];
@@ -656,7 +660,7 @@ export function planTasks(tasks = [], ctx = {}) {
       const segs = segmentsFor(key);
       const seg = segs.find((x) => x.start <= start && x.end >= end);
       const blocks = [
-        ...fixedBlocks(key, { routines, tasks: list, settings: s, factor, skipId: t.id, extra: busyFor(key) }),
+        ...fixedBlocks(key, { routines, tasks: list, settings: s, factor, skipId: t.id, extra: busyFor(key, t) }),
         ...list.filter((x) => soft.has(x.id) && dayKey(x.plannedAt) === key).map((x) => ({ start: minOfDay(x.plannedAt), end: minOfDay(x.plannedAt) + realMinutes(x, factor) })),
       ];
       if (seg && placeAllows(seg.place, t.needs) && !overlaps(start, end, blocks) && (!t.due || key <= t.due)) soft.add(t.id);
@@ -677,12 +681,12 @@ export function planTasks(tasks = [], ctx = {}) {
       const segments = segmentsFor(key);
       const curve = curveFor(key, list, segments);
       const blocks = [
-        ...fixedBlocks(key, { routines, tasks: list, settings: s, factor, skipId: t.id, extra: busyFor(key) }),
+        ...fixedBlocks(key, { routines, tasks: list, settings: s, factor, skipId: t.id, extra: busyFor(key, t) }),
         // las que este plan ya ubicó
         ...list.filter((x) => x !== t && isOpen(x) && x.plannedAt && !x.accepted && !x.fixedAt && dayKey(x.plannedAt) === key)
           .map((x) => ({ start: minOfDay(x.plannedAt), end: minOfDay(x.plannedAt) + realMinutes(x, factor) })),
       ];
-      const slot = bestSlot(t, key, { segments, curve, blocks, settings: s, factor, fromMin: from, hourPenalty });
+      const slot = bestSlot(t, key, { segments, curve, blocks, settings: s, factor, fromMin: from, hourPenalty, prefer: preferFor(t, key) });
       if (slot) placed = { key, ...slot };
     }
     if (placed) {
@@ -784,16 +788,17 @@ export function autoFacts({ rhythm, factor = 1, checks = [], tasks = [], now = D
   return out;
 }
 
-/**
- * “Me parezco a ti en un X%”: de las horas que propuse, cuántas aceptaste sin mover (últimos 30 días).
- * null mientras haya pocos datos.
- */
-export function likeness(feedback = [], now = Date.now()) {
+/** De las horas que propuse, cuántas aceptaste o cumpliste sin mover (últimos 30 días). */
+export function agendaHits(feedback = [], now = Date.now()) {
   const since = now - 30 * DAY_MS;
   const f = feedback.filter((x) => x && x.ts >= since && ["accept", "move", "done", "postpone", "missed"].includes(x.kind));
-  if (f.length < 5) return null;
-  const good = f.filter((x) => x.kind === "accept" || x.kind === "done").length;
-  return Math.round(good / f.length * 100);
+  return { n: f.length, good: f.filter((x) => x.kind === "accept" || x.kind === "done").length };
+}
+
+/** Solo lo de la agenda en %: null mientras haya pocos datos (la pestaña Tú suma la bitácora, journalMe.js). */
+export function likeness(feedback = [], now = Date.now()) {
+  const { n, good } = agendaHits(feedback, now);
+  return n < 5 ? null : Math.round(good / n * 100);
 }
 
 // ------------------------------------------------------------------ chat sin IA (respaldo) y lectura de lugares

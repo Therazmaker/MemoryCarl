@@ -114,7 +114,7 @@ export function journalBusy(d = {}, key, { now = Date.now(), settings } = {}) {
     const start = h[t].at;
     const end = Math.min(1440, start + Math.min(120, h[t].dur || 30));
     if (key === today && end <= nowMin) continue;
-    out.push({ kind: "habit", title: h.label, start, end });
+    out.push({ kind: "habit", act: h.act, title: h.label, start, end });
   }
   return out;
 }
