@@ -1,0 +1,41 @@
+/* 🧩 Parecidos (src/agenda/dayGroups-ui.js) */
+.dg{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);font-size:15px;line-height:1.5}
+.dg *{min-width:0;box-sizing:border-box}
+.dg section{background:#111a2e;border:1px solid var(--line);border-radius:18px;padding:16px;display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.dg section.dgAsk{background:#241c4d;border-color:#6a53c4}
+.dg h3{margin:0;font-size:19px;line-height:1.3}
+.dg .dgM{color:var(--muted);font-size:13px}
+.dg button,.dg input{font:inherit;color:inherit;min-height:44px;border-radius:12px;border:1px solid #43507a;background:#1b2540}
+.dg button{cursor:pointer;font-weight:600;font-size:14px;padding:6px 12px}
+.dg input{width:100%;padding:8px 12px;font-size:16px}
+.dg :focus-visible{outline:2px solid #fff;outline-offset:2px}
+.dgQ{font-size:17px;font-weight:700;line-height:1.4}
+.dgWrite{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+.dg .dgAsk button,.dg .dgAsk input{background:#33286b;border-color:#6a53c4}
+.dg .dgAsk input::placeholder{color:#c9bcff}
+.dg .dgWrite button{background:#6d4fe0;border-color:#8f6bff}
+.dgChips{display:flex;flex-wrap:wrap;gap:8px}
+.dgSeg{display:flex;gap:6px}.dgSeg button{flex:1}
+.dg .dgSeg [aria-pressed=true]{background:#40318a;border-color:#8f6bff}
+.dgCal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;text-align:center}
+.dgCal span{font-size:12px;color:var(--muted)}
+.dg .dgD{padding:0;border:1px solid #5b6787;background:#0a1122;border-radius:10px}
+.dg .dgD.own{border:0;background:var(--g,#5b6787);color:#0a1122}
+.dg .dgD.own.alone{background:#8995b3}
+.dg .dgD.calc{border:2px dashed var(--g);background:color-mix(in srgb,var(--g) 16%,#0a1122)}
+.dg .dgD.off{border-color:#223052;color:#7f8cab;background:#0a1122}
+.dg .dgD.today{border-color:#7f8cab;background:#1b2540}
+.dg .dgD[aria-pressed=true]{box-shadow:0 0 0 2px #050914,0 0 0 4px #fff}
+.dgMap{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.dgBox{background:#0a1122;border-radius:14px;padding:6px;display:grid;align-content:start}
+.dgBox.wide{grid-column:1/-1}
+.dg .dgBox>button{border:0;background:none;color:var(--g);padding:0 4px;line-height:1.25}
+.dgDots{position:relative}
+.dg .dgDots .dgD{position:absolute;width:24px;height:24px;min-height:0;margin:-12px 0 0 -12px;border-radius:50%;font-size:11px;line-height:1}
+.dgKey{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--muted)}
+.dgKey i{display:inline-block;width:13px;height:13px;border-radius:4px;background:#a891ff;vertical-align:-2px;margin-right:6px}
+.dgKey i.c{background:none;border:2px dashed #a891ff}
+.dgP{display:flex;gap:12px;padding:8px 0;border-top:1px solid var(--line)}
+.dgP span:first-child{flex:none;width:62px;color:var(--muted)}.dgP span:nth-child(2){flex:1}.dgP span:last-child{flex:none;color:var(--muted)}
+.dg .dgLink{background:none;border:0;color:#b39dff;text-decoration:underline;padding:0;justify-self:start}
+.dg .dgAsk .dgLink{background:none;border:0;color:#c9bcff}
