@@ -38,6 +38,7 @@ import { mergeLifeLists } from "../chat/lifeChanges.js";
 import { loadDeleted, saveDeleted, mergeDeleted, withoutDeleted } from "../shopping/deletedProducts.js?v=2155";
 import { mergeProducts, mergeById, libraryPayload } from "../shopping/productLibrarySync.js?v=2155";
 import { tdhaPayload, mergeTdha, loadTdha, saveTdha } from "../tdha/tdhaStore.js";
+import { yearPayload, mergeYear, loadYear, saveYear } from "../year/yearStore.js";
 import { scalesPayload, mergeScales, loadScales, saveScales } from "../scales/dailyScalesStore.js";
 import { kitchenPayload, mergeKitchenFromCloud } from "../shopping/eatenLog.js?v=2155";
 import { magicPayload, mergeMagicFromCloud } from "../todo/magicTodoStore.js";
@@ -612,6 +613,7 @@ function fastHash(item) {
     if (item.id === "tdha") return `td:${contentHash(p)}`;
     // Bitácora 1–10: cambiar un número de un día ya marcado no cambia cuántos días hay
     if (item.id === "daily_scales") return `ds:${contentHash(p)}`;
+    if (item.id === "year_line") return `yl:${contentHash(p)}`;
     // Cocina: cambiar un ingrediente o una cantidad no cambia cuántas recetas hay
     if (item.id === "kitchen") return `kt:${contentHash(p)}`;
     // Etapas, pendientes, personas y correcciones: una edición por dentro también cuenta
@@ -770,6 +772,8 @@ function getAppModulesList() {
     { id: "tdha", payload: tdhaPayload() || undefined },
     // Bitácora 1–10 del Home (energía, estrés, enfoque...; nunca se sube vacía)
     { id: "daily_scales", payload: scalesPayload() || undefined },
+    // Mi año: días corregidos, notas y días de Fergis (nunca se sube vacía)
+    { id: "year_line", payload: yearPayload() || undefined },
     // Cocina: lo que comieron, las recetas de casa y la semana estándar (nunca se sube vacía)
     { id: "kitchen", payload: kitchenPayload() || undefined },
     // Magic ToDo: las tareas cumplidas (de ahí aprende) y sus preferencias
@@ -1792,6 +1796,11 @@ export async function pullFromSupabase({ isManual = false, full = isManual } = {
         case "daily_scales": {
           const r = mergeScales(loadScales(), p);
           if (r.changed) { saveScales(r); changed = true; }
+          break;
+        }
+        case "year_line": {
+          const r = mergeYear(loadYear(), p);
+          if (r.changed) { saveYear(r); changed = true; }
           break;
         }
         case "magic_todo":

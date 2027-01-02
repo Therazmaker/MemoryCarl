@@ -130,6 +130,7 @@ import { applyChatNote, applyPersonNew } from "./chat/chatNotes.js";
 import { renderTrackerVitalClosetWidget, wireTrackerVitalClosetWidget } from "./services/closetUi.js";
 import { renderDailyScalesCard, wireDailyScalesCard } from "./scales/dailyScales-ui.js";
 import { setDayScales } from "./scales/dailyScalesStore.js";
+import { renderYear, wireYear } from "./year/year-ui.js";
 import { lastNights, renderSleepMoons, wireSleepMoons, resetSleepMoons } from "./sleep/sleepMoons.js?v=2154";
 import {
   MEAL_SLOTS,
@@ -3515,7 +3516,7 @@ function bottomNav(){
   `;
 
   const mkMore = () => `
-    <button class="bn ${(["reminders","calendar","learn","settings","house"].includes(state.tab) || state.moreOpen) ? "active" : ""}" data-more="1" aria-label="Más">
+    <button class="bn ${(["reminders","calendar","learn","settings","house","year"].includes(state.tab) || state.moreOpen) ? "active" : ""}" data-more="1" aria-label="Más">
       <div class="bnIcon">⋯</div>
       <div class="bnLabel">Más</div>
     </button>
@@ -3558,6 +3559,7 @@ function renderMoreModal(){
         </div>
 
         <div class="list" style="margin-top:12px;">
+          ${mk("year","📈","Mi año","Tus días buenos y malos, y cómo va el año")}
           ${mk("house","🧹","Casa","Limpieza y zonas del hogar")}
           ${mk("reminders","✨","Magic ToDo","Tareas que se desarman en pasos")}
           ${mk("routines","📝","Rutinas","Tus rutinas con hora (salen en Mi Día)")}
@@ -3601,6 +3603,7 @@ function view(){
         ${state.tab==="calendar" ? viewCalendar() : ""}
         ${state.tab==="learn" ? viewLearn() : ""}
         ${state.tab==="insights" ? viewInsights() : ""}
+        ${state.tab==="year" ? renderYear(yearCtx()) : ""}
         ${state.tab==="finance" ? viewFinance() : ""}
         ${state.tab==="settings" ? viewSettings() : ""}
         ${state.tab==="football" ? viewFootball() : ""}
@@ -5059,7 +5062,7 @@ function openLiquidityTrainingModal() {
   // FAB action per tab (disabled on Learn)
   const fab = root.querySelector("#fab");
   if(fab){
-    fab.style.display = (state.tab==="learn" || state.tab==="settings" || state.tab==="neurochat" || state.tab==="dayengine" || state.tab==="semana" || state.tab==="weekhouse" || state.tab==="reminders" || state.tab==="agenda") ? "none" : "flex";
+    fab.style.display = (state.tab==="year" || state.tab==="learn" || state.tab==="settings" || state.tab==="neurochat" || state.tab==="dayengine" || state.tab==="semana" || state.tab==="weekhouse" || state.tab==="reminders" || state.tab==="agenda") ? "none" : "flex";
     fab.addEventListener("click", ()=>{
     if(state.tab==="home") openMusicModal();
     if(state.tab==="routines") openRoutineModal();
@@ -5186,6 +5189,7 @@ const btnExport = root.querySelector("#btnExport");
   if(state.tab==="house") wireHouse(root);
 	  if(state.tab==="calendar") wireCalendar(root);
   if(state.tab==="insights") wireInsights(root);
+  if(state.tab==="year") wireYear(root, yearCtx());
   if(state.tab==="finance") wireFinance(root);
   wireHouseZoneSheet(root);
 
@@ -8714,6 +8718,12 @@ function dailyScalesCtx(){
     isoDate,
     onChange: () => view(),
   };
+}
+
+// 📈 Mi año: de dónde salen los días buenos y malos
+function yearCtx(){
+  const { sleepLog, moodDaily, moodScoreOf } = dailyScalesCtx();
+  return { sleepLog, moodDaily, moodScoreOf, ledger: state.financeLedger || [], toast };
 }
 
 function viewHome(){
