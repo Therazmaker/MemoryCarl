@@ -6,6 +6,7 @@
  * y el planificador le busca hora según tu batería y tus lugares. Tres vistas:
  *   día  → semana, "⚡ Ahora toca", línea de tiempo con la ola de energía y los lugares
  *   chat → la conversación con el asistente y las tarjetas de lo que entendió
+ *   parecidos → días que se parecen entre sí y tus pausas rellenadas con pistas (dayGroups.js)
  *   tú   → "Lo que sé de ti": lo aprendido (editable), parecido, horario y registro del trabajo
  * ctx = { state, persist, view, toast, duePayments?: () => [{ id, name, amount, dueDay, monthKey }] }
  */
@@ -45,6 +46,7 @@ import { whatToAsk } from "../trackers/mediaEngine.js";
 import { whatAskHtml, wireWhatAsk, keepWhatInput } from "../trackers/whatAsk.js";
 import { applyVisit, visitSpot, spotsForWidget } from "../places/placesEngine.js";
 import { viewPlaces, wirePlaces } from "../places/places-ui.js";
+import { alikeSubtitle, viewAlike, wireAlike } from "./dayGroups-ui.js";
 import { callClaude } from "../shopping/shoppingAi.js";
 import { geminiJson } from "../shopping/basketBrain.js?v=2155";
 import { getClaudeSettings } from "../services/claudeClient.js";
@@ -52,7 +54,7 @@ import { getNeuroChatSettings } from "../settings/neurochatSettings.js";
 import { loadTdha } from "../tdha/tdhaStore.js";
 
 const ui = {
-  view: "day",        // day | chat | me
+  view: "day",        // day | chat | learn | alike | places | me
   day: null,          // "YYYY-MM-DD" que se mira
   scope: "all",       // all | work | personal
   open: null,         // id de tarea abierta (hoja de detalle)
@@ -863,14 +865,15 @@ function headerBar(d, C, place) {
   const pending = d.tasks.filter((t) => isOpen(t) && t.plannedAt && dayKey(t.plannedAt) === sel).length;
   const like = likeness(d.feedback, C.now);
   return `<div class="agTop">
-    <div><div class="agT">${ui.view === "chat" ? "Asistente" : ui.view === "me" ? "Lo que sé de ti" : ui.view === "learn" ? "Lo que voy aprendiendo" : ui.view === "places" ? "Mis lugares" : "Mi Día"}</div>
-      <div class="agS">${ui.view === "places" ? "Enséñame qué es cada sitio" : ui.view === "learn" ? "De tu bitácora, día a día" : ui.view === "day" ? `${esc(dt.toLocaleDateString("es-PE", { weekday: "long", day: "numeric", month: "short" }))} · ${pending} ${pending === 1 ? "cosa" : "cosas"}${place && sel === C.today ? ` · ${PLACES[place].emoji} ${esc(PLACES[place].verb)}` : ""}` : ui.view === "chat" ? "Suelta lo que tengas en la cabeza" : like != null ? `Me parezco a ti en un ${like}%` : "Todavía estoy aprendiendo"}</div></div>
+    <div><div class="agT">${ui.view === "chat" ? "Asistente" : ui.view === "me" ? "Lo que sé de ti" : ui.view === "learn" ? "Lo que voy aprendiendo" : ui.view === "places" ? "Mis lugares" : ui.view === "alike" ? "Días parecidos" : "Mi Día"}</div>
+      <div class="agS">${ui.view === "places" ? "Enséñame qué es cada sitio" : ui.view === "learn" ? "De tu bitácora, día a día" : ui.view === "alike" ? alikeSubtitle() : ui.view === "day" ? `${esc(dt.toLocaleDateString("es-PE", { weekday: "long", day: "numeric", month: "short" }))} · ${pending} ${pending === 1 ? "cosa" : "cosas"}${place && sel === C.today ? ` · ${PLACES[place].emoji} ${esc(PLACES[place].verb)}` : ""}` : ui.view === "chat" ? "Suelta lo que tengas en la cabeza" : like != null ? `Me parezco a ti en un ${like}%` : "Todavía estoy aprendiendo"}</div></div>
     ${battery(e, `data-ag="battery"`)}
   </div>
   <div class="agSeg">
     <button class="${ui.view === "day" ? "on" : ""}" data-ag="view" data-v="day">🗓️ Día</button>
     <button class="${ui.view === "chat" ? "on" : ""}" data-ag="view" data-v="chat">💬 Chat</button>
     <button class="${ui.view === "learn" ? "on" : ""}" data-ag="view" data-v="learn">📝 Aprendo</button>
+    <button class="${ui.view === "alike" ? "on" : ""}" data-ag="view" data-v="alike">🧩 Parecidos</button>
     <button class="${ui.view === "places" ? "on" : ""}" data-ag="view" data-v="places">📍 Lugares</button>
     <button class="${ui.view === "me" ? "on" : ""}" data-ag="view" data-v="me">🧠 Tú</button>
   </div>`;
@@ -1146,12 +1149,12 @@ export function renderAgenda(state, ctx = {}) {
   const C = buildCtx(d, state, Date.now());
   if (Date.now() - ui.lastPlan > 60000) replan(d, C);
   const place = currentPlace(d, C.now);
-  const body = ui.view === "chat" ? viewChat(d, C) : ui.view === "me" ? viewMe(d, C) : ui.view === "learn" ? viewLearn(d, C) : ui.view === "places" ? viewPlaces(d, C.now) : viewDay(d, C, place, ctx);
+  const body = ui.view === "chat" ? viewChat(d, C) : ui.view === "me" ? viewMe(d, C) : ui.view === "learn" ? viewLearn(d, C) : ui.view === "places" ? viewPlaces(d, C.now) : ui.view === "alike" ? viewAlike(d, ctx.year?.(), C.now) : viewDay(d, C, place, ctx);
   return `${styles()}<div class="agWrap">
     ${headerBar(d, C, place)}
     ${ui.error ? `<div class="agErr">${esc(ui.error)}</div>` : ""}
     ${body}
-    ${ui.view !== "me" && ui.view !== "learn" && ui.view !== "places" ? dock(place) : ""}
+    ${ui.view !== "me" && ui.view !== "learn" && ui.view !== "places" && ui.view !== "alike" ? dock(place) : ""}
     ${ui.open ? taskSheet(d, C) : ""}
     ${ui.openTrk ? trackerSheet(d, C) : ""}
     ${ui.ending ? endSheet(d, C) : ""}
@@ -1208,6 +1211,19 @@ export async function askRecall(prompt, text, deps = {}) {
     } catch (e) { errors.push(`${name}: ${e?.message || e}`); }
   }
   return { ...localRecall(text), provider: "local", errors };
+}
+
+/** 🧩 Nombres para los grupos de días (Claude y, si falla, Gemini). null = sin claves o sin respuesta útil. */
+export async function askNames(prompt, parse, deps = {}) {
+  const keys = deps.keys || aiKeys();
+  for (const call of [
+    keys.claude.apiKey && (() => (deps.callClaude || callClaude)([{ role: "system", content: prompt.system }, { role: "user", content: prompt.user }], keys.claude.apiKey, keys.claude.model)),
+    keys.gemini.apiKey && (() => (deps.geminiJson || geminiJson)({ system: prompt.system, user: prompt.user, apiKey: keys.gemini.apiKey, model: keys.gemini.model })),
+  ]) {
+    if (!call) continue;
+    try { const names = parse(await call()); if (names) return names; } catch (e) { console.warn("[parecidos] nombres:", e?.message || e); }
+  }
+  return null;
 }
 
 /** Aplica lo que entendió la IA. Devuelve el mensaje de Carl. */
@@ -1288,6 +1304,9 @@ export function wireAgenda(root, ctx) {
   };
 
   wireWhatAsk(wrap, { save: (fn) => withData(fn, { plan: false }), toast: ctx.toast });
+
+  // 🧩 Parecidos: se dibuja solo; solo guarda lo que respondes
+  if (ui.view === "alike") wireAlike(wrap, { save: (fn) => { const d = loadAgenda(), r = fn(d); if (r !== false) { saveAgenda(d); try { ctx.onAgendaChange?.(); } catch (_e) {} } return r; }, load: loadAgenda, year: ctx.year, askNames, toast: ctx.toast });
 
   // 📍 Mis lugares: el mapa
   if (ui.view === "places") wirePlaces(wrap, { load: loadAgenda, withData: (fn) => withData(fn, { plan: false }), rerender, toast: ctx.toast });
@@ -2023,6 +2042,7 @@ function styles() {
   .agBat i{display:block;height:100%;border-radius:1px}
   .agSeg,.agScope{display:flex;gap:4px;padding:3px;border-radius:12px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1)}
   .agSeg button,.agScope button{flex:1;border:0;background:transparent;color:inherit;font-size:12.5px;padding:7px 2px;white-space:nowrap;border-radius:9px;opacity:.65;cursor:pointer;font-weight:600}
+  .agSeg{overflow-x:auto;scrollbar-width:none}.agSeg button{flex:1 0 auto;padding:7px 8px}
   .agSeg .on,.agScope .on{background:rgba(124,92,255,.28);opacity:1;font-weight:800}
   .agScope button{font-size:12px;padding:5px}
   .agWeek{display:flex;gap:4px;align-items:stretch}

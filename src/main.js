@@ -3597,7 +3597,7 @@ function view(){
         ${state.tab==="home" ? viewHome() : ""}
         ${state.tab==="semana" ? viewSemana() : ""}
         ${state.tab==="routines" ? viewRoutines() : ""}
-        ${state.tab==="agenda" ? renderAgenda(state, { duePayments: agendaDuePayments_ }) : ""}
+        ${state.tab==="agenda" ? renderAgenda(state, { duePayments: agendaDuePayments_, year: yearCtx }) : ""}
         ${state.tab==="shopping" ? viewShopping() : ""}
         ${state.tab==="reminders" ? viewReminders() : ""}
         ${state.tab==="house" ? viewHouse() : ""}
@@ -4105,7 +4105,7 @@ function view(){
 
   // Mi Día: la agenda que arma el ABC (reemplaza a Rutinas en el menú de abajo)
   if(state.tab === "agenda"){
-    wireAgenda(root, { state, persist, view, toast, duePayments: agendaDuePayments_ });
+    wireAgenda(root, { state, persist, view, toast, duePayments: agendaDuePayments_, year: yearCtx });
   }
 
   // Magic ToDo (pestaña de Reminders)

@@ -17,6 +17,8 @@
  *   activities: [{ id, label, emoji, aliases[], source: "local" | "ia", updatedAt, deleted? }]  ← actividades de la bitácora (Haiku junta «cocinando» = «estoy cocinando»)
  *   spots:    [{ id, name, kind, lat, lng, r, ts, updatedAt, deleted? }]  ← 📍 lugares que le enseñaste en el mapa (src/places)
  *   visits:   [{ id, ts, from, to, lat, lng, acc, spotId?, purchaseId?, dismissed?, updatedAt }]  ← dónde estuviste (ubicación de la APK)
+ *   dayMarks: [{ id: "YYYY-MM-DD", like? | label? | none?, ask?, ts, updatedAt, deleted? }]  ← 🧩 Parecidos: qué día fue, dicho por ti (dayGroups.js)
+ *   dayTypes: [{ id: "YYYY-MM-DD", name, src: "yo" | "ia", ts, updatedAt }]  ← 🧩 nombre del grupo donde está ese día
  *   settings: { wake, sleep, workStart, workEnd, workDays, commuteMin, walkMin, flexibleWork }
  * }
  * Se sube a Supabase como módulo "agenda" y se une por id al bajar.
@@ -26,10 +28,10 @@ import { markAppStateChanged } from "../services/syncOutbox.js";
 import { DEFAULT_SETTINGS, mergeById, uid } from "./agendaEngine.js";
 
 export const AGENDA_KEY = "memorycarl_agenda_v1";
-const LISTS = ["tasks", "places", "checks", "facts", "feedback", "worklog", "chat", "trackers", "journal", "learned", "nudges", "activities", "spots", "visits"];
-const LIMITS = { places: 1500, checks: 800, feedback: 1500, worklog: 1500, chat: 300, facts: 300, tasks: 1500, trackers: 200, journal: 4000, learned: 200, nudges: 400, activities: 500, spots: 300, visits: 3000 };
+const LISTS = ["tasks", "places", "checks", "facts", "feedback", "worklog", "chat", "trackers", "journal", "learned", "nudges", "activities", "spots", "visits", "dayMarks", "dayTypes"];
+const LIMITS = { places: 1500, checks: 800, feedback: 1500, worklog: 1500, chat: 300, facts: 300, tasks: 1500, trackers: 200, journal: 4000, learned: 200, nudges: 400, activities: 500, spots: 300, visits: 3000, dayMarks: 1500, dayTypes: 300 };
 
-const empty = () => ({ tasks: [], places: [], checks: [], facts: [], feedback: [], worklog: [], chat: [], trackers: [], journal: [], learned: [], nudges: [], activities: [], spots: [], visits: [], settings: { ...DEFAULT_SETTINGS }, settingsAt: 0 });
+const empty = () => ({ tasks: [], places: [], checks: [], facts: [], feedback: [], worklog: [], chat: [], trackers: [], journal: [], learned: [], nudges: [], activities: [], spots: [], visits: [], dayMarks: [], dayTypes: [], settings: { ...DEFAULT_SETTINGS }, settingsAt: 0 });
 
 export function loadAgenda() {
   try {
