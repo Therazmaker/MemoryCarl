@@ -9,7 +9,7 @@
  */
 
 import { dayKey, minOfDay, parseHM, addDays, isOpen, realMinutes, DEFAULT_SETTINGS } from "./agendaEngine.js";
-import { liveJournal, blockStats, shortReason, similarity, PHONE_RE, strip } from "./journalEngine.js";
+import { liveJournal, writtenJournal, blockStats, shortReason, similarity, PHONE_RE, strip } from "./journalEngine.js";
 import { dayActivityIntervals } from "./journalActivity.js";
 
 const DAY_MS = 86400000;
@@ -22,7 +22,7 @@ const sleepMin = (s) => { const m = parseHM(s?.sleep, 1380); return m < 360 ? 14
 /** Minutos del día en que hubo señal de vida: bitácora, energía, tareas hechas, seguimientos. */
 export function activityMins(d = {}, key) {
   const out = [];
-  for (const e of liveJournal(d.journal)) if (dayKey(e.ts) === key) out.push(minOfDay(e.ts));
+  for (const e of writtenJournal(d.journal)) if (dayKey(e.ts) === key) out.push(minOfDay(e.ts));
   for (const c of d.checks || []) if (c && dayKey(c.ts) === key) out.push(minOfDay(c.ts));
   for (const t of d.tasks || []) if (t && !t.deleted && t.status === "done" && t.doneAt && dayKey(t.doneAt) === key) out.push(minOfDay(t.doneAt));
   for (const tr of d.trackers || []) if (tr && !tr.deleted) for (const l of tr.logs || []) if (l && !l.deleted && dayKey(l.ts) === key) out.push(minOfDay(l.ts));
@@ -127,7 +127,7 @@ export const LEVELS = [
 
 /** Días anotados (≥3 entradas), entradas, racha y nivel. */
 export function learnLevel(list = [], now = Date.now()) {
-  const live = liveJournal(list).filter((e) => e.ts <= now);
+  const live = writtenJournal(list).filter((e) => e.ts <= now);
   const perDay = {};
   for (const e of live) perDay[dayKey(e.ts)] = (perDay[dayKey(e.ts)] || 0) + 1;
   const days = Object.values(perDay).filter((n) => n >= 3).length;
@@ -148,7 +148,7 @@ export function journalCalendar(d = {}, { now = Date.now(), settings = DEFAULT_S
   const today = dayKey(now);
   for (let i = days - 1; i >= 0; i--) {
     const key = addDays(today, -i);
-    const n = liveJournal(d.journal).filter((e) => dayKey(e.ts) === key).length;
+    const n = writtenJournal(d.journal).filter((e) => dayKey(e.ts) === key).length;
     const g = n ? dayGaps(d, key, { now, settings }) : { coverage: 0 };
     out.push({ key, n, coverage: g.coverage, level: !n ? 0 : n < 3 ? 1 : g.coverage < 0.6 ? 2 : 3, today: key === today });
   }
@@ -193,7 +193,7 @@ const LOCKS = {
  */
 export function discoveries(d = {}, { now = Date.now(), settings = DEFAULT_SETTINGS, days = 28 } = {}) {
   const since = now - days * DAY_MS;
-  const all = liveJournal(d.journal).filter((e) => e.ts >= since && e.ts <= now);
+  const all = writtenJournal(d.journal).filter((e) => e.ts >= since && e.ts <= now);
   const lvl = learnLevel(d.journal, now);
   const found = [];
   const add = (id, icon, html, conf) => { if (conf > 0) found.push({ id, icon, html, conf }); };

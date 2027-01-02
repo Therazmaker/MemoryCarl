@@ -37,6 +37,7 @@ import {
 } from "./journalActivity.js";
 import { placesFromJournal, taskMinutesFromJournal, journalBusy, journalFeedback } from "./journalPlan.js";
 import { addPastEntry, gapsToFill, PAST_DURATIONS } from "./journalPast.js";
+import { sleepFromLog, sleepWokeOn } from "./journalSleep.js";
 import { applyVisit, visitSpot, spotsForWidget } from "../places/placesEngine.js";
 import { viewPlaces, wirePlaces } from "../places/places-ui.js";
 import { callClaude } from "../shopping/shoppingAi.js";
@@ -572,12 +573,13 @@ function journalBlockForm(e, d) {
 
 function journalRow(e, sp, d, inWork = false) {
   const blk = e.kind === "blocked";
-  const durTxt = !sp ? "" : sp.status === "open" ? ` · ahora (${fmtDur(sp.dur)}${sp.work ? `, sales ${hm(minOfDay(sp.until))}` : ""})` : sp.status === "ok" ? ` · ${sp.work ? `${hm(minOfDay(sp.start))}–${hm(minOfDay(sp.end))}, ` : ""}${fmtDur(sp.dur)}` : sp.status === "ask" ? " · ¿cuánto?" : "";
+  const durTxt = !sp ? "" : sp.status === "open" ? ` · ahora (${fmtDur(sp.dur)}${sp.work ? `, sales ${hm(minOfDay(sp.until))}` : ""})` : sp.status === "ok" ? ` · ${sp.work || e.slp ? `${hm(minOfDay(sp.start))}–${hm(minOfDay(sp.end))}, ` : ""}${fmtDur(sp.dur)}` : sp.status === "ask" ? " · ¿cuánto?" : "";
   const emoji = KINDS[e.kind]?.emoji || "";
   const ctxLine = contextBits(e, PLACES);
   const a = sp ? actOf(d, e) : null;
   const inner = `<span class="agJrTx">${a ? `${esc(a.emoji)} ` : emoji ? `${emoji} ` : ""}${esc(e.text)}${durTxt ? `<span class="agJrDur">${esc(durTxt)}</span>` : ""}${(e.reasons || []).filter((r) => !(e.kind === "distracted" && r === "distraje")).map((r) => `<span class="agJrTag">${esc(shortReason(r).toLowerCase())}</span>`).join("")}${blk && !(e.reasons || []).length ? `<span class="agJrTag q">¿qué te frenó?</span>` : ""}</span>
     ${e.note ? `<span class="agSkipNote">“${esc(e.note)}”</span>` : ""}
+    ${e.slp ? `<span class="agJrCtx">🌙 de tu card de sueño</span>` : ""}
     ${ctxLine.length && blk ? `<span class="agJrCtx">${esc(ctxLine.join(" · "))}</span>` : ""}`;
   return `<div class="agJrE${blk ? " blk" : ""}${inWork ? " sub" : ""}${sp?.work ? " w" : ""}">
     <span class="agJrT">${inWork ? "↳ " : ""}${hm(minOfDay(e.ts))}</span>
@@ -695,7 +697,8 @@ function fillCard(d, C) {
 
 function journalCard(d, C, key) {
   const isToday = key === C.today;
-  const list = entriesOn(d.journal || [], key).reverse();
+  // La noche que empezó ayer también sale en el día en que despiertas
+  const list = [...sleepWokeOn(d.journal || [], key), ...entriesOn(d.journal || [], key)].reverse();
   if (!isToday && !list.length) return "";
   const shown = ui.jrAll ? list : list.slice(0, 5);
   const spans = activitySpans(d.journal || [], C.now);
@@ -1077,6 +1080,8 @@ function viewMe(d, C) {
 
 export function renderAgenda(state, ctx = {}) {
   const d = loadAgenda();
+  // 😴 Lo que registraste en la card de sueño del Home entra solo a la bitácora
+  if (sleepFromLog(d, state.sleepLog)) saveAgenda(d);
   // Actividades repetidas (dos «Dormir», dos «Ir al metro»): se juntan una vez y se guarda
   if (dedupeActivities(d)) saveAgenda(d);
   // La bitácora también arma tu día: dónde estuviste y cuánto te tomó de verdad lo que cumpliste

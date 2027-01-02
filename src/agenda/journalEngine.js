@@ -99,6 +99,9 @@ export function matchTask(thing, tasks = [], now = Date.now()) {
 /** Lo vivo (sin borrados), en orden de hora. */
 export const liveJournal = (list = []) => list.filter((e) => e && !e.deleted).sort((a, b) => a.ts - b.ts);
 
+/** Lo que escribiste tú (sin lo que puso sola la card de sueño): para medir cuánto anotas. */
+export const writtenJournal = (list = []) => liveJournal(list).filter((e) => e.source !== "sleep");
+
 /**
  * Crea una entrada con su contexto: lugar, última energía (≤3 h) y lo de antes (≤4 h).
  * @param {{ text, kind?, ts? }} raw

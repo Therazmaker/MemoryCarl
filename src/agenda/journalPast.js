@@ -13,7 +13,7 @@
  */
 
 import { dayKey, minOfDay, parseHM, addDays, dateAt, isOpen, isWorkDay, realMinutes, DEFAULT_SETTINGS } from "./agendaEngine.js";
-import { makeEntry, liveJournal } from "./journalEngine.js";
+import { makeEntry, liveJournal, writtenJournal } from "./journalEngine.js";
 import {
   isActivity, isWork, assignActivity, tagWorkEntry, learnHabits, dayTypeOf, settingsWithDays, WORK_ACT, SLEEP_MAX_MIN, taskForActivity,
 } from "./journalActivity.js";
@@ -94,7 +94,7 @@ export function gapsToFill(d = {}, { now = Date.now(), settings = DEFAULT_SETTIN
   const s = settingsWithDays({ ...DEFAULT_SETTINGS, ...settings }, d.journal || []);
   const today = dayKey(now);
   const nowMin = minOfDay(now);
-  const live = liveJournal(d.journal);
+  const live = writtenJournal(d.journal);
   const dismissed = new Set((d.nudges || []).filter((n) => n && !n.deleted).map((n) => n.key));
   let habits = null;
   const out = [];
