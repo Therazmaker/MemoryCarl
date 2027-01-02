@@ -15,7 +15,7 @@ import { resolveGeminiModel } from "../ai/geminiModels.js";
 import {
   PLACES, PLACE_IDS, NEEDS, DEFAULT_SETTINGS, makeTask, isOpen, realMinutes, daySegments, learnRhythm, energyCurve,
   energyAt, planTasks, fixedBlocks, nowTask, dayLoad, durationFactor, postponePenalty, learnEnergyBias, autoFacts,
-  likeness, learnPlaceDrain, energyStats, placeAtTs, levelToEnergy, STAT_HOURS, buildAgendaPrompt, parseAgendaReply, localParse, similarFact, dayKey, dateAt, minOfDay, addDays, hm,
+  agendaHits, learnPlaceDrain, energyStats, placeAtTs, levelToEnergy, STAT_HOURS, buildAgendaPrompt, parseAgendaReply, localParse, similarFact, dayKey, dateAt, minOfDay, addDays, hm,
   parseHM, fmtMin, uid, clamp, isWorkDay, SKIP_REASONS, skipReasonLabel, skipTask, unskipTask, skipStats,
 } from "./agendaEngine.js";
 import { loadAgenda, saveAgenda, addPlace, currentPlace } from "./agendaStore.js";
@@ -37,6 +37,7 @@ import {
   settingsWithDays, stampWork, tagWorkEntry, stopWork, workToday, WORK_ACT, dedupeActivities,
 } from "./journalActivity.js";
 import { placesFromJournal, taskMinutesFromJournal, journalBusy, journalFeedback } from "./journalPlan.js";
+import { journalGuess, meFacts, workDone, expectedDay, habitHint } from "./journalMe.js";
 import { addPastEntry, gapsToFill, PAST_DURATIONS } from "./journalPast.js";
 import {
   addRecall, undoRecall, fixRecall, arrangeDay, recallGaps, recallWhy, estWhy, buildRecallPrompt, parseRecallReply, localRecall,
@@ -150,8 +151,16 @@ function buildCtx(d, state, now = Date.now()) {
   }) : []);
   // Ocupado: seguimientos a su hora + lo que haces ahora y tus costumbres (bitácora)
   const jrBusy = {};
-  const busyFor = (key) => [...trackerBusy(trackerSlotsFor(key)), ...(jrBusy[key] ||= journalBusy(d, key, { now, settings }))];
-  return { state, now, today, settings, rhythm, factor, bias, placeAdj, sleepToday, tdha, routines, hourPenalty, segmentsFor, curveFor, trackerSlotsFor, busyFor };
+  // Si la tarea es algo que ya sueles hacer, va a esa hora: su propia costumbre no le quita el sitio
+  let habits = null;
+  const habitsNow = () => (habits ||= learnHabits(d, { now, settings }));
+  const hintFor = (t, key) => habitHint(t, key, { habits: habitsNow(), settings });
+  const preferFor = (t, key) => hintFor(t, key)?.at ?? null;
+  const busyFor = (key, t = null) => {
+    const act = t ? hintFor(t, key)?.act : null;
+    return [...trackerBusy(trackerSlotsFor(key)), ...(jrBusy[key] ||= journalBusy(d, key, { now, settings })).filter((b) => !act || b.act !== act)];
+  };
+  return { state, now, today, settings, rhythm, factor, bias, placeAdj, sleepToday, tdha, routines, hourPenalty, segmentsFor, curveFor, trackerSlotsFor, busyFor, preferFor, habitsNow };
 }
 
 const lastCheck = (d) => d.checks.reduce((m, c) => (c && (!m || c.ts > m.ts) ? c : m), null);
@@ -169,7 +178,7 @@ function addCheck(d, C, level, ts = Date.now(), source = "app") {
 
 /** Vuelve a ubicar lo que no tiene hora (o se quedó atrás). Guarda si cambió algo. */
 function replan(d, C, { save = true } = {}) {
-  const r = planTasks(d.tasks, { now: C.now, settings: C.settings, routines: C.routines, factor: C.factor, segmentsFor: C.segmentsFor, curveFor: C.curveFor, hourPenalty: C.hourPenalty, busyFor: C.busyFor });
+  const r = planTasks(d.tasks, { now: C.now, settings: C.settings, routines: C.routines, factor: C.factor, segmentsFor: C.segmentsFor, curveFor: C.curveFor, hourPenalty: C.hourPenalty, busyFor: C.busyFor, preferFor: C.preferFor });
   for (const m of r.moved) d.feedback.push({ id: uid("fb"), ts: C.now, kind: "missed", taskId: m.id, from: m.from, updatedAt: C.now });
   const before = JSON.stringify(d.tasks.map((t) => [t.id, t.plannedAt]));
   d.tasks = r.tasks;
@@ -197,6 +206,19 @@ function ensureImportant(d, now = Date.now()) {
     d.nudges.push({ id: uid("nd"), key: h.key, ts: now, answer: "auto", updatedAt: now });
   }
   return true;
+}
+
+const meCache = {};
+/**
+ * Cuánto me parezco a ti: las horas que aceptas o cumples de la agenda + lo que calculo de tu día y sí haces
+ * (bitácora). Así crece aunque no agendes. pct = null con menos de 5 datos.
+ */
+function likeMe(d, C) {
+  const k = `${C.today}|${(d.journal || []).length}|${(d.journal || []).reduce((m, e) => Math.max(m, e?.updatedAt || 0), 0)}|${(d.activities || []).reduce((m, a) => Math.max(m, a?.updatedAt || 0), 0)}|${d.settingsAt || 0}`;
+  if (meCache.k !== k) { meCache.k = k; meCache.g = journalGuess(d, { now: C.now, settings: C.settings }); }
+  const a = agendaHits(d.feedback, C.now), g = meCache.g;
+  const n = a.n + g.n;
+  return { pct: n >= 5 ? Math.round(((a.good + g.good) / n) * 100) : null, agenda: a, journal: g };
 }
 
 // ---------------------------------------------------------------- piezas de la vista
@@ -393,6 +415,13 @@ function timeline(d, C, key) {
       const note = done ? "hecho" : sl.kind === "usual" ? "a tu hora de siempre" : "propuesta";
       blocks.push({ start: sl.start, end: sl.end, html: (top, h) => `<button class="agBlk trk${done ? " done" : ""}${sl.kind === "proposed" ? " soft" : ""}" data-ag="trk-open" data-id="${esc(tr.id)}" style="top:${top}px;height:${h}px">
         <span class="agBlkE">${done ? "✓" : esc(tr.emoji)}</span><div>${esc(tr.text)}<small>${hm(sl.start)} · 📌 ${esc(trackerProgress(tr, key).toLowerCase())} · ${note}</small></div></button>` });
+    }
+  }
+  // 🔮 Tu día probable: lo que sueles hacer, a su hora, aunque no agendes nada (tocar = agendarlo)
+  if (ui.scope !== "work") {
+    for (const h of expectedDay(d, key, { now: C.now, settings: s, habits: C.habitsNow() })) {
+      blocks.push({ start: h.start, end: h.end, html: (top, hh) => `<button class="agBlk hab" data-ag="habit-add" data-k="${esc(key)}" data-act="${esc(h.act)}" data-l="${esc(h.label)}" data-e="${esc(h.emoji)}" data-m="${h.start}" data-d="${h.end - h.start}" style="top:${top}px;height:${hh}px" aria-label="${esc(h.label)}, sueles a las ${hm(h.start)}. Toca para agendarlo">
+        <span class="agBlkE">${esc(h.emoji)}</span><div>${esc(h.label)}<small>~${hm(h.start)} · sueles hacerlo (${h.days} de ${h.of} días) · toca para agendar</small></div></button>` });
     }
   }
   const tasks = d.tasks.filter((t) => isOpen(t) && t.plannedAt && dayKey(t.plannedAt) === key && (ui.scope === "all" || t.scope === ui.scope));
@@ -863,7 +892,7 @@ function headerBar(d, C, place) {
   const sel = ui.day || C.today;
   const dt = dateAt(sel, 720);
   const pending = d.tasks.filter((t) => isOpen(t) && t.plannedAt && dayKey(t.plannedAt) === sel).length;
-  const like = likeness(d.feedback, C.now);
+  const like = ui.view === "me" ? likeMe(d, C).pct : null;
   return `<div class="agTop">
     <div><div class="agT">${ui.view === "chat" ? "Asistente" : ui.view === "me" ? "Lo que sé de ti" : ui.view === "learn" ? "Lo que voy aprendiendo" : ui.view === "places" ? "Mis lugares" : ui.view === "alike" ? "Días parecidos" : "Mi Día"}</div>
       <div class="agS">${ui.view === "places" ? "Enséñame qué es cada sitio" : ui.view === "learn" ? "De tu bitácora, día a día" : ui.view === "alike" ? alikeSubtitle() : ui.view === "day" ? `${esc(dt.toLocaleDateString("es-PE", { weekday: "long", day: "numeric", month: "short" }))} · ${pending} ${pending === 1 ? "cosa" : "cosas"}${place && sel === C.today ? ` · ${PLACES[place].emoji} ${esc(PLACES[place].verb)}` : ""}` : ui.view === "chat" ? "Suelta lo que tengas en la cabeza" : like != null ? `Me parezco a ti en un ${like}%` : "Todavía estoy aprendiendo"}</div></div>
@@ -891,7 +920,7 @@ function viewDay(d, C, place, ctx) {
     ${key === C.today ? paymentsCard(d, ctx, C) : ""}
     ${trackerCard(d, C, key)}
     <div class="agScope">${[["all", "Todo"], ["work", "💼 Trabajo"], ["personal", "🙋 Personal"]].map(([v, l]) => `<button class="${ui.scope === v ? "on" : ""}" data-ag="scope" data-v="${v}">${l}</button>`).join("")}</div>
-    <div class="agLegend"><span><i style="background:#38bdf8"></i>trabajo</span><span><i style="background:#7c5cff"></i>personal</span><span><i style="background:#36d399"></i>pagos</span><span><i style="background:#f59e0b"></i>seguimiento</span><span><i class="dash"></i>propuesta</span><span>● tu marca</span></div>
+    <div class="agLegend"><span><i style="background:#38bdf8"></i>trabajo</span><span><i style="background:#7c5cff"></i>personal</span><span><i style="background:#36d399"></i>pagos</span><span><i style="background:#f59e0b"></i>seguimiento</span><span><i class="dash"></i>propuesta</span><span><i class="hab"></i>sueles hacerlo</span><span>● tu marca</span></div>
     ${timeline(d, C, key)}
     ${unplacedList(d, C)}`;
 }
@@ -1076,19 +1105,30 @@ function timeSection(d, C) {
 }
 
 function viewMe(d, C) {
-  const like = likeness(d.feedback, C.now);
-  const auto = autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now: C.now });
+  const L = likeMe(d, C);
+  const like = L.pct;
+  const auto = [
+    ...autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now: C.now }),
+    ...meFacts(d, { now: C.now, settings: C.settings }),
+  ];
   const active = d.facts.filter((f) => f && !f.deleted && f.status === "active");
   const areas = [["ritmo", "⏰ Tu ritmo"], ["trabajo", "💼 Tu trabajo"], ["yo", "🙋 Cómo eres"]];
   const s = C.settings;
-  const work = d.worklog.slice(-8).reverse();
+  const work = [...d.worklog, ...workDone(d, C.now)].sort((a, b) => b.ts - a.ts).slice(0, 8);
+  const wrote = (d.journal || []).filter((e) => e && !e.deleted && e.source !== "sleep" && e.ts <= C.now && dayKey(e.ts) > addDays(C.today, -7));
+  const wroteDays = new Set(wrote.map((e) => dayKey(e.ts))).size;
+  const why = [
+    L.journal.n ? `hiciste ${L.journal.good} de las ${L.journal.n} cosas que calculé, cerca de su hora (${L.journal.days} ${L.journal.days === 1 ? "día anotado" : "días anotados"})` : "",
+    L.agenda.n ? `aceptaste o cumpliste ${L.agenda.good} de las ${L.agenda.n} horas que te propuse` : "",
+  ].filter(Boolean).join(" y ");
   const doneWeek = d.tasks.filter((t) => t && t.status === "done" && t.doneAt && C.now - t.doneAt < 7 * 86400000);
   const pct = like ?? 0;
   return `
     <div class="agMeTop">
       <div class="agRing" style="background:conic-gradient(#7c5cff 0 ${pct}%,rgba(255,255,255,.1) ${pct}% 100%)"><b>${like != null ? `${like}%` : "…"}</b></div>
-      <div class="agMuted">${like != null ? "De las horas que te propongo, cuántas aceptas o cumples sin mover (últimos 30 días)." : "Cuando aceptes, muevas o termines algunas tareas, te digo cuánto me parezco a ti."}<br/>Esta semana cerraste <b>${doneWeek.length}</b> ${doneWeek.length === 1 ? "cosa" : "cosas"}.</div>
+      <div class="agMuted">${like != null ? `Últimos 30 días: ${why}.` : "Sigue anotando en tu bitácora: cuando algo se repita varios días, calculo qué vas a hacer y te digo cuánto acierto. No hace falta que agendes."}<br/>Esta semana anotaste <b>${wrote.length}</b> ${wrote.length === 1 ? "cosa" : "cosas"} en ${wroteDays} ${wroteDays === 1 ? "día" : "días"}${doneWeek.length ? ` y cerraste <b>${doneWeek.length}</b> de tu agenda` : ""}.</div>
     </div>
+    <div class="agMuted">Lo que lleva puntitos lo aprendo solo de lo que anotas en Mi día: más puntitos, más seguro estoy.</div>
     ${energySection(d, C)}
     ${skipSection(d, C)}
     ${proposalCard(d)}
@@ -1110,7 +1150,7 @@ function viewMe(d, C) {
           <div class="agBtns"><button type="button" class="agB" data-ag="fact-cancel">Cancelar</button><button class="agB p">Guardar</button></div></form>`
       : `<button class="agB wide" data-ag="fact-add">＋ Enséñame algo de ti</button>`}
     <div class="agPc"><div class="agPt"><span>💼 Lo último que hiciste en el trabajo</span></div>
-      ${work.length ? work.map((w) => `<div class="agFact calc"><span>${esc(w.text)}</span><span class="agMuted">${w.minutes ? fmtMin(w.minutes) : ""} · ${esc(new Date(w.ts).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" }))}</span></div>`).join("") : `<div class="agMuted">Cuéntale al chat lo que vas haciendo (“💼 terminé el informe, me tomó 1h”) y lo anoto aquí.</div>`}
+      ${work.length ? work.map((w) => `<div class="agFact calc"><span>${esc(w.text)}</span><span class="agMuted">${w.minutes ? `${fmtMin(w.minutes)} · ` : ""}${esc(new Date(w.ts).toLocaleDateString("es-PE", { weekday: "short", day: "numeric" }))}</span></div>`).join("") : `<div class="agMuted">Lo que anotes en tu bitácora durante tu jornada («reunión», «terminé el informe») aparece aquí solo.</div>`}
     </div>
     <form class="agPc" data-ag-form="settings"><div class="agPt"><span>⚙️ Tu horario base</span><span class="agMuted">lo demás lo aprendo</span></div>
       <div class="agRowF">
@@ -1396,7 +1436,7 @@ export function wireAgenda(root, ctx) {
       const C = buildCtx(d, state, now);
       const prompt = buildAgendaPrompt({
         text, now, place: currentPlace(d, now), settings: C.settings, tasks: d.tasks,
-        facts: d.facts, auto: autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now }),
+        facts: d.facts, auto: [...autoFacts({ rhythm: C.rhythm, factor: C.factor, checks: d.checks, tasks: d.tasks, now }), ...meFacts(d, { now, settings: C.settings }).filter((f) => f.core)],
         factor: C.factor, energyNow: energyNow(C), chat: liveChat(d).slice(0, -1), segments: C.segmentsFor(C.today),
         trackerLines: trackerPromptLines((d.trackers || []).filter((t) => t && !t.deleted), now),
         journalLines: [...journalPromptLines(d.journal || [], d.tasks, now), ...(() => { const l = learnedPromptLines(d, { now, settings: C.settings }); const t = timeStats(d, now, 7).rows.slice(0, 6).map((r) => `${r.label} ${fmtMin(r.min)}${r.typical ? ` (le toma ~${fmtMin(r.typical)} cada vez)` : ""}`); const h = [...importantPromptLines(d), ...habitPromptLines(d, { now, settings: C.settings })]; return [...(l.length ? ["Lo que aprendí de su bitácora:", ...l] : []), ...(t.length ? [`En qué se le fue el tiempo esta semana: ${t.join(", ")}.`] : []), ...(h.length ? ["Sus costumbres (días anotados en que lo hizo / total, hora habitual de inicio):", ...h] : [])]; })()],
@@ -1640,11 +1680,11 @@ export function wireAgenda(root, ctx) {
       case "habit-add": {
         const m = Number(b.dataset.m);
         withData((d, now) => {
-          const key = m >= minOfDay(now) - 30 ? dayKey(now) : addDays(dayKey(now), 1);
+          const key = b.dataset.k && b.dataset.k > dayKey(now) ? b.dataset.k : m >= minOfDay(now) - 30 ? dayKey(now) : addDays(dayKey(now), 1);
           const at = Math.max(m, key === dayKey(now) ? Math.ceil((minOfDay(now) + 5) / 5) * 5 : m);
           d.tasks.push(makeTask({ text: b.dataset.l, emoji: b.dataset.e, minutes: Number(b.dataset.d) || 30, energy: 2, at: `${key}T${hm(at)}`, source: `habit:${b.dataset.act}` }, now));
         });
-        ctx.toast?.(`💡 Lo puse en tu día a las ${hm(Math.max(m, minOfDay(Date.now())))}`);
+        ctx.toast?.(b.dataset.k > dayKey(Date.now()) ? `💡 Agendado a las ${hm(m)}` : `💡 Lo puse en tu día a las ${hm(Math.max(m, minOfDay(Date.now())))}`);
         break;
       }
       case "imp": {
@@ -2097,6 +2137,8 @@ function styles() {
   .agBlk.ai{background:rgba(124,92,255,.32);border:1px solid rgba(124,92,255,.75)}
   .agBlk.work{background:rgba(56,189,248,.22);border:1px solid rgba(56,189,248,.7)}
   .agBlk.pay{background:rgba(54,211,153,.22);border:1px solid rgba(54,211,153,.7)}
+  .agBlk.hab{background:rgba(255,255,255,.035);border:1px dotted rgba(255,255,255,.35);opacity:.72;font-weight:600}
+  .agLegend i.hab{background:transparent;border:1px dotted rgba(255,255,255,.6)}
   .agBlk.soft{border-style:dashed;opacity:.88}
   .agBlk.done{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);opacity:.55;text-decoration:line-through;font-weight:500}
   .agNowLine{position:absolute;left:32px;right:0;height:2px;background:#fb7185;pointer-events:none;z-index:2}
