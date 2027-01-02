@@ -24,7 +24,7 @@
  */
 
 import { dayKey, minOfDay, isWorkDay, isOpen, dateAt, parseHM, DEFAULT_SETTINGS as DEF_SETTINGS } from "./agendaEngine.js";
-import { liveJournal, strip, similarity } from "./journalEngine.js";
+import { liveJournal, writtenJournal, strip, similarity } from "./journalEngine.js";
 
 const MIN = 60000;
 export const DEFAULT_LIMIT_MIN = 180;
@@ -129,7 +129,7 @@ export function workBlocks(list = [], now = Date.now()) {
     const last = out[out.length - 1];
     if (last && e.ts < last.end) continue;
     let end = e.endTs || e.workUntil;
-    const stop = live.find((x) => x.ts > e.ts && x.ts < end && ((x.kind === "done" && (x.workEnd || isWorkEndText(x.text))) || isSleep(x) || x.dayOff));
+    const stop = live.find((x) => x.ts > e.ts && x.ts < end && ((x.kind === "done" && (x.workEnd || isWorkEndText(x.text))) || (isSleep(x) && !(x.slp && x.endTs < end)) || x.dayOff)); // una siesta de la card no acaba la jornada
     if (stop) end = stop.ts;
     out.push({ e, start: e.ts, end, open: !e.endTs && !stop && now < end });
   }
@@ -613,12 +613,13 @@ export function learnHabits(d = {}, { now = Date.now(), settings = DEF_SETTINGS,
   const since = now - days * 86400000;
   const live = liveJournal(d.journal).filter((e) => e.ts >= since && e.ts <= now);
   const logged = { week: new Set(), weekend: new Set() };
-  for (const e of live) logged[dayType(dayKey(e.ts), settings)].add(dayKey(e.ts));
+  for (const e of writtenJournal(live)) logged[dayType(dayKey(e.ts), settings)].add(dayKey(e.ts));
   const typical = typicalDurations(d.journal, now);
   const by = {};
   for (const e of live.filter((x) => isActivity(x) && x.act && x.act !== WORK_ACT)) { // el trabajo va por tu horario
     const k = dayKey(e.ts);
     const t = dayType(k, settings);
+    if (!logged[t].has(k)) continue; // ese día solo está el sueño de la card
     const g = ((by[e.act] ||= { week: {}, weekend: {} })[t]);
     if (!(k in g)) g[k] = minOfDay(e.ts); // primera vez de ese día
   }
