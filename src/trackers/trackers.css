@@ -1,0 +1,41 @@
+/* 🎯 Trackers (src/trackers/): la pestaña (.tk) y la pregunta «¿qué anime?» (.tkAsk, también en Mi Día) */
+.tk{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);font-size:15px;line-height:1.5}
+.tk *{min-width:0}
+.tk h2{margin:0;font-size:20px}.tk h3{margin:0;font-size:16px}
+.tk small{color:var(--muted);font-size:13px}
+.tk section{background:#111a2e;border:1px solid var(--line);border-radius:18px;padding:16px;display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.tk button,.tkAsk button,.tkAsk input{font:inherit;color:inherit;min-height:44px;border-radius:12px;border:1px solid var(--line);background:#1b2540}
+.tk button,.tkAsk button{cursor:pointer;font-weight:600;font-size:14px;padding:6px 12px}
+.tk :focus-visible,.tkAsk :focus-visible{outline:2px solid #b39dff;outline-offset:2px}
+.tk ul{list-style:none;margin:0;padding:0;display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
+.tkHead,.tkNow{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.tkHead>div{text-align:right}.tkHead>div b{font-size:20px;display:block;line-height:1.2}
+.tkNow button{flex:none}.tkNow small{display:block}
+.tkStart{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.tkSeg{display:flex;gap:6px}.tkSeg button{flex:1}
+.tk .tkSeg [aria-pressed=true],.tkAsk [aria-pressed=true]{background:#40318a;border-color:#8f6bff}
+.tkWeek{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.tkWeek span{display:grid;grid-template-rows:56px auto;align-items:end;justify-items:center}
+.tkWeek i{width:100%;max-width:28px;border-radius:4px 4px 0 0;background:var(--line)}.tkWeek i.on{background:#8f6bff}
+.tkTitles li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:baseline}
+.tkTitles span{overflow-wrap:anywhere}
+.tkTitles i{grid-column:1/-1;height:6px;border-radius:3px;background:#8f6bff}
+.tk .tkSes{gap:0}.tkSes li{border-top:1px solid var(--line);padding:4px 0}
+.tk .tkSes li>button{width:100%;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0 10px;background:none;border:0;padding:6px 0;text-align:left}
+.tkSes em{color:#b39dff;font-style:normal}.tkSes small{font-weight:400}
+.tk .tkMore{background:none;border:0;color:#b39dff;padding:0;justify-self:start}
+.tkRow{display:flex;align-items:center;gap:12px;border-top:1px solid var(--line);padding-top:12px}
+.tkRow .tkMain{flex:1;display:grid;gap:4px;text-align:left;background:none;border:0;padding:0;font-size:15px}
+.tkRow .tkMain b{overflow-wrap:anywhere}.tkRow .tkMain small{font-weight:400}
+.tk .tkDue{color:var(--danger)}
+.tk .tkOk{flex:none;width:44px;padding:0;border-radius:50%}
+.tk .tkOk:disabled{background:#0d5140;border-color:var(--good);cursor:default}
+.tkDots{display:flex;gap:4px;flex-wrap:wrap}.tkDots i{width:10px;height:10px;border-radius:50%;border:1px solid var(--muted)}
+.tkDots i.f{background:var(--good);border-color:var(--good)}.tkDots i.off{opacity:.25}
+.tkSw{display:flex;justify-content:space-between;align-items:center;gap:16px;cursor:pointer}.tkSw small{display:block}
+.tkSw input{flex:none;width:24px;height:24px;accent-color:#8f6bff}
+.tkAsk{display:grid;gap:10px;grid-template-columns:minmax(0,1fr);background:rgba(143,107,255,.12);border:1px solid rgba(143,107,255,.5);border-radius:14px;padding:12px;margin:0;font-size:15px}
+.tkAskT{display:flex;justify-content:space-between;align-items:baseline}.tkAskT small{color:var(--muted);font-size:13px}
+.tkChips{display:flex;flex-wrap:wrap;gap:8px}
+.tkAskIn{display:flex;gap:8px}.tkAskIn input{flex:1;min-width:0;padding:8px 12px;font-size:16px}
+.tkAskNo{display:flex;gap:16px}.tkAsk .tkAskNo button{background:none;border:0;padding:0;color:var(--muted);text-decoration:underline;font-weight:400}
