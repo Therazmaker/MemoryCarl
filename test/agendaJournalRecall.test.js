@@ -116,6 +116,15 @@ test("Corregir por chat (ref), quitar y deshacer", () => {
   assert.equal(liveJournal(d.journal).filter((e) => dayKey(e.ts) === SAT).length, 0);
 });
 
+test("El chat no recorta una actividad con su hora de fin ya puesta", () => {
+  const d = mk(), now = at(SAT, 20);
+  addPastEntry(d, { text: "jugando play", day: SAT, start: "10:00", end: "13:00" }, now);
+  const r = addRecall(d, SAT, [{ text: "Llamando a mamá", start: "11:00" }, { text: "Leyendo", start: "13:00", minutes: 30 }], now);
+  assert.deepEqual(r.skipped, [{ text: "Llamando a mamá", why: "inside" }]);
+  assert.equal(r.added.length, 1);
+  assert.equal(d.journal[0].endTs, at(SAT, 13));
+});
+
 test("Día lleno: encoge lo estimado; lo que no cabe se dice y no se guarda", () => {
   const d = mk();
   const now = at(SAT, 9, 30);
