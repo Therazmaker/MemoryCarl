@@ -67,7 +67,7 @@ export function addPastEntry(d, p = {}, now = Date.now()) {
       let cap = Math.min(end, now);
       if (!isWork(e)) {
         // Lo siguiente que anotaste lo cierra (igual que «terminé a las…»)
-        const next = live.filter(isActivity).find((x) => x.ts > ts);
+        const next = live.filter(isActivity).find((x) => x.ts > ts && !x.est); // las ≈ se reacomodan (arrangeDay)
         if (next && next.ts < cap) cap = next.ts;
       }
       capped = cap < end;

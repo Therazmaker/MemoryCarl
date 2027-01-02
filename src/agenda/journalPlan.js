@@ -54,6 +54,7 @@ export function placesFromJournal(d = {}, { now = Date.now(), days = 45 } = {}) 
   }
   for (const e of liveJournal(d.journal)) {
     if (e.ts < since || e.ts > now || done.has(e.id)) continue;
+    if (e.est && e.est.at == null) continue; // hora aproximada (≈): no dice cuándo estabas ahí
     const place = placeFromEntry(e);
     if (!place) continue;
     if (d.places.some((p) => p && !p.deleted && p.place === place && Math.abs(p.ts - e.ts) <= 10 * MIN)) continue;
@@ -73,7 +74,7 @@ export function taskMinutesFromJournal(d = {}, now = Date.now()) {
   const tasks = Object.fromEntries((d.tasks || []).filter((t) => t && !t.deleted).map((t) => [t.id, t]));
   let n = 0;
   for (const s of activitySpans(d.journal || [], now)) {
-    if (s.status !== "ok" || !s.dur || s.work || s.sleep) continue;
+    if (s.status !== "ok" || !s.dur || s.work || s.sleep || s.e.est || s.e.endSrc === "est") continue;
     const t = s.e.taskId && tasks[s.e.taskId];
     if (!t || t.status !== "done") continue;
     // Si corriges en la bitácora a qué hora terminó, la tarea se corrige también

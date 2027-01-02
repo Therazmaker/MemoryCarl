@@ -18,7 +18,7 @@
  * «Hoy no trabajo» / «no fui a trabajar» / «no pude ir al trabajo» marcan el día como libre (dayWorkMap) y el
  * planificador lo trata como fin de semana; trabajar un día que no te toca lo marca como día de trabajo.
  *
- * Entrada (además de lo de journalEngine): act (id de la actividad), endTs?, endSrc?: "stop"|"asked"|"manual"|"past" (anotado después, journalPast.js),
+ * Entrada (además de lo de journalEngine): act (id de la actividad), endTs?, endSrc?: "stop"|"asked"|"manual"|"past" (anotado después, journalPast.js)|"est" (cerrada con su promedio, journalRecall.js),
  *   durUnknown?, stillAt? (dijiste «sigo en eso»), workUntil? (hora de salida de esa jornada), dayOff? (ese día no trabajas)
  * Catálogo d.activities: [{ id, label, emoji, aliases: [claves locales], source: "local"|"ia", updatedAt }]
  */
@@ -370,12 +370,13 @@ export function typicalDurations(list = [], now = Date.now()) {
   const by = {};
   for (const { e, next } of rawSpans(list, now)) {
     if (!e.act || e.durUnknown || isWork(e)) continue;
+    if (e.est || e.endSrc === "est") continue; // aproximada (journalRecall.js): no se aprende de un promedio
     let dur = null;
     if (e.endTs) dur = (e.endTs - e.ts) / MIN;
     else if (isSleep(e)) {
       const wake = liveJournal(list).find((x) => x.ts > e.ts && x.ts <= now);
       if (wake && (wake.ts - e.ts) / MIN <= SLEEP_MAX_MIN) dur = (wake.ts - e.ts) / MIN;
-    } else if (next && (next.ts - e.ts) / MIN <= DEFAULT_LIMIT_MIN) dur = (next.ts - e.ts) / MIN;
+    } else if (next && !next.est && (next.ts - e.ts) / MIN <= DEFAULT_LIMIT_MIN) dur = (next.ts - e.ts) / MIN;
     if (dur != null && dur >= 1) (by[e.act] ||= []).push(Math.round(dur));
   }
   const out = {};
@@ -621,7 +622,8 @@ export function learnHabits(d = {}, { now = Date.now(), settings = DEF_SETTINGS,
     const t = dayType(k, settings);
     if (!logged[t].has(k)) continue; // ese día solo está el sueño de la card
     const g = ((by[e.act] ||= { week: {}, weekend: {} })[t]);
-    if (!(k in g)) g[k] = minOfDay(e.ts); // primera vez de ese día
+    // primera vez de ese día; si la hora es aproximada (≈), cuenta el día pero no enseña la hora
+    if (g[k] == null) g[k] = e.est && e.est.at == null ? null : minOfDay(e.ts);
   }
   const acts = Object.fromEntries(liveActivities(d).map((a) => [a.id, a]));
   const out = [];
@@ -630,8 +632,9 @@ export function learnHabits(d = {}, { now = Date.now(), settings = DEF_SETTINGS,
     for (const t of ["week", "weekend"]) {
       const ks = Object.keys(g[t]);
       const of = logged[t].size;
-      if (!ks.length || !of) continue;
-      h[t] = { days: ks.length, of, share: ks.length / of, at: Math.round(median(Object.values(g[t])) / 15) * 15, dur: typical[act]?.median || null };
+      const ats = Object.values(g[t]).filter((m) => m != null);
+      if (!ats.length || !of) continue;
+      h[t] = { days: ks.length, of, share: ks.length / of, at: Math.round(median(ats) / 15) * 15, dur: typical[act]?.median || null };
     }
     if ((h.week?.days || 0) >= 3 || (h.weekend?.days || 0) >= 2) out.push(h);
   }

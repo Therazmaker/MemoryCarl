@@ -193,7 +193,7 @@ const LOCKS = {
  */
 export function discoveries(d = {}, { now = Date.now(), settings = DEFAULT_SETTINGS, days = 28 } = {}) {
   const since = now - days * DAY_MS;
-  const all = writtenJournal(d.journal).filter((e) => e.ts >= since && e.ts <= now);
+  const all = writtenJournal(d.journal).filter((e) => !e.est && e.ts >= since && e.ts <= now);
   const lvl = learnLevel(d.journal, now);
   const found = [];
   const add = (id, icon, html, conf) => { if (conf > 0) found.push({ id, icon, html, conf }); };
