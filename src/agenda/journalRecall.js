@@ -284,6 +284,7 @@ const WHY = {
   full: "no encontré un hueco donde quepa",
   future: "esa hora todavía no llega",
   taken: "ya tienes algo anotado justo a esa hora",
+  inside: "a esa hora ya tienes otra actividad con su hora de fin; si fue distinto, corrige esa primero",
   work: "tu jornada de ese día ya está anotada",
   night: "la noche la tomo de tu card de sueño",
   moment: "eso va mejor en la bitácora, como «no pude…» o «hoy no trabajo»",
@@ -317,6 +318,10 @@ export function addRecall(d, day, items = [], now = Date.now()) {
     let start = at;
     if (at == null && endAt != null && dur) start = Math.max(0, endAt - dur); // «terminé a las 5, una hora»
     if (start != null && day === today && start > minOfDay(now)) { skipped.push({ text, why: "future" }); continue; }
+    // Lo que ya tiene su hora de fin puesta no se recorta por lo que se entendió en el chat (dentro del trabajo sí cabe)
+    const inside = start != null && liveJournal(d.journal).some((e) => isActivity(e) && !isWork(e) && !e.est && e.id !== it.ref
+      && e.endTs && e.endSrc !== "est" && e.ts < dateAt(day, start).getTime() && e.endTs > dateAt(day, start).getTime());
+    if (inside && !it.remove) { skipped.push({ text: text || d.journal.find((e) => e.id === it.ref)?.text || "", why: "inside" }); continue; }
     const part = PARTS[it.part] ? it.part : null;
 
     if (it.ref) {
